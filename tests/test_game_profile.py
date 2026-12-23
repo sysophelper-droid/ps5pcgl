@@ -1210,7 +1210,10 @@ int main(int argc, char **argv)
                  (epic, "bin/GoW.exe", "bin/Game.exe", [1, 1, DS, 16]), (epic, "bin/NotGoW.exe", "-", [0, 0, XI, 0]),
                  (epic, "GoW.exe.bak.exe", "-", [0, 0, XI, 0]), ("1593500", "-", "-", [1, 1, DS, 16]),
                  ("35720", "GoW.exe", "-", [-1, 0, XI, 32]), (epic, "RiftApart.exe", "-", [1, 1, DS, 16]),
-                 (epic, "HorizonForbiddenWest.exe", "-", [1, 1, DS, 16]), ("220", "-", "-", [0, 0, XI, 0])]
+                 (epic, "HorizonForbiddenWest.exe", "-", [1, 1, DS, 16]), ("220", "-", "-", [0, 0, XI, 0]),
+                 # 1.4.8 (#15): Dying Light keeps the Xbox pad in any store; the player's program before the detected one.
+                 (epic, "-", "DyingLightGame.exe", [-1, 0, XI, 32]), ("239140", "bin/DYINGLIGHTGAME.EXE", "-", [-1, 0, XI, 32]),
+                 (epic, "DyingLightGame.exe", "GoW.exe", [-1, 0, XI, 32]), (epic, "DyingLightGame2.exe", "-", [0, 0, XI, 0])]
         out = self.run_harness("pad_exe", *[x for c in cases for x in c[:3]])
         for case, got in zip(cases, out):
             with self.subTest(case=case[:3]):

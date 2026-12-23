@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "a3acb44c05bef90364bd0fd4375a3ccdcfb2c94438bbf912c0cd1ebd976d3ca7",
-    "eboot_build_id": "4ca632804d5be24425dd7887a43f042a56d429f4",
+    "eboot_sha256": "8a126b08f374db06c924b130cf9b93af2f2c15087a24c18f70c3824ddc259ab7",
+    "eboot_build_id": "5a29c02ed01b0d3ab5c1ea9b3c30d34635969c12",
     "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1068,6 +1068,12 @@
         "file": "0159-ps5pcgl-sound-keeps-its-time-while-the-server-lists-.patch",
         "sha256": "08d2298b86adca6fbffa679e74e6cf7652d8e9564d86b2c6d6ac5894173c2c4f",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: sound keeps its time while the server lists folders",
+        "capabilities": []
+      },
+      {
+        "file": "0160-ps5pcgl-one-memory-warning-for-a-map-load-not-five.patch",
+        "sha256": "e6328b8783cfaca06f4e19be589760da17400e7df79dde3154b9b56c22224eff",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: one memory warning for a map load, not five",
         "capabilities": []
       }
     ],
@@ -2533,7 +2539,7 @@
       },
       "runtime_0.2.0-ps5pcgl.43": {
         "date": "2026-12-23",
-        "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning); fork 0145-0152: BeamNG direct memory made of pieces; 0153-0154: Spyro videos (resampledmo, mf); 0155-0156: BeamNG x64 DXVK, CEF refusals; 0157: image code on first use; 0158 with RADV 0017-0021: buffers made of several ranges; 0159: sound queue, small folder scans in turns",
+        "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning); fork 0145-0152: BeamNG direct memory made of pieces; 0153-0154: Spyro videos (resampledmo, mf); 0155-0156: BeamNG x64 DXVK, CEF refusals; 0157: image code on first use; 0158 with RADV 0017-0021: buffers made of several ranges; 0159: sound queue, small folder scans in turns; 0160: one Memory Guard warning for a map load",
         "wine_series": "305 patches, 98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55",
         "repinned": "2026-12-23: the title and module pins moved with fork 0145-0159 under the same number (the user's decision for app 1.4.8); .43 was only ever on the developer's console, never published"
       }

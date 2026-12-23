@@ -1,0 +1,176 @@
+From 56996c9db80bcd65c7c0f52ade8ec63f3dea275f Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 23 Dec 2026 11:23:11 +0100
+Subject: [PATCH] ps5pcgl: one memory warning for a map load, not five
+
+BeamNG loading a map crosses the guard's warning mark several times within seconds, and every return past the
+hysteresis armed the warning again: up to five notifications for one load on the console. The warning is now armed
+again only after the pool has been back past the mark for 30 seconds without a break; the repeats in the logs came 2 to
+24 seconds apart, a later load's warning 59 or more. A suspension does not count towards the 30 seconds. The
+marks, the stop hold and the close are as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/pw_memory_guard.c        | 12 +++++++--
+ src/pw_memory_guard.h        |  9 +++++--
+ tests/test_pw_memory_guard.c | 49 ++++++++++++++++++++++++++++++++----
+ 3 files changed, 61 insertions(+), 9 deletions(-)
+
+diff --git a/src/pw_memory_guard.c b/src/pw_memory_guard.c
+index ed22a75..b9ba7fc 100644
+--- a/src/pw_memory_guard.c
++++ b/src/pw_memory_guard.c
+@@ -41,7 +41,7 @@ const char *pw_guard_model_name(PwGuardModel model)
+ }
+ 
+ /* Where a pool stands: 2 at its stop mark, 1 at its warning mark, 0 neither,
+- * -1 back past the warning by the hysteresis (the warning may be said again). */
++ * -1 back past the warning by the hysteresis (held for PW_GUARD_REARM_MS, the warning may be said again). */
+ static int level_used(uint32_t value, uint32_t warn, uint32_t stop, uint32_t hysteresis)
+ {
+     if (value == PW_GUARD_UNKNOWN) return 0;
+@@ -84,6 +84,7 @@ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGu
+         guard->suspensions++;
+         guard->frame_at_ms = now;
+         guard->stopping = 0;
++        guard->clearing = 0;
+     }
+     guard->last_ms = now;
+     if (sample->frames != guard->last_frames) {
+@@ -99,7 +100,14 @@ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGu
+                            PW_GUARD_FLEXIBLE_HYSTERESIS_MIB);
+     for (int i = 0; i < 3; i++) {
+         const PwGuardReason pool = (PwGuardReason)(PW_GUARD_REASON_RESIDENT + i);
+-        if (levels[i] < 0) guard->warned &= ~(1u << pool);
++        if (levels[i] >= 0 || !(guard->warned & (1u << pool))) guard->clearing &= ~(1u << pool);
++        else if (!(guard->clearing & (1u << pool))) {
++            guard->clearing |= 1u << pool;
++            guard->clear_since_ms[pool] = now;
++        } else if (now - guard->clear_since_ms[pool] >= PW_GUARD_REARM_MS) {
++            guard->warned &= ~(1u << pool);
++            guard->clearing &= ~(1u << pool);
++        }
+         if (levels[i] == 2 && stop == PW_GUARD_REASON_NONE) stop = pool;
+         if (levels[i] >= 1 && !(guard->warned & (1u << pool)) && warn == PW_GUARD_REASON_NONE) warn = pool;
+     }
+diff --git a/src/pw_memory_guard.h b/src/pw_memory_guard.h
+index b4355db..df26f33 100644
+--- a/src/pw_memory_guard.h
++++ b/src/pw_memory_guard.h
+@@ -12,7 +12,9 @@
+  *     (sceKernelAvailableFlexibleMemorySize). A pool reading
+  *     PW_GUARD_UNKNOWN decides nothing;
+  *   - a warning when a pool reaches its warning mark, said once until the
+- *     pool comes back past the mark by its hysteresis;
++ *     pool has been back past the mark by its hysteresis for
++ *     PW_GUARD_REARM_MS without a break (a game loading a map crosses the
++ *     mark several times within seconds: one warning, not five);
+  *   - a close when a pool stays at its stop mark for stop_after_ms, or when no
+  *     frame came for no_frame_ms; said once, the guard then stays quiet.
+  *
+@@ -42,6 +44,7 @@ enum {
+     PW_GUARD_PRO_DIRECT_MIB = 12288,        /* more direct memory than this: a PS5 Pro */
+     PW_GUARD_HYSTERESIS_MIB = 64,           /* resident and direct: back past the warning by this */
+     PW_GUARD_FLEXIBLE_HYSTERESIS_MIB = 8,   /* flexible: the same */
++    PW_GUARD_REARM_MS = 30000,              /* back past the warning this long before it is said again */
+ };
+ 
+ typedef enum PwGuardModel { PW_GUARD_MODEL_AUTO = 0, PW_GUARD_MODEL_PS5, PW_GUARD_MODEL_PRO } PwGuardModel;
+@@ -69,7 +72,9 @@ typedef struct PwGuardSample {
+ typedef struct PwGuard {
+     PwGuardMarks marks;
+     uint64_t last_ms, frame_at_ms, stop_since_ms, last_frames;
+-    uint32_t warned;                        /* 1 << reason: warned and not yet back past the mark */
++    uint32_t warned;                        /* 1 << reason: warned and not yet back past the mark for PW_GUARD_REARM_MS */
++    uint32_t clearing;                      /* 1 << reason: warned, back past the mark since clear_since_ms[reason] */
++    uint64_t clear_since_ms[PW_GUARD_REASON_FLEXIBLE + 1];
+     PwGuardReason stop_reason, closed_reason, last_warning;
+     int sampled, closed, stopping;
+     /* For the session state and the log: extremes and counts since init. */
+diff --git a/tests/test_pw_memory_guard.c b/tests/test_pw_memory_guard.c
+index 94a0d7f..5ccf8c5 100644
+--- a/tests/test_pw_memory_guard.c
++++ b/tests/test_pw_memory_guard.c
+@@ -35,7 +35,14 @@ static void test_models_and_names(void)
+     assert(pw_guard_sample(NULL, NULL, NULL) == PW_GUARD_FINE);
+ }
+ 
+-/* A warning once, again only after the pool came back past the mark by the hysteresis. */
++/* Samples once a second in [from, to): nothing may be said. */
++static void quiet(PwGuard *g, uint64_t from, uint64_t to, uint32_t resident, uint32_t direct, uint32_t flexible)
++{
++    PwGuardReason r;
++    for (uint64_t t = from; t < to; t += 1000) assert(at(g, t, resident, direct, flexible, 0, &r) == PW_GUARD_FINE);
++}
++
++/* A warning once, again only after the pool was back past the mark by the hysteresis for PW_GUARD_REARM_MS. */
+ static void test_warning_hysteresis(void)
+ {
+     PwGuardMarks m;
+@@ -49,8 +56,8 @@ static void test_warning_hysteresis(void)
+     assert(at(&g, 2000, 900, U, U, 0, &r) == PW_GUARD_FINE);
+     assert(at(&g, 3000, 800, U, U, 0, &r) == PW_GUARD_FINE);     /* under 850 but within 64 MiB */
+     assert(at(&g, 4000, 860, U, U, 0, &r) == PW_GUARD_FINE);     /* still warned */
+-    assert(at(&g, 5000, 780, U, U, 0, &r) == PW_GUARD_FINE);     /* 780 + 64 < 850: armed again */
+-    assert(at(&g, 6000, 851, U, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
++    quiet(&g, 5000, 36000, 780, U, U);                           /* 780 + 64 < 850 for 30 s: armed again */
++    assert(at(&g, 36000, 851, U, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_RESIDENT);
+     assert(g.warnings == 2 && g.resident_peak == 900 && g.last_warning == PW_GUARD_REASON_RESIDENT);
+ 
+     /* free pools warn at or below their mark */
+@@ -59,11 +66,42 @@ static void test_warning_hysteresis(void)
+     assert(at(&g, 1000, U, 512, 100, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_DIRECT);
+     assert(at(&g, 2000, U, 500, 30, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_FLEXIBLE);
+     assert(at(&g, 3000, U, 500, 39, 0, &r) == PW_GUARD_FINE);    /* 39 <= 32 + 8 */
+-    assert(at(&g, 4000, U, 500, 41, 0, &r) == PW_GUARD_FINE);    /* armed again */
+-    assert(at(&g, 5000, U, 500, 31, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_FLEXIBLE);
++    quiet(&g, 4000, 35000, U, 500, 41);                          /* armed again */
++    assert(at(&g, 35000, U, 500, 31, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_FLEXIBLE);
+     assert(g.direct_free_min == 500 && g.flexible_free_min == 30);
+ }
+ 
++/* BeamNG loading Snowy Mountain (console, 2026-12-23): the free pool crosses the mark back and forth; one warning.
++ * The next map's load warns again, and a pool held at its stop mark still closes on time while the warning is not armed. */
++static void test_one_warning_per_load(void)
++{
++    static const uint32_t load[] = { 446, 700, 900, 640, 510, 620, 800, 800, 800, 800, 800, 800, 470, 900, 900, 700, 508 };
++    PwGuardMarks m;
++    PwGuard g;
++    PwGuardReason r;
++    uint64_t t = 0;
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &m);
++    m.no_frame_ms = 0;
++    pw_guard_init(&g, &m);
++    for (size_t i = 0; i < sizeof(load) / sizeof(load[0]); i++, t += 1000)
++        assert(at(&g, t, U, load[i], U, 0, &r) == (i ? PW_GUARD_FINE : PW_GUARD_WARN));
++    /* 29 s back, one dip into the hysteresis: the 30 s start again */
++    quiet(&g, t, t + 30000, U, 900, U); t += 30000;
++    quiet(&g, t, t + 1000, U, 560, U); t += 1000;
++    quiet(&g, t, t + 30000, U, 900, U); t += 30000;
++    assert(at(&g, t, U, 500, U, 0, &r) == PW_GUARD_FINE && g.warnings == 1); t += 1000;
++    /* a suspension is not time spent back past the mark */
++    quiet(&g, t, t + 2000, U, 900, U); t += 60000;
++    assert(at(&g, t, U, 900, U, 0, &r) == PW_GUARD_FINE); t += 1000;
++    assert(at(&g, t, U, 500, U, 0, &r) == PW_GUARD_FINE && g.warnings == 1); t += 1000;
++    /* the next load */
++    quiet(&g, t, t + 31000, U, 900, U); t += 31000;
++    assert(at(&g, t, U, 498, U, 0, &r) == PW_GUARD_WARN && r == PW_GUARD_REASON_DIRECT && g.warnings == 2); t += 1000;
++    quiet(&g, t, t + 3000, U, 900, U); t += 3000;
++    quiet(&g, t, t + 10000, U, 100, U); t += 10000;
++    assert(at(&g, t, U, 100, U, 0, &r) == PW_GUARD_CLOSE && r == PW_GUARD_REASON_DIRECT && g.warnings == 2);
++}
++
+ /* The stop mark held for stop_after_ms closes, once; a dip out of it starts the hold again. */
+ static void test_stop_hold(void)
+ {
+@@ -137,6 +175,7 @@ int main(void)
+ {
+     test_models_and_names();
+     test_warning_hysteresis();
++    test_one_warning_per_load();
+     test_stop_hold();
+     test_no_frame_and_suspension();
+     puts("memory guard passed");
+-- 
+2.55.0
+

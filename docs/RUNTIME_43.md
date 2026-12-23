@@ -2,7 +2,7 @@
 
 [English version](en/RUNTIME_43.md)
 
-Runtime dla aplikacji 1.4.8. Obejmuje łatki forka 0144–0159, sterownik RADV z łatkami 0017–0021, osobną bibliotekę DXVK dla BeamNG
+Runtime dla aplikacji 1.4.8. Obejmuje łatki forka 0144–0160, sterownik RADV z łatkami 0017–0021, osobną bibliotekę DXVK dla BeamNG
 i poprawione `mf.dll` oraz `resampledmo.dll`. Numer pozostał `.43` od pierwszego kandydata, wersje rozróżnia suma pliku.
 
 ## 1. Zawartość
@@ -16,6 +16,7 @@ i poprawione `mf.dll` oraz `resampledmo.dll`. Numer pozostał `.43` od pierwszeg
 | 0157 | kod dużych bibliotek wczytywany przy pierwszym użyciu (Wine 1304), `PW_LAZY_IMAGES=0` wyłącza |
 | 0158 | Memory Guard liczy wolne kawałki 2 MiB, gdy sterownik umie z nich składać bufory |
 | 0159 | dźwięk: przeglądanie małych folderów na raty (Wine 1305), kolejka czterech porcji przed portem, wyższy priorytet miksera |
+| 0160 | Memory Guard: jedno ostrzeżenie na wczytanie mapy. Kolejne dopiero, gdy pamięć wróci ponad próg na 30 s bez przerwy |
 
 RADV: 0017–0019 to zmiany Mihawka z PS5_Mesa (`53cc83f`, `249fe49`, `f5610fe`): bufor z kilku zakresów pamięci, bezpieczne adresy
 kawałków, zwolniony bufor trzyma pamięć do końca pracy GPU. 0020 i 0021 są nasze: ponowienie przydziału, gdy GPU oddało pamięć
@@ -44,11 +45,16 @@ Port dostawał 174–176 porcji na sekundę zamiast 187,5, tylko w BeamNG i w ka
 Porównanie 13 sesji (Codex) wykazało, że od tego momentu ten sam krok startu gry pracuje na plikach 635–704 ms zamiast 282–306 ms.
 
 Serwer Wine przeglądał foldery poniżej 4096 pozycji w całości i powtarzał to po ośmiokrotności czasu przeglądu. Przegląd kilkuset pozycji
-trwa ok. 10 ms, a jedna porcja dźwięku 5,33 ms. **To wniosek z kodu i modelu, bez pomiaru na konsoli.** Na modelu w 3 s stary kod
+trwa ok. 10 ms, a jedna porcja dźwięku 5,33 ms. **Przyczyna to wniosek z kodu i modelu**, na konsoli zmierzono sam skutek poprawki. Na modelu w 3 s stary kod
 blokuje serwer dłużej niż porcja 79 razy, nowy ani razu.
 
 Osłona działa niezależnie od przyczyny: kolejka `PW_AUDIO_QUEUE` (do 4 porcji, 21 ms) z wątkiem launchera. Zapas rośnie po jednej porcji, krótki dźwięk gra bez czekania na następny. Domyślnie tylko w profilu BeamNG,
-`PW_AUDIO_QUEUE=0` wyłącza. Do sprawdzenia w logu:
+`PW_AUDIO_QUEUE=0` wyłącza.
+
+Próba na PS5 2026-12-23 (aplikacja `505a8e6d084d`, Low, dysk wewnętrzny, ok. 44 min, Italy → Snowy Mountain → Italy, ruch 6/6): 187,5 porcji
+na sekundę w jeździe, 186,5–187,5 w menu i podczas ładowania, kolejka pusta 20 razy w całej sesji, normalne wyjście. Gracz potwierdził lepszy dźwięk i płynniejszą jazdę.
+
+Liczniki w logu:
 
 - `PW_WINE64 audio_queue … dry= late= port_max_us=`: puste kolejki, spóźnienia miksera i czas samego portu.
 - `wine-ps5: audio mixer … starved= event_max_us= lock_max_us=`: brak danych od gry i czas czekania na serwer.
@@ -56,12 +62,12 @@ Osłona działa niezależnie od przyczyny: kolejka `PW_AUDIO_QUEUE` (do 4 porcji
 
 ## 4. Testy
 
-`tests/test_runtime43.py`, `tests/test_beamng_*.py`. W forku `test_pw_lazy_image`, `test_pw_direct_ranges` i `test_pw_audio_queue`.
+`tests/test_runtime43.py`, `tests/test_beamng_*.py`. W forku `test_pw_lazy_image`, `test_pw_direct_ranges`, `test_pw_audio_queue` i `test_pw_memory_guard`.
 Kod sterownika sprawdzono też na modelu pociętej pamięci z rezerwacją Wine: 284 bufory z kawałków, 1022 zwolnienia przed końcem pracy GPU.
 
 ## 5. Do sprawdzenia na konsoli
 
-1. BeamNG: dźwięk w menu, podczas ładowania i jazdy, liczniki z części 3.
+1. BeamNG: jedno ostrzeżenie Memory Guarda na wczytanie Snowy Mountain (0160).
 2. Inne gry na nowym sterowniku, w tym jedna z filmami. Opóźnione zwalnianie pamięci działa we wszystkich grach.
 3. BeamNG z dysku USB.
 4. Intro trzeciej części Spyro.

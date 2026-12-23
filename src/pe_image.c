@@ -520,9 +520,11 @@ static int dir_join(char *out,size_t capacity,const char *dir,const char *name){
 }
 /* Known starters (night 2026-11-16, PEERS A24; prospero-win-profiles gtaiv, PC5 known_games): a program that only hands over
  * to a store's launcher, beside the game's own program in the same folder - GTA IV's PlayGTAIV.exe (the Rockstar Games
- * Launcher stub; the Steam option) and its older LaunchGTAIV.exe / LaunchEFLC.exe (Games for Windows Live). -1 none. */
+ * Launcher stub; the Steam option) and its older LaunchGTAIV.exe / LaunchEFLC.exe (Games for Windows Live). 1.4.8 (#13): Control
+ * Ultimate Edition's Control.exe, which starts one of its two programs; the Direct3D 11 one plays. -1 none. */
 static long known_starter(const PeInstallFile *files,size_t count,const char *chosen){
- static const char *const PAIRS[][2]={{"playgtaiv.exe","gtaiv.exe"},{"launchgtaiv.exe","gtaiv.exe"},{"launcheflc.exe","eflc.exe"}};
+ static const char *const PAIRS[][2]={{"playgtaiv.exe","gtaiv.exe"},{"launchgtaiv.exe","gtaiv.exe"},{"launcheflc.exe","eflc.exe"},
+  {"control.exe","control_dx11.exe"}};
  char norm[PE_PATH_MAX],dir[PE_PATH_MAX],want[PE_PATH_MAX];
  if(pe_normalize_path(chosen,norm,sizeof(norm)))return -1;
  const char *l=strrchr(norm,'/');l=l?l+1:norm;directory_of(norm,dir,sizeof(dir));

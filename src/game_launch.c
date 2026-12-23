@@ -981,6 +981,11 @@ static const GameRecipe recipes[]={
     {1190460,NULL,NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     {1850570,NULL,NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     {0,"ds.exe",NULL,0,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,DS_ENV,&ds_exe},
+    /* 1.4.8: Dying Light (#15) and Control Ultimate Edition (#13): Direct3D 11 comes from a renderer DLL the program loads
+     * itself, so its imports name no graphics and wined3d crashed at the start. Both draw with DXVK's d3d11; the Direct3D 12
+     * choice is the one tested on the console (runtime .43). */
+    {0,"DyingLightGame.exe","rd3d11_x64_rwdi.dll",RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,NULL,NULL},
+    {0,"Control_DX11.exe","renderer_rmdwin7_f.dll",RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,NULL,NULL},
 };
 #define RECIPE_COUNT (sizeof(recipes)/sizeof(recipes[0]))
 /* The recipe of a game: install-relative start file (the profile's executable), its folder in game (absolute). NULL: none. */

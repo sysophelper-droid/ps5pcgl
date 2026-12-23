@@ -321,15 +321,17 @@ static inline int game_profile_input_default(const GameProfile *p){
  * no controller, so only such games get the DualSense by default; every other game keeps the Xbox pad. */
 #define GAME_DUALSENSE_SIGNALS (PE_HINT_SDL_PS5|PE_IMPORT_SCE_PAD|PE_HINT_UNITY_DUALSENSE|PE_HINT_REWIRED_DUALSENSE)
 /* Known games by the executable's file name (any provider: God of War from Epic is epic-N, not Steam's 1593500), compared
- * without case: 1 a Sony PC port reading the DualSense natively, 0 unknown. Only names seen in these ports' installs. */
+ * without case: 1 a Sony PC port reading the DualSense natively, -1 must keep the Xbox pad (Dying Light, #15: played with it on
+ * the console, its files signal the DualSense), 0 unknown. Only names seen in these games' installs. */
 static inline int game_pad_known_executable(const char *path){
  static const char *const dualsense[]={"GoW.exe","Spider-Man.exe","tlou-i.exe","RiftApart.exe","GhostOfTsushima.exe","HorizonForbiddenWest.exe"};
+ static const char *const xbox[]={"DyingLightGame.exe"};const unsigned ds=sizeof(dualsense)/sizeof(dualsense[0]);
  if(!path||!path[0])return 0;
  const char *leaf=path;for(const char *c=path;*c;++c)if(*c=='/'||*c=='\\')leaf=c+1;
- for(unsigned i=0;i<sizeof(dualsense)/sizeof(dualsense[0]);++i){
-  const char *a=leaf,*b=dualsense[i];
+ for(unsigned i=0;i<ds+sizeof(xbox)/sizeof(xbox[0]);++i){
+  const char *a=leaf,*b=i<ds?dualsense[i]:xbox[i-ds];
   while(*a&&*b&&(*a>='A'&&*a<='Z'?*a|0x20:*a)==(*b>='A'&&*b<='Z'?*b|0x20:*b)){++a;++b;}
-  if(!*a&&!*b)return 1;
+  if(!*a&&!*b)return i<ds?1:-1;
  }
  return 0;
 }
@@ -347,7 +349,8 @@ static inline int game_pad_known(uint32_t id){
 /* Known game: the id lists first (the Xbox list wins), then the launched executable (the player's or the detected one). */
 static inline int game_profile_pad_known(const GameProfile *p){
  if(!p)return 0;int known=game_pad_known(p->appid);if(known)return known;
- return game_pad_known_executable(p->executable)||(p->detected_valid&&game_pad_known_executable(p->detected.executable));
+ known=game_pad_known_executable(p->executable);
+ return known||!p->detected_valid?known:game_pad_known_executable(p->detected.executable);
 }
 static inline int game_profile_dualsense_native(const GameProfile *p){
  if(!p)return 0;int known=game_profile_pad_known(p);

@@ -2,7 +2,7 @@
 
 [Wersja polska](../RUNTIME_43.md)
 
-The runtime for app 1.4.8. It holds fork patches 0144–0159, the RADV driver with patches 0017–0021, a DXVK library of its own for BeamNG
+The runtime for app 1.4.8. It holds fork patches 0144–0160, the RADV driver with patches 0017–0021, a DXVK library of its own for BeamNG
 and corrected `mf.dll` and `resampledmo.dll`. The number has stayed `.43` since the first candidate; builds are told apart by the file's sum.
 
 ## 1. Contents
@@ -16,6 +16,7 @@ and corrected `mf.dll` and `resampledmo.dll`. The number has stayed `.43` since 
 | 0157 | the code of large libraries is read when first used (Wine 1304), `PW_LAZY_IMAGES=0` turns it off |
 | 0158 | Memory Guard counts free 2 MiB pieces when the driver can make buffers of them |
 | 0159 | sound: small folders are scanned in turns (Wine 1305), a queue of four grains in front of the port, a higher mixer priority |
+| 0160 | Memory Guard: one warning for a map load. The next one only after memory was back above the mark for 30 s without a break |
 
 RADV: 0017–0019 are Mihawk's changes from PS5_Mesa (`53cc83f`, `249fe49`, `f5610fe`): a buffer made of several memory ranges, safe addresses
 for the pieces, a freed buffer keeps its memory until the GPU is done. 0020 and 0021 are ours: another try when the GPU gave memory back
@@ -44,11 +45,16 @@ The port got 174–176 grains a second instead of 187.5, only in BeamNG and in e
 Comparing 13 sessions (Codex) showed that since then the same start-up step works on files for 635–704 ms instead of 282–306 ms.
 
 Wine's server scanned folders under 4096 entries in one go and again after eight times the scan's length. A scan of some hundred entries
-takes about 10 ms, a grain of sound 5.33 ms. **This follows from the code and a model, it was not measured on the console.** In 3 s of the model
+takes about 10 ms, a grain of sound 5.33 ms. **The cause follows from the code and a model**; on the console only the effect of the fix was measured. In 3 s of the model
 the old code holds the server longer than a grain 79 times, the new one never.
 
 The protection works whatever the cause: the queue `PW_AUDIO_QUEUE` (up to 4 grains, 21 ms) with a thread of the launcher. The lead grows one grain at a time and a short sound plays without waiting for the next. By default only in BeamNG's
-profile; `PW_AUDIO_QUEUE=0` turns it off. To look for in the log:
+profile; `PW_AUDIO_QUEUE=0` turns it off.
+
+PS5 trial on 2026-12-23 (app `505a8e6d084d`, Low, internal storage, about 44 min, Italy → Snowy Mountain → Italy, traffic 6/6): 187.5 grains
+a second while driving, 186.5–187.5 in the menu and while loading, the queue empty 20 times in the whole session, a normal exit. The player confirmed better sound and smoother driving.
+
+Counters in the log:
 
 - `PW_WINE64 audio_queue … dry= late= port_max_us=`: an empty queue, late grains from the mixer and the port's own time.
 - `wine-ps5: audio mixer … starved= event_max_us= lock_max_us=`: no data from the game and time spent waiting for the server.
@@ -56,12 +62,12 @@ profile; `PW_AUDIO_QUEUE=0` turns it off. To look for in the log:
 
 ## 4. Tests
 
-`tests/test_runtime43.py`, `tests/test_beamng_*.py`. In the fork `test_pw_lazy_image`, `test_pw_direct_ranges` and `test_pw_audio_queue`.
+`tests/test_runtime43.py`, `tests/test_beamng_*.py`. In the fork `test_pw_lazy_image`, `test_pw_direct_ranges`, `test_pw_audio_queue` and `test_pw_memory_guard`.
 The driver's code was also run over a model of memory in pieces with Wine's reservation: 284 buffers made of pieces, 1022 freed before the GPU was done.
 
 ## 5. To check on the console
 
-1. BeamNG: sound in the menu, while loading and driving, the counters of part 3.
+1. BeamNG: one Memory Guard warning when Snowy Mountain loads (0160).
 2. Other games on the new driver, one with videos among them. Delayed freeing of memory applies to every game.
 3. BeamNG from a USB drive.
 4. The intro of Spyro's third game.

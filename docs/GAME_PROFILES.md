@@ -161,7 +161,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
      potomnym (SUPERHOT.exe → SH.exe) — wybierany jest jedyny inny program folderu, którego `<rdzeń>_Data` ma dane Unity
      (`globalgamemanagers`, `data.unity3d`, `mainData`, `Managed/`, `il2cpp_data/`); dwa takie albo żaden — bez zmian. Lista plików
      instalacji zawiera w tym celu oprócz `.exe` także `UnityPlayer.dll` i te pliki danych. `PlayGTAIV.exe` (zaślepka Rockstar
-     Games Launcher), `LaunchGTAIV.exe`, `LaunchEFLC.exe` → `GTAIV.exe` / `EFLC.exe` obok.
+     Games Launcher), `LaunchGTAIV.exe`, `LaunchEFLC.exe` → `GTAIV.exe` / `EFLC.exe` obok; od 1.4.8 `Control.exe` → `Control_DX11.exe`.
    - **UDK**: klucz `EULAAccepted` ([GAME_LAUNCH.md](GAME_LAUNCH.md) §2, krok 7).
 2f. Przepisy gier (od 1.1.8; poz. 24 — dane z PC5 v2.3.13 `recipes[]`, `known_games[]`, `program_versions[]`, `installer_keys[]`
    (LGPL-2.1+) i prospero-win-profiles `2db551b` (MIT); tabela `recipes[]` w `src/game_launch.c`): przepis pasuje do nazwy pliku
@@ -179,6 +179,8 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Deus Ex: Mankind Divided (od 1.4.6) | `DXMD.exe` obok `Tobii.EyeX.Client.dll` | Przy starcie Wine próbuje zarezerwować 896 GiB przestrzeni adresowej (`PW_PS5_HIGH_RESERVE_GB=896`). Własna wartość w profilu ma pierwszeństwo. Rozmiar dotyczy adresów wirtualnych, nie fizycznej pamięci RAM. |
    | Icewind Dale II (od 1.4.6) | `IWD2.exe` obok `icewind2.ini` | Z `wine_d3d_config` DirectDraw korzysta z WineD3D na Vulkanie. Na OpenGL menu wyświetlało się na przemian z ekranem ładowania. Ręczny wybór grafiki ma pierwszeństwo. |
    | STRETCHER.MEN | `stretchermen.exe` | `-dx11` (chyba że argumenty nazywają API) |
+   | Dying Light (od 1.4.8, [#15](https://github.com/sysophelper-droid/ps5pcgl/issues/15)) | `DyingLightGame.exe` obok `rd3d11_x64_rwdi.dll` | grafika Direct3D 12 (rysuje `d3d11` z DXVK, który gra ładuje sama). Pad Xbox: lista po nazwie pliku w `game_pad_known_executable` |
+   | Control Ultimate Edition (od 1.4.8, [#13](https://github.com/sysophelper-droid/ps5pcgl/issues/13)) | `Control_DX11.exe` obok `renderer_rmdwin7_f.dll` | grafika Direct3D 12, jak wyżej. Starter `Control.exe` → `Control_DX11.exe` obok (2e) |
    | Resident Evil 3 z Seamless HD (od 1.2.0) | `bio3hd.asi` obok | tylko z `wine_d3d_config`: Direct3D z Wine (WineD3D) na Vulkanie zamiast DXVK — `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` |
    | Baldur's Gate II (od 1.2.0) | `BGMain.exe` | tylko z `wine_d3d_config`: `WINE_D3D_CONFIG=renderer=vulkan,VideoMemorySize=2048` (grafika z wykrycia) |
    | Call of Juarez (od 1.2.9) | `CoJ.exe` obok `ChromeEngine3.dll` | „Widok: Cały pulpit Wine”, gdy profil ma „Okno gry” (bit `RECIPE_VIEW` 256): okno Javy przed DXVK zostawiało mały obszar widoku i sterownik PS5 zatrzymywał na nim kursor i obrót kamery |
@@ -484,7 +486,7 @@ w pozostałych grach — pad Xbox (`xinput`). Sygnały (2026-10-27, po Trine 2 �
 | Biblioteka pada Sony (`libScePad*.dll`, porty PlayStation na PC) | import albo plik w instalacji | `PE_IMPORT_SCE_PAD` |
 | Unity Input System z układem DualSense | `DualSenseGamepadHID` w `Unity.InputSystem.dll` (`*_Data/Managed/`) | `PE_HINT_UNITY_DUALSENSE` |
 | Rewired z DualSense | `DualSense` (ASCII/UTF-16) w `Rewired_Core.dll` | `PE_HINT_REWIRED_DUALSENSE` |
-| Lista znanych gier | `game_profile_pad_known` (2026-10-29: także po nazwie pliku `.exe` dla każdego dostawcy — `GoW.exe`, `Spider-Man.exe`, `tlou-i.exe`, `RiftApart.exe`, `GhostOfTsushima.exe`, `HorizonForbiddenWest.exe`; God of War z Epic) i `game_pad_known`: DualSense — porty Sony (God of War 1593500, Spider-Man Remastered 1817070, The Last of Us Part I 1888930, Returnal 1649240, Ratchet & Clank: Rift Apart 1895880, Ghost of Tsushima 2215430, Horizon Forbidden West 2420110); zawsze Xbox — Trine 2 (35720) | — |
+| Lista znanych gier | `game_profile_pad_known` (2026-10-29: także po nazwie pliku `.exe` dla każdego dostawcy — `GoW.exe`, `Spider-Man.exe`, `tlou-i.exe`, `RiftApart.exe`, `GhostOfTsushima.exe`, `HorizonForbiddenWest.exe`; God of War z Epic) i `game_pad_known`: DualSense — porty Sony (God of War 1593500, Spider-Man Remastered 1817070, The Last of Us Part I 1888930, Returnal 1649240, Ratchet & Clank: Rift Apart 1895880, Ghost of Tsushima 2215430, Horizon Forbidden West 2420110); zawsze Xbox — Trine 2 (35720) i od 1.4.8 Dying Light (`DyingLightGame.exe`) | — |
 
 Same pliki `SDL2.dll`/`SDL3.dll` (`PE_IMPORT_SDL`), `Unity.InputSystem.dll` (`PE_HINT_UNITY_INPUT`) i
 `Rewired_Core.dll` (`PE_HINT_REWIRED`) nadal są zapisywane w wykryciu, ale nie decydują: stary SDL2 widzi DualSense jako

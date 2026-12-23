@@ -467,12 +467,18 @@ class PeImageTests(unittest.TestCase):
                 self.assertEqual(self.select([{"exe": "SUPERHOT.exe"}], files + other)["executable"], "SUPERHOT.exe")
         self.assertEqual(self.select([{"exe": "SUPERHOT.exe"}], [f for f in files if f[0] != "UnityPlayer.dll"])["executable"], "SUPERHOT.exe")
         self.assertEqual(self.select([{"exe": "SUPERHOT.exe"}], files[:3] + [("SH_Data/readme.txt", 9)])["executable"], "SUPERHOT.exe")
-        for starter, game in (("PlayGTAIV.exe", "GTAIV.exe"), ("LaunchGTAIV.exe", "GTAIV.exe"), ("LaunchEFLC.exe", "EFLC.exe")):
+        for starter, game in (("PlayGTAIV.exe", "GTAIV.exe"), ("LaunchGTAIV.exe", "GTAIV.exe"), ("LaunchEFLC.exe", "EFLC.exe"),
+                              ("Control.exe", "Control_DX11.exe")):
             with self.subTest(starter=starter):
                 r = self.select([{"exe": "GTAIV\\" + starter}], [("GTAIV/" + starter, 9), ("GTAIV/" + game, 15_000_000), ("GTAIV/x.exe", 1)])
                 self.assertEqual((r["executable"], r["working_dir"]), ("GTAIV/" + game, "GTAIV"))
         r = self.select([{"exe": "PlayGTAIV.exe"}], [("PlayGTAIV.exe", 9), ("other/GTAIV.exe", 9)])
         self.assertEqual(r["executable"], "PlayGTAIV.exe")
+        # Another game's Control.exe, and Control with its Direct3D 12 program only, stay as they are.
+        for beside in ("Game.dll", "Control_DX12.exe"):
+            with self.subTest(beside=beside):
+                r = self.select([{"exe": "Control.exe"}], [("Control.exe", 90_000), (beside, 9)])
+                self.assertEqual(r["executable"], "Control.exe")
 
     def test_unreal_bootstrap_runs_its_shipping_build(self):
         """Demon of the Dark (2582100): the option DemonOfTheDark.exe is the Unreal bootstrap that CreateProcess-es

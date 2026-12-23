@@ -1762,6 +1762,35 @@ class GameLaunchTests(unittest.TestCase):
         r = self.run_launch(exe='GTAIV\\PlayGTAIV.exe'); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertEqual([l for l in self.env_lines() if l.startswith('DXVK_CONFIG')], ['DXVK_CONFIG_FILE=C:/my.conf', 'DXVK_CONFIG=dxgi.maxDeviceMemory=4096'])
 
+    def test_dying_light_and_control_defaults(self):
+        """1.4.8 (#15, #13): Dying Light and Control load Direct3D 11 from a renderer DLL of their own, so their imports name no
+        graphics: Direct3D 12 (DXVK's d3d11, as played on the console), DXVK on a runtime without VKD3D. Without that DLL beside
+        the program the name alone changes nothing; the player's graphics win. Control.exe starts Control_DX11.exe."""
+        D3D12 = 'dll_overrides = d3d8,d3d9,d3d10core,d3d11,dxgi=n;d3d12,d3d12core=n,b\n'
+        DXVK = 'dll_overrides = d3d8,d3d9,d3d10core,d3d11,dxgi=n\n'
+        game = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'user32.dll')).build()
+        def one(exe, *extra):
+            self.fresh(); self.install(exe=False, dll=False, extra=((exe, game),) + extra)
+            r = self.run_launch(exe=exe.replace('/', '\\')); self.assertEqual(r['prepare']['rc'], 0, r)
+            return r, self.profile_text()
+        cases = (('DyingLightGame.exe', 'rd3d11_x64_rwdi.dll'), ('ctl/Control_DX11.exe', 'ctl/renderer_rmdwin7_f.dll'))
+        for caps, line in ((('return', 'exit', 'vkd3d'), D3D12), (('return', 'exit'), DXVK)):
+            for exe, dll in cases:
+                with self.subTest(caps=caps, exe=exe):
+                    self.runtime(caps=caps)
+                    r, text = one(exe)
+                    self.assertNotIn('dll_overrides = d3d', text); self.assertEqual(r['recipe'], [], r)
+                    r, text = one(exe, dll)
+                    self.assertIn(line, text); self.assertEqual(r['recipe'], [1], r)
+                    self.assertEqual(self.h('override', graphics=2)['rc'], 0)
+                    r = self.run_launch(exe=exe.replace('/', '\\')); self.assertEqual(r['prepare']['rc'], 0, r)
+                    self.assertIn('graphics = opengl\n', self.profile_text()); self.assertEqual(r['recipe'], [], r)
+        self.runtime(caps=('return', 'exit', 'vkd3d'))
+        r, text = one('ctl/Control.exe', ('ctl/Control_DX11.exe', game), ('ctl/Control_DX12.exe', game), 'ctl/renderer_rmdwin7_f.dll')
+        self.assertEqual(r['profile']['executable'], 'ctl/Control_DX11.exe', r); self.assertIn(D3D12, text)
+        self.assertEqual(self.h('override', exe_override='ctl/Control_DX12.exe')['rc'], 0)   # the player's program stays
+        r = self.run_launch(exe='ctl\\Control.exe'); self.assertEqual(r['profile']['executable'], 'ctl/Control_DX12.exe', r)
+
     def test_recipes_memory_arguments_graphics_windows_version_and_installer_keys(self):
         """A24 (PC5 recipes/program_versions/installer_keys, prospero-win-profiles blackmesa): Gears of War: E-Day 6 GiB of
         DXVK memory; Black Mesa -oldgameui (by its program or its Steam app id); HoMM IV Wine's 2D path; STRETCHER.MEN -dx11

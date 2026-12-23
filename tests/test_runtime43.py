@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Runtime .43 (docs/RUNTIME_43.md): fork 0144-0159, RADV 0017-0021, BeamNG's own DXVK, Spyro's sound."""
+"""Runtime .43 (docs/RUNTIME_43.md): fork 0144-0160, RADV 0017-0021, BeamNG's own DXVK, Spyro's sound."""
 import hashlib
 import json
 from pathlib import Path
@@ -13,8 +13,8 @@ from tests.beamng_patches import PATCHES, replay_beamng
 VERSION = '0.2.0-ps5pcgl.43'
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = 'a3acb44c05bef90364bd0fd4375a3ccdcfb2c94438bbf912c0cd1ebd976d3ca7'
-HOST = 'c6637c8b419c588720582e33e93f54ccc859ec251af6202140d30f24f4a3f96e'
+TITLE = '8a126b08f374db06c924b130cf9b93af2f2c15087a24c18f70c3824ddc259ab7'
+HOST = '477db67a5f638e51030de00d36cb52e35638f91541afc0a07535984fa03cab92'
 CHILD = '88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05'
 BEAM_DXVK = '7dbaf33109a81cbde29870202d5b126a30d1b26ec4e93440d7e2463bf5a7165a'
 MODULES = {
@@ -44,8 +44,8 @@ class Runtime43(unittest.TestCase):
         current = fork['runtime_version'] == VERSION
         pinned = fork if current else fork['previous'][VERSION]
         self.assertEqual((pinned['eboot_sha256'], pinned['child_loader_sha256']), (TITLE, CHILD))
-        entries = [p for p in fork['patches'] if '0144' <= p['file'][:4] <= '0159']
-        self.assertEqual([p['file'][:4] for p in entries], [f'{n:04d}' for n in range(144, 160)])
+        entries = [p for p in fork['patches'] if '0144' <= p['file'][:4] <= '0160']
+        self.assertEqual([p['file'][:4] for p in entries], [f'{n:04d}' for n in range(144, 161)])
         for entry in entries:
             self.assertEqual(entry['sha256'], digest(PATCHES / entry['file']))
         self.assertIn('305 patches, 98fb7363', wine['checks']['runtime_' + VERSION]['wine_series'])
@@ -93,6 +93,15 @@ class Runtime43(unittest.TestCase):
             subprocess.run(['clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-fsanitize=address,undefined',
                             '-fno-sanitize-recover=all', 'tests/test_pw_audio_queue.c', '-o', 'queue'], cwd=work, check=True)
             self.assertRegex(subprocess.check_output([work / 'queue'], text=True, timeout=120), r'queued [01], .* OK')
+
+    def test_one_memory_warning_for_a_map_load(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=work, check=True)
+            replay_beamng(work, 'src/pw_memory_guard.c', 'src/pw_memory_guard.h', 'tests/test_pw_memory_guard.c', last='0160')
+            subprocess.run(['clang', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            'src/pw_memory_guard.c', 'tests/test_pw_memory_guard.c', '-o', 'guard'], cwd=work, check=True)
+            self.assertEqual(subprocess.check_output([work / 'guard'], text=True, timeout=60), 'memory guard passed\n')
 
 
 if __name__ == '__main__':
