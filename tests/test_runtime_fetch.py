@@ -1003,8 +1003,9 @@ class RuntimeFetchTests(unittest.TestCase):
         header = (ROOT / 'src/runtime_prospero.h').read_text()
         version = pin.split('#define RUNTIME_PIN_VERSION "')[1].split('"')[0]
         self.assertEqual(version, VERSION)
-        if VERSION != "0.2.0-ps5pcgl.41":
-            self.assertIn("0.2.0-ps5pcgl.41", FORK["previous"])
+        for release in ("0.2.0-ps5pcgl.41", "0.2.0-ps5pcgl.42", "0.2.0-ps5pcgl.43"):
+            if VERSION != release:
+                self.assertIn(release, FORK["previous"])
         self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{version}"', header)
         self.assertNotIn('RUNTIME_PIN_ZIP_SIZE 0ull', pin)
         # 1.4.2: the app pins the template asset of the same release (games cannot start without it).

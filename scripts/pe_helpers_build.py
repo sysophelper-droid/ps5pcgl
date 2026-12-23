@@ -40,7 +40,7 @@ LDFLAGS = ['/dll', '/nodefaultlib', '/entry:DllEntry', '/subsystem:windows', '/m
 # kernel32 functions of the CEF proxy: name, bytes of stdcall arguments on x86
 CEF_IMPORTS = [('GetModuleHandleW', 4), ('LoadLibraryW', 4), ('GetProcAddress', 8), ('GetModuleFileNameW', 12),
                ('GetStdHandle', 4), ('WriteFile', 20),
-               ('GetEnvironmentVariableW', 12)]
+               ('GetEnvironmentVariableW', 12), ('GetCommandLineW', 0), ('GetSystemInfo', 4)]
 CEF_ARCHES = [('x86', 'i686-pc-windows-msvc', 'x86', 'i386', 0x14c), ('x64', 'x86_64-pc-windows-msvc', 'x64', 'i386:x86-64', 0x8664)]
 
 

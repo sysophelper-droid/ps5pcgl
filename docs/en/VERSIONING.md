@@ -36,6 +36,8 @@ The app's startup notification (since 1.2.20) shows “PS5 PC Game Launcher v<ve
 selected, a second line “Runtime <runtime version>”. The fixed marker “PS5 PC Game Launcher: ELF dziala! Build …” stays only in
 the ELF file (tools and tests look for it there) and in the console payloads' notifications (installer, updater, repair).
 
+Keep app and runtime versions unchanged between local test builds until release. Use build IDs and SHA-256 digests to distinguish builds.
+
 ## 3. Releasing a new version
 
 1. Change `VERSION` (e.g. `1.1.0`).

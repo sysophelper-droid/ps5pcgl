@@ -1,0 +1,269 @@
+From 04f5d94704bf5797eece5b0f5c36f445a040ad27 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 21:22:04 +0100
+Subject: [PATCH] ps5pcgl: preserve a continuous block on Rally restarts and
+ classify live Wine views
+
+Plan the 272 MiB and 128 MiB plus one allocation unit requests before the normal split can consume a 132 MiB hole. Bound the scratch space and permit a residual tail only above 292 MiB. Report private backing by reservation size and view age under nonblocking locks, without changing guard limits.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/wine64_main.c                          |  14 +-
+ .../1301-ntdll-ps5-live-view-backing.patch    | 120 ++++++++++++++++++
+ wine/ps5/pw_wine_dmem.c                       |   2 +-
+ wine/ps5/pw_wine_dmem.h                       |   2 +-
+ wine/ps5/pw_wine_dmem_ps5.c                   |  28 ++--
+ 5 files changed, 154 insertions(+), 12 deletions(-)
+ create mode 100644 wine/patches/1301-ntdll-ps5-live-view-backing.patch
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8c1994e..273c69f 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -4052,7 +4052,7 @@ int main(int argc, char **argv)
+         else if (tick % 24 == 0 && pw_children_ps5_started() && pw_children_run_running())
+             pw_children_ps5_idle(children_census);
+         if (tick % 60 == 0) {
+-            uint64_t v[16] = { 0 };
++            uint64_t v[26] = { 0 };
+             PwFileCensus census;
+ 
+             file_census_note(&census);
+@@ -4079,7 +4079,17 @@ int main(int argc, char **argv)
+              * path and only log changes. Older ntdll builds return nine. */
+             if (start.virtual_stats && (cef_budget > 0 || tick % 300 == 0)) {
+                 static uint64_t fixed, decommit, retry;
+-                unsigned n = start.virtual_stats(v, 16);
++                int census_vm = cef_budget > 0 && tick % 300 == 0 && !close_requested && !guard_close_pending;
++                unsigned n = start.virtual_stats(v, census_vm ? 26 : 16);
++                if (census_vm && n == 26) {
++                    PS5LOG_LOG("PW_CEF live_vm gen=%llu image_kib=%llu system_kib=%llu mapped_kib=%llu "
++                               "small_kib=%llu medium_kib=%llu large_kib=%llu private_views=%llu old_kib=%llu",
++                               (unsigned long long)v[25], (unsigned long long)(v[17] >> 10),
++                               (unsigned long long)(v[18] >> 10), (unsigned long long)(v[19] >> 10),
++                               (unsigned long long)(v[20] >> 10), (unsigned long long)(v[21] >> 10),
++                               (unsigned long long)(v[22] >> 10), (unsigned long long)v[23],
++                               (unsigned long long)(v[24] >> 10));
++                } else if (census_vm) PS5LOG_LOG("PW_CEF live_vm unavailable=1");
+                 if (cef_budget > 0 && tick % 300 == 0 && n > PW_CHILDREN_LIVE_VIEW_INDEX)
+                     PS5LOG_LOG("PW_CEF views=%llu", (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
+                 if (cef_budget > 0 && n >= 12 && (fixed != v[9] || decommit != v[10] || retry != v[11])) {
+diff --git a/wine/patches/1301-ntdll-ps5-live-view-backing.patch b/wine/patches/1301-ntdll-ps5-live-view-backing.patch
+new file mode 100644
+index 0000000..793466d
+--- /dev/null
++++ b/wine/patches/1301-ntdll-ps5-live-view-backing.patch
+@@ -0,0 +1,120 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 22 Dec 2026 20:18:00 +0000
++Subject: [PATCH] ntdll: attribute live backing in the BeamNG title
++
++Only aggregate sizes and counts leave the virtual memory manager.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -334,6 +334,8 @@
++  */
++ #ifdef __PROSPERO__
++ static BOOL ps5_image_totals( ULONG64 *out );
+++static BOOL ps5_view_totals( ULONG64 *out );
+++static unsigned short ps5_generation; /* protected by virtual_mutex */
++ #endif
++
++ DECLSPEC_EXPORT unsigned int __wine_virtual_stats( ULONG64 *out, unsigned int count )
++@@ -343,7 +345,8 @@
++     for (i = 0; out && i < count && i < VM_STAT_COUNT; i++)
++         out[i] = __atomic_load_n( &vm_stats[i], __ATOMIC_RELAXED );
++ #ifdef __PROSPERO__
++-    /* Storage alone asks for 17 slots. Keep older queries lock-free. */
+++    /* Only the title asks for 26 slots. Storage still asks for 17. */
+++    if (out && count == 26) return ps5_view_totals( out + 13 ) ? 26 : VM_STAT_COUNT;
++     if (out && count >= 17 && ps5_image_totals( out + 13 )) return 17;
++ #endif
++     return VM_STAT_COUNT;
++@@ -383,6 +386,7 @@
++     size_t        size;          /* size in bytes */
++     unsigned int  protect;       /* protection for all pages at allocation time and SEC_* flags */
++ #ifdef __PROSPERO__
+++    unsigned short ps5_birth;    /* generation at view creation */
++     BYTE ps5_dll;                /* 0 other, 1 PE DLL, 2 libcef or its proxy */
++ #endif
++ };
++@@ -2554,6 +2558,7 @@
++     view->protect = vprot;
++ #ifdef __PROSPERO__
++     view->ps5_dll = 0;
+++    view->ps5_birth = ps5_generation;
++ #endif
++     if (use_kernel_writewatch) vprot &= ~VPROT_WRITEWATCH;
++     set_page_vprot( base, size, vprot );
++@@ -3458,6 +3463,7 @@
++         new_view->protect = view->protect;
++ #ifdef __PROSPERO__
++         new_view->ps5_dll = view->ps5_dll;
+++        new_view->ps5_birth = view->ps5_birth;
++ #endif
++
++         unregister_view( view );
++@@ -9084,6 +9090,66 @@
++
++ extern int __wine_ps5_try_image_bytes( const void *, size_t, size_t * );
++
+++/* Only the BeamNG title requests the extended sample. Attribute physical
+++ * backing, not the reserved size. Never fault in game pages or wait for
+++ * either Wine lock. A busy/over-budget walk publishes no partial totals. */
+++static BOOL ps5_view_totals( ULONG64 *out )
+++{
+++    struct file_view *view;
+++    sigset_t saved;
+++    struct timespec begin, now;
+++    unsigned int steps = 0;
+++    ULONG64 totals[13] = {0};
+++    BOOL ok = FALSE;
+++
+++    if (!__atomic_load_n( &vm_stats[VM_STAT_LIVE_VIEWS], __ATOMIC_ACQUIRE )) return FALSE;
+++    if (pthread_sigmask( SIG_BLOCK, &server_block_set, &saved )) return FALSE;
+++    if (pthread_mutex_trylock( &virtual_mutex )) goto done;
+++    if (clock_gettime( CLOCK_MONOTONIC, &begin )) goto unlock;
+++    WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
+++    {
+++        size_t backed;
+++        if (++steps > 8192) goto unlock;
+++        if (!(steps % 128))
+++        {
+++            if (clock_gettime( CLOCK_MONOTONIC, &now ) ||
+++                (now.tv_sec - begin.tv_sec) * 1000000000LL + now.tv_nsec - begin.tv_nsec >= 2000000)
+++                goto unlock;
+++        }
+++        if (!__wine_ps5_try_image_bytes( view->base, view->size, &backed )) goto unlock;
+++        if (view->protect & SEC_IMAGE)
+++        {
+++            totals[4] += backed;
+++            if (view->ps5_dll)
+++            {
+++                totals[0] += backed;
+++                totals[2]++;
+++                if (view->ps5_dll == 2) { totals[1] += backed; totals[3]++; }
+++            }
+++        }
+++        else if (view->protect & VPROT_SYSTEM) totals[5] += backed;
+++        else if (!is_view_valloc( view )) totals[6] += backed;
+++        else if (backed)
+++        {
+++            unsigned int bin = view->size < (1u << 20) ? 7 : view->size < (32u << 20) ? 8 : 9;
+++            totals[bin] += backed;
+++            totals[10]++;
+++            /* Six completed sample intervals, not a page allocation date.
+++             * A split inherits its parent's age. Do not wrap at saturation. */
+++            if (ps5_generation - view->ps5_birth >= 6) totals[11] += backed;
+++        }
+++    }
+++    totals[12] = ps5_generation;
+++    if (ps5_generation < 65535) ps5_generation++;
+++    memcpy( out, totals, sizeof(totals) );
+++    ok = TRUE;
+++unlock:
+++    pthread_mutex_unlock( &virtual_mutex );
+++done:
+++    pthread_sigmask( SIG_SETMASK, &saved, NULL );
+++    return ok;
+++}
+++
++ static BOOL ps5_image_totals( ULONG64 *out )
++ {
++     struct file_view *view;
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 2e8f510..b161adb 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -331,7 +331,7 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     int64_t offset;
+ 
+     if (protection != READ_WRITE && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) goto failed;
+-    if (d->pack && protection == READ_WRITE && bytes >= (32u << 20) && bytes <= (128u << 20) &&
++    if (d->pack && protection == READ_WRITE && bytes >= (16u << 20) && bytes <= (320u << 20) &&
+         d->split_unit && !(d->split_unit % ops->page) && d->run_capacity - d->run_count >= 2 &&
+         d->missing_count < PW_WINE_DMEM_MAX_REGIONS) {
+         int packed = back_parts(d, address, bytes, 1);
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index a0b0595..f1cbaeb 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -39,7 +39,7 @@ enum {
+     PW_SPLIT_MAP, PW_SPLIT_UNMAP, PW_SPLIT_RESERVE, PW_SPLIT_RELEASE,
+ };
+ 
+-/* Optional preallocation outside the largest free interval. Only READY
++/* Optional preallocation preserving a contiguous interval. Only READY
+  * owns the complete request. On a race the acquired prefix is returned
+  * to the same rollback path as an ordinary split. */
+ enum { PW_PACK_SKIP, PW_PACK_READY, PW_PACK_SHORT, PW_PACK_RACE, PW_PACK_QUERY, PW_PACK_MAP, PW_PACK_ABORT };
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 64e6527..51872c1 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -86,8 +86,8 @@ extern size_t sceKernelGetDirectMemorySize(void);
+ 
+ #if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
+ /* One candidate per disjoint interval. Splitting a candidate only after
+- * selecting it bounds the work to 34 queries including root validation. */
+-enum { PACK_MAX = 16, PACK_MIN = 1u << 20 };
++ * selecting it bounds the work to 130 queries including root validation. */
++enum { PACK_MAX = 64, PACK_MIN = 1u << 20 };
+ typedef struct Spare {
+     int64_t lo, hi, at;
+     size_t size;
+@@ -109,15 +109,18 @@ static int spare_query(int64_t lo, int64_t hi, Spare *s)
+ static unsigned plan_spares(PwWineDmemRun *parts, unsigned capacity, size_t bytes, unsigned *count)
+ {
+     const size_t pool = sceKernelGetDirectMemorySize();
+-    Spare root, check, todo[PACK_MAX + 1];
++    /* Only the title's single dmem instance calls here, under its lock.
++     * Keep the bounded work queue off the game thread's stack. */
++    static Spare todo[PACK_MAX + 1];
++    Spare root, check;
+     unsigned pending = 0, planned = 0;
+     size_t left = bytes;
+     if (!pool || pool > INT64_MAX || pool % PAGE || spare_query(0, (int64_t)pool, &root) != 1)
+         return PW_PACK_QUERY;
+-    /* The 0149 trace had a 323 MiB block, then an 88 MiB Wine grant
+-     * and 128 MiB of BO growth. Avoid touching smaller requests, a pool
+-     * already below the guard floor, or a pool with ample headroom. */
+-    if (root.size < (129u << 20) || root.size > (384u << 20)) return PW_PACK_SKIP;
++    /* 0150: even a 132 MiB hole was consumed by the ordinary fallback
++     * for a 272.1875 MiB commit despite ample disjoint backing. Start
++     * before the 90.75 MiB commit at 414 MiB on the way into traffic. */
++    if (root.size < (129u << 20) || root.size > (512u << 20)) return PW_PACK_SKIP;
+     if (capacity > PACK_MAX) capacity = PACK_MAX;
+     Spare pick = root;
+     while (left && planned < capacity) {
+@@ -127,7 +130,7 @@ static unsigned plan_spares(PwWineDmemRun *parts, unsigned capacity, size_t byte
+         int b = spare_query(pick.at + (int64_t)pick.size, pick.hi, &todo[pending]);
+         if (b < 0) return PW_PACK_QUERY;
+         pending += (unsigned)b;
+-        if (!pending) return PW_PACK_SHORT;
++        if (!pending) break;
+         unsigned best = 0;
+         for (unsigned i = 1; i < pending; ++i)
+             if (todo[i].size > todo[best].size) best = i;
+@@ -139,6 +142,15 @@ static unsigned plan_spares(PwWineDmemRun *parts, unsigned capacity, size_t byte
+         parts[planned++] = (PwWineDmemRun){0, piece, pick.at};
+         left -= piece;
+     }
++    /* A short plan can use a small tail at the far edge only when
++     * the remaining interval still fits the 129 MiB floor plus the
++     * observed 128 + 33 MiB GPU growth, with 2 MiB to spare. Never
++     * borrow from the 132 MiB block at the start of Riviera. */
++    if (left && planned && planned < capacity && left <= (32u << 20) &&
++        root.size >= (292u << 20) + left) {
++        parts[planned++] = (PwWineDmemRun){0, left, root.at + (int64_t)(root.size - left)};
++        left = 0;
++    }
+     if (left) return PW_PACK_SHORT;
+     if (spare_query(0, (int64_t)pool, &check) != 1 || check.at != root.at || check.size != root.size)
+         return PW_PACK_QUERY;
+-- 
+2.55.0
+

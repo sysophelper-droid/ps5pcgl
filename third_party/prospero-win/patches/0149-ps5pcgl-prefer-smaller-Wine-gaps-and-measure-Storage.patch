@@ -1,0 +1,619 @@
+From 7ca1421336236b2977792f70d0ce9bb33cfaafb3 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 19:48:28 +0100
+Subject: [PATCH] ps5pcgl: prefer smaller Wine gaps and measure Storage DLL
+ backing
+
+For the BeamNG title, try a fitting secondary direct range for large requests under pressure and fall back to the original allocator on refusal. Track the choices. Report only numerical Storage DLL, libcef and heap totals using nonblocking samples. Preserve the existing guard and 40-byte memory report.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/child/pw_child.c                       |  17 +-
+ native/pw_children_run.c                      |  18 ++-
+ native/wine64_main.c                          |   9 +-
+ tests/test_pw_children_run.c                  |  22 ++-
+ tests/test_pw_wine_dmem.c                     |   7 +
+ ...ntdll-ps5-sample-storage-dll-backing.patch | 149 ++++++++++++++++++
+ wine/ps5/children/pw_children_wire.h          |   8 +-
+ wine/ps5/pw_wine_dmem.c                       |  19 ++-
+ wine/ps5/pw_wine_dmem.h                       |   2 +
+ wine/ps5/pw_wine_dmem_ps5.c                   |  64 +++++++-
+ 10 files changed, 297 insertions(+), 18 deletions(-)
+ create mode 100644 wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 3645541..66e79d1 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -408,7 +408,7 @@ static void elf_progress(int point, const PwPrxElfPs5Stats *s)
+ 
+ static struct { long tid; pthread_t thread; } threads[MAX_THREADS];
+ static unsigned int thread_count;
+-static int renderer, renderer_floor;
++static int renderer, renderer_floor, storage;
+ static unsigned rr_ok, rr_fifo, rr_other, rr_failed;
+ static pthread_mutex_t threads_lock = PTHREAD_MUTEX_INITIALIZER;
+ 
+@@ -555,6 +555,19 @@ static void report_memory(void)
+         if (sample.over_cap) value |= PW_CHILDREN_MEMORY_LIMIT_REFUSED;
+         if (sample.refusals > sample.over_cap) value |= PW_CHILDREN_MEMORY_SYSTEM_REFUSED;
+     }
++    /* Only Storage samples the optional image census. All allocator and
++     * VM locks are tried once; a missed sample leaves the tag clear. */
++    if (storage && memory.dmem != PW_CHILDREN_MEMORY_UNKNOWN && try_memory_stats && start.virtual_stats) {
++        uint64_t stats[28], v[17];
++        if (try_memory_stats(stats, 28) >= 28 && start.virtual_stats(v, 17) >= 17 &&
++            v[13] <= memory.dmem && v[14] <= v[13] && stats[27] <= memory.dmem - v[13] &&
++            (v[13] >> 10) <= INT32_MAX && v[15] <= UINT16_MAX && v[16] <= v[15]) {
++            value |= PW_CHILDREN_MEMORY_STORAGE;
++            memory.heap = stats[27];
++            memory.reserved = (uint32_t)(v[15] | (v[16] << 16));
++            cpu = (int64_t)((v[13] >> 10) | ((v[14] >> 10) << 32));
++        }
++    }
+     pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, value, cpu, sizeof(memory));
+     send_frame(&frame, &memory, NULL, 0);
+ }
+@@ -652,6 +665,7 @@ int main(void)
+         frame.kind != PW_CHILDREN_HANDOVER || rights[0] < 0 || rights[1] < 0)
+         failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     const int renderer_requested = frame.extra == PW_CHILDREN_RENDERER;
++    const int storage_requested = frame.extra == PW_CHILDREN_STORAGE;
+     server_fd = rights[0];
+     control = rights[1];
+     /* runtime .29: the title's hand-over value is this program's direct-memory cap in MiB (0 from an older title) */
+@@ -671,6 +685,7 @@ int main(void)
+     }
+     cef_budget = pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV));
+     renderer = renderer_requested && cef_budget;
++    storage = storage_requested && cef_budget;
+     if (renderer) renderer_floor = pw_priority_ceiling_floor(getenv("PW_THREAD_PRIORITY_CEILING"));
+     AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
+     /* runtime .30: past the title's slice, up to the game's PW_CHILD_DMEM_LIMIT_MIB (default 1024 MiB) */
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index ffa986a..be11432 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -323,7 +323,7 @@ static void send_locked_frame(Child *child, const struct pw_children_frame *fram
+ static void take_memory(Child *child, const struct pw_children_frame *frame, const void *payload)
+ {
+     struct pw_children_memory memory;
+-    unsigned report_id = 0, pressure = 0;
++    unsigned report_id = 0, storage_id = 0, pressure = 0;
+     memcpy(&memory, payload, sizeof(memory));
+     pthread_mutex_lock(&lock);
+     child->resident = memory.resident;
+@@ -335,6 +335,7 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+         child->cef_dmem_refused = 1;
+         say("PW_CEF role=%u id=%u dmem_refused=1", child->cef_role, child->cef_id);
+     }
++    if (child->cef_role == PW_CEF_STORAGE) storage_id = child->cef_id;
+     if (child->cef_role == PW_CEF_RENDERER) {
+         child->renderer.reports++;
+         child->renderer.floor = frame->value & PW_CHILDREN_MEMORY_FLOOR_MASK;
+@@ -348,6 +349,18 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+         child->renderer.rr = memory.reserved;
+     }
+     pthread_mutex_unlock(&lock);
++    if (storage_id) {
++        uint64_t total = memory.dmem >> 10, heap = memory.heap >> 10;
++        uint64_t dll = (uint32_t)frame->extra, cef = (uint64_t)frame->extra >> 32;
++        unsigned images = memory.reserved & 65535, matches = memory.reserved >> 16;
++        if ((frame->value & PW_CHILDREN_MEMORY_STORAGE) && memory.dmem != UINT64_MAX &&
++            memory.heap != UINT64_MAX && dll <= total && cef <= dll && heap <= total - dll && matches <= images)
++            say("PW_CEF storage=%u direct_kib=%llu dll_kib=%llu libcef_kib=%llu heap_kib=%llu other_kib=%llu "
++                "dlls=%u cef_dlls=%u", storage_id, (unsigned long long)total, (unsigned long long)dll,
++                (unsigned long long)cef, (unsigned long long)heap, (unsigned long long)(total - dll - heap),
++                images, matches);
++        else say("PW_CEF storage=%u breakdown=unavailable", storage_id);
++    }
+     if (report_id)
+         say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u mappings=%lld",
+             report_id, (unsigned long long)(memory.dmem >> 10), !!(pressure & PW_CHILDREN_MEMORY_LIMIT_REFUSED),
+@@ -965,7 +978,8 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+         const int fds[2] = { spawn->server_fd, pair[1] };
+         /* runtime .29: the value is the program's direct-memory cap in MiB (pw_children_dmem.h) */
+         pw_children_frame_set(&frame, PW_CHILDREN_HANDOVER, (int32_t)config.child_dmem_mib,
+-                              role == PW_CEF_RENDERER ? PW_CHILDREN_RENDERER : 0, 0);
++                              role == PW_CEF_RENDERER ? PW_CHILDREN_RENDERER :
++                              role == PW_CEF_STORAGE ? PW_CHILDREN_STORAGE : 0, 0);
+         if (pw_children_io_send(link, &frame, NULL, fds, 2, 0)) { error = errno; goto fail; }
+     }
+     /* only once the loader holds them are the title's copies closed (pw_children_wire.h) */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 715c2f7..3e889b7 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1630,11 +1630,11 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+ {
+     if (verdict == PW_GUARD_FINE && s->direct_free_mib > 1024 && guard_samples % 5 != 1) return;
+     const unsigned long long id = guard_samples;
+-    uint64_t v[7] = {0}, w[24] = {0};
++    uint64_t v[7] = {0}, w[27] = {0};
+     PwCefDirect cef = {0};
+     int gpu = vf->direct && vf->direct(v, 7, s->direct_free_mib <= 2048) == 7;
+-    int wine = children_start && children_start->memory_stats &&
+-               children_start->memory_stats(w, 24) == 24;
++    unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 27) : 0;
++    int wine = nw >= 24;
+     int helpers = pw_children_run_direct(&cef);
+     uint64_t reserve = pw_children_ps5_reserve_bytes();
+     const uint64_t before = now_ns();
+@@ -1658,6 +1658,9 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+                helpers && !cef.missing ? direct_kib(cef.renderers) : -1ll,
+                helpers ? (int)cef.active : -1, helpers ? (int)cef.missing : -1,
+                (unsigned long long)cef.oldest_ms, direct_kib(cef_frames.bytes), direct_kib(reserve));
++    if (nw >= 27)
++        PS5LOG_LOG("PW_CEF wine_gap id=%llu placed=%llu placed_kib=%llu retries=%llu", id,
++                   (unsigned long long)w[24], (unsigned long long)(w[25] >> 10), (unsigned long long)w[26]);
+     PS5LOG_LOG("PW_CEF radv id=%llu direct_kib=%lld peak_kib=%lld bo_kib=%lld refused=%lld "
+                "placed=%lld placed_kib=%lld retries=%lld", id, gpu ? direct_kib(v[0]) : -1ll,
+                gpu ? direct_kib(v[1]) : -1ll, gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[3] : -1ll,
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 68d11a2..c430269 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -28,7 +28,7 @@
+ #include <unistd.h>
+ 
+ enum { MODE_NORMAL, MODE_BAD_TOKEN_FIRST, MODE_FAILED, MODE_SILENT, MODE_DESCENDANT, MODE_NO_READY, MODE_DEAF, MODE_DIES,
+-       MODE_LONG, MODE_OUTPUT_GONE, MODE_CEF };
++       MODE_LONG, MODE_OUTPUT_GONE, MODE_CEF, MODE_STORAGE };
+ 
+ static const uint8_t elf[64] = { 0x7f, 'E', 'L', 'F', 2, 1, 1 };
+ static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+@@ -143,6 +143,7 @@ static void *fake_loader(void *arg)
+     f->got_server = write(rights[0], "S", 1) == 1;
+     f->handover_value = frame.value;
+     if (f->mode == MODE_CEF) assert(frame.extra == PW_CHILDREN_RENDERER);
++    if (f->mode == MODE_STORAGE) assert(frame.extra == PW_CHILDREN_STORAGE);
+     if (f->mode == MODE_NORMAL) assert(!frame.extra);
+     close(rights[0]);
+     pthread_mutex_lock(&mutex);
+@@ -205,6 +206,11 @@ static void *fake_loader(void *arg)
+         if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
+         pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED | PW_CHILDREN_MEMORY_LIMIT_REFUSED) : 0,
+                               f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
++        if (f->mode == MODE_STORAGE) {
++            memory.reserved = 37u | (2u << 16);
++            frame.value = PW_CHILDREN_MEMORY_STORAGE;
++            frame.extra = 32768 | (24576ll << 32);
++        }
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+         /* runtime .31: a command line the program prints: its secret values never reach the log */
+@@ -437,7 +443,8 @@ static unsigned open_fds(void)
+ 
+ static int spawn_one(const char *image, unsigned klass, int mode, int *server_peer)
+ {
+-    const char *argv[] = { "wine", image, "--type=renderer", NULL };
++    const char *argv[] = { "wine", image, mode == MODE_STORAGE ? "--type=utility" : "--type=renderer",
++                           mode == MODE_STORAGE ? "--utility-sub-type=storage.mojom.StorageService" : NULL, NULL };
+     const char *envp[] = { "WINEPREFIX=/p", "PW_CHILD=1", NULL };
+     struct pw_children_spawn s;
+     int pair[2], pid, error;
+@@ -890,6 +897,17 @@ int main(int argc, char **argv)
+     before = open_fds();
+     if (argc == 2 && !strcmp(argv[1], "--cef")) {
+         test_cef();
++    } else if (argc == 2 && !strcmp(argv[1], "--storage")) {
++        PwChildrenRunConfig c = config(2);
++        PwChildrenRunOps o = ops_all();
++        c.cef_budget = 1;
++        assert(!pw_children_run_init(&c, &o));
++        assert(spawn_one("a.exe", PW_CHILDREN_CLASS_CEF, MODE_STORAGE, NULL) > 0);
++        const char *report = "PW_CEF storage=1 direct_kib=65536 dll_kib=32768 libcef_kib=24576 "
++                             "heap_kib=8192 other_kib=24576 dlls=37 cef_dlls=2";
++        for (int i = 0; i < 100 && !logged(report); i++) sleep_ms(5);
++        assert(logged("PW_CEF storage=1 breakdown=unavailable") && logged(report));
++        pw_children_run_stop("done");
+     } else {
+         test_init();
+         test_start_signal_stop();
+diff --git a/tests/test_pw_wine_dmem.c b/tests/test_pw_wine_dmem.c
+index 0783e9b..7bec201 100644
+--- a/tests/test_pw_wine_dmem.c
++++ b/tests/test_pw_wine_dmem.c
+@@ -207,6 +207,12 @@ static void test_basics(void)
+     assert(((uint8_t *)at(19))[0] == 0 && ((uint8_t *)at(21))[PAGE - 1] == 0x11);
+     assert(pw_wine_dmem_backed(&dmem, at(18), 8 * PAGE) == 5 * PAGE);
+     check_consistent();
++    size_t sample = 42;
++    dmem.lock = 1;
++    assert(!pw_wine_dmem_try_backed(&dmem, at(20), PAGE, &sample) && sample == 42);
++    dmem.lock = 0;
++    assert(!pw_wine_dmem_try_backed(&dmem, UINTPTR_MAX, 10, &sample) && sample == 42);
++    assert(pw_wine_dmem_try_backed(&dmem, at(20), PAGE, &sample) && sample == PAGE);
+     /* Protection 0 on a gap leaves it reserved; on backed pages it keeps them. */
+     assert(pw_wine_dmem_protect(&dmem, at(24), 2 * PAGE, 0) == 0 && state[24] == RESERVED);
+     assert(pw_wine_dmem_protect(&dmem, at(22), PAGE, 0) == 0 && state[22] == MAPPED && prot_of[22] == 0);
+@@ -228,6 +234,7 @@ static void test_basics(void)
+            (void *)at(41));
+     state[41] = state[42] = FOREIGN;
+     assert(pw_wine_dmem_adopt(&dmem, at(41), 2 * PAGE) == 0 && allocated_pages() == before + 2);
++    assert(pw_wine_dmem_try_backed(&dmem, at(40), 4 * PAGE, &sample) && sample == 2 * PAGE);
+     const uint32_t runs_now = dmem.run_count;
+     assert(pw_wine_dmem_adopt(&dmem, at(41), PAGE) == 0 && dmem.run_count == runs_now);
+     assert(pw_wine_dmem_adopt(&dmem, at(42), PAGE) == 0 && dmem.run_count == runs_now);
+diff --git a/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch b/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
+new file mode 100644
+index 0000000..34aa23b
+--- /dev/null
++++ b/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
+@@ -0,0 +1,149 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 22 Dec 2026 18:44:00 +0000
++Subject: [PATCH] ntdll: sample directly backed DLL bytes for Storage.
++
++Only the opt-in helper snapshot tries the virtual lock. No image bytes,
++filenames or addresses are passed to the host.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -332,12 +332,20 @@
++  * mprotect, resolved faults, images, image mmap, image mprotect); returns how
++  * many counters exist.
++  */
+++#ifdef __PROSPERO__
+++static BOOL ps5_image_totals( ULONG64 *out );
+++#endif
+++
++ DECLSPEC_EXPORT unsigned int __wine_virtual_stats( ULONG64 *out, unsigned int count )
++ {
++     unsigned int i;
++
++     for (i = 0; out && i < count && i < VM_STAT_COUNT; i++)
++         out[i] = __atomic_load_n( &vm_stats[i], __ATOMIC_RELAXED );
+++#ifdef __PROSPERO__
+++    /* Storage alone asks for 17 slots. Keep older queries lock-free. */
+++    if (out && count >= 17 && ps5_image_totals( out + 13 )) return 17;
+++#endif
++     return VM_STAT_COUNT;
++ }
++
++@@ -374,6 +382,9 @@
++     void         *base;          /* base address */
++     size_t        size;          /* size in bytes */
++     unsigned int  protect;       /* protection for all pages at allocation time and SEC_* flags */
+++#ifdef __PROSPERO__
+++    BYTE ps5_dll;                /* 0 other, 1 PE DLL, 2 libcef or its proxy */
+++#endif
++ };
++
++ /* per-page protection flags */
++@@ -2541,6 +2552,9 @@
++     view->base    = base;
++     view->size    = size;
++     view->protect = vprot;
+++#ifdef __PROSPERO__
+++    view->ps5_dll = 0;
+++#endif
++     if (use_kernel_writewatch) vprot &= ~VPROT_WRITEWATCH;
++     set_page_vprot( base, size, vprot );
++
++@@ -3442,6 +3456,9 @@
++         new_view->base    = base + size;
++         new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
++         new_view->protect = view->protect;
+++#ifdef __PROSPERO__
+++        new_view->ps5_dll = view->ps5_dll;
+++#endif
++
++         unregister_view( view );
++         view->size = base - (char *)view->base;
++@@ -4225,6 +4242,34 @@
++     return status;
++ }
++
+++#ifdef __PROSPERO__
+++/* Compare a counted NT basename, never read mapped PE bytes on the observer. */
+++static BOOL ps5_dll_name_equal( const WCHAR *p, unsigned int n, const char *expected )
+++{
+++    unsigned int i;
+++    for (i = 0; i < n; ++i)
+++    {
+++        unsigned int c = p[i];
+++        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+++        if (!expected[i] || c != (unsigned char)expected[i]) return FALSE;
+++    }
+++    return !expected[n];
+++}
+++
+++static BOOL ps5_cef_name( const UNICODE_STRING *name )
+++{
+++    const WCHAR *p;
+++    unsigned int n;
+++    if (!name || !name->Buffer || name->Length % sizeof(WCHAR)) return FALSE;
+++    n = name->Length / sizeof(WCHAR);
+++    p = name->Buffer + n;
+++    while (p > name->Buffer && p[-1] != '\\' && p[-1] != '/') --p;
+++    n -= p - name->Buffer;
+++    return ps5_dll_name_equal( p, n, "libcef.dll" ) ||
+++           ps5_dll_name_equal( p, n, "libcef_pcgl_real.dll" );
+++}
+++#endif
+++
++ /* Account the host calls one image mapping costs (reported per image with
++  * WINEDEBUG=+module). */
++ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRING *nt_name, int fd,
++@@ -4446,6 +4491,10 @@
++     }
++     if (NT_SUCCESS(status))
++     {
+++#ifdef __PROSPERO__
+++        if (pe_mapping->image.image_charact & IMAGE_FILE_DLL)
+++            view->ps5_dll = ps5_cef_name( &pe_mapping->nt_name ) ? 2 : 1;
+++#endif
++         if (is_builtin && !offset) add_builtin_module( view->base, NULL );
++         *addr_ptr = view->base;
++         *size_ptr = size;
++@@ -9033,6 +9082,40 @@
++     struct pw_dump_image image[PW_DUMP_IMAGES];
++ };
++
+++extern int __wine_ps5_try_image_bytes( const void *, size_t, size_t * );
+++
+++static BOOL ps5_image_totals( ULONG64 *out )
+++{
+++    struct file_view *view;
+++    sigset_t saved;
+++    unsigned int steps = 0;
+++    ULONG64 dll = 0, cef = 0, images = 0, matches = 0;
+++    BOOL ok = FALSE;
+++
+++    if (pthread_sigmask( SIG_BLOCK, &server_block_set, &saved )) return FALSE;
+++    if (pthread_mutex_trylock( &virtual_mutex )) goto done;
+++    WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
+++    {
+++        size_t backed;
+++        if (++steps > 8192) goto unlock;
+++        if (!(view->protect & SEC_IMAGE) || !view->ps5_dll) continue;
+++        if (!__wine_ps5_try_image_bytes( view->base, view->size, &backed )) goto unlock;
+++        dll += backed;
+++        images++;
+++        if (view->ps5_dll == 2) { cef += backed; matches++; }
+++    }
+++    out[0] = dll;
+++    out[1] = cef;
+++    out[2] = images;
+++    out[3] = matches;
+++    ok = TRUE;
+++unlock:
+++    pthread_mutex_unlock( &virtual_mutex );
+++done:
+++    pthread_sigmask( SIG_SETMASK, &saved, NULL );
+++    return ok;
+++}
+++
++ static BOOL pw_dump_lock( sigset_t *sigset )
++ {
++     unsigned int i;
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 7fc9e67..0a33915 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -108,10 +108,14 @@ _Static_assert( sizeof(struct pw_children_frame) == 24, "a control frame is part
+ /* MEMORY.value bit 16 indicates at least one child allocation refusal,
+  * independent of whether the fallback succeeded. Low bits still hold the floor. */
+ enum {
+-    PW_CHILDREN_RENDERER = 1, PW_CHILDREN_MEMORY_FLOOR_MASK = 0xffff,
++    PW_CHILDREN_RENDERER = 1, PW_CHILDREN_STORAGE = 2, PW_CHILDREN_MEMORY_FLOOR_MASK = 0xffff,
+     PW_CHILDREN_MEMORY_REFUSED = 1 << 16,
+     PW_CHILDREN_MEMORY_LIMIT_REFUSED = 1 << 17,
+-    PW_CHILDREN_MEMORY_SYSTEM_REFUSED = 1 << 18
++    PW_CHILDREN_MEMORY_SYSTEM_REFUSED = 1 << 18,
++    /* Storage only. MEMORY.extra holds DLL KiB (low) and its CEF subset
++     * (high). reserved carries the two image counts. heap is direct bytes
++     * of the ntdll Unix heap. No addresses, paths, or wire size changes. */
++    PW_CHILDREN_MEMORY_STORAGE = 1 << 19
+ };
+ static inline uint32_t pw_children_rr_counts(unsigned ok, unsigned fifo, unsigned other, unsigned failed)
+ {
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 06fcdd2..352bb2a 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -539,22 +539,37 @@ counted:
+     return -1;
+ }
+ 
+-size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
++static size_t backed_locked(PwWineDmem *d, uintptr_t address, size_t bytes)
+ {
+     const uintptr_t high = address + bytes;
+     size_t total = 0;
+ 
+-    lock(d);
+     for (uint32_t i = first_after(d, address); i < d->run_count && d->runs[i].address < high; i++) {
+         if (d->runs[i].offset < 0) continue;   /* a caller's mapping, or the fallback's flexible memory */
+         uintptr_t from = d->runs[i].address > address ? d->runs[i].address : address;
+         uintptr_t to = end_of(&d->runs[i]) < high ? end_of(&d->runs[i]) : high;
+         total += to - from;
+     }
++    return total;
++}
++
++size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    lock(d);
++    size_t total = backed_locked(d, address, bytes);
+     unlock(d);
+     return total;
+ }
+ 
++int pw_wine_dmem_try_backed(PwWineDmem *d, uintptr_t address, size_t bytes, size_t *out)
++{
++    if (!out || !bytes || address + bytes < address ||
++        __atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE)) return 0;
++    *out = backed_locked(d, address, bytes);
++    unlock(d);
++    return 1;
++}
++
+ int pw_wine_dmem_try_stats(PwWineDmem *d, PwWineDmemStats *stats)
+ {
+     if (__atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE)) return 0;
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index e7f195b..ead77e2 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -152,6 +152,8 @@ int pw_wine_dmem_adopt(PwWineDmem *, uintptr_t address, size_t bytes);
+ int pw_wine_dmem_protect(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
+ /* How many bytes of the range are backed by direct memory. */
+ size_t pw_wine_dmem_backed(PwWineDmem *, uintptr_t address, size_t bytes);
++/* Diagnostic only: a busy allocator leaves the output untouched. */
++int pw_wine_dmem_try_backed(PwWineDmem *, uintptr_t, size_t, size_t *);
+ void pw_wine_dmem_stats(PwWineDmem *, PwWineDmemStats *);
+ 
+ #endif
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 0de312a..db8a6b2 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -12,6 +12,7 @@
+  * regions stay ordinary reservations and every call passes through. */
+ #include "pw_wine_dmem.h"
+ #include "pw_direct_meter.h"
++#include "pw_direct_ranges.h"
+ #include "pw_wine_heap.h"
+ #include "pw_wine_sections.h"
+ #include "memory/pw_small_sections.h"
+@@ -70,7 +71,17 @@ static void slow_end(uint64_t start, const char *what, size_t bytes)
+ static int map_protection = CPU_READ_WRITE;
+ /* All ntdll-owned direct grants, including its heap and small sections.
+  * Count physical offsets once, regardless of how many VAs alias them. */
+-static PwDirectMeter wine_direct;
++static PwDirectMeter wine_direct, heap_grants;
++/* Only the Unix heap (including its slot table) calls with NULL. */
++static char non_heap;
++static uint64_t gap_hits, gap_bytes, gap_retries;
++static int prefer_gap; /* only the validated BeamNG title, never a helper */
++
++#if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
++extern int sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
++extern int sceKernelAvailableDirectMemorySize(int64_t, int64_t, size_t, int64_t *, size_t *);
++extern size_t sceKernelGetDirectMemorySize(void);
++#endif
+ 
+ static int largest_free_block(size_t pool, size_t *bytes);
+ 
+@@ -115,8 +126,34 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     uint64_t t0 = slow_start();
+     int rc;
+     (void)context;
++#if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
++    /* Bound work on small allocations. pw_direct_spare skips pools with a
++     * largest block above 1 GiB and makes at most three range queries.
++     * A stale choice must not become a refusal or a second ledger entry. */
++    if (bytes >= (1u << 20) && __atomic_load_n(&prefer_gap, __ATOMIC_RELAXED)) {
++        const int saved = errno;
++        PwFreeRange gap;
++        if (pw_direct_spare(sceKernelAvailableDirectMemorySize, (int64_t)sceKernelGetDirectMemorySize(),
++                            bytes, PAGE, &gap)) {
++            int64_t chosen;
++            if (!sceKernelAllocateDirectMemory(gap.lo, gap.hi, bytes, PAGE, MEMORY_TYPE, &chosen)) {
++                *offset = chosen;
++                pw_direct_grant(&wine_direct, bytes, 0);
++                if (!context) pw_direct_grant(&heap_grants, bytes, 0);
++                __atomic_add_fetch(&gap_hits, 1, __ATOMIC_RELAXED);
++                __atomic_add_fetch(&gap_bytes, bytes, __ATOMIC_RELAXED);
++                slow_end(t0, "allocate", bytes);
++                errno = saved;
++                return 0;
++            }
++            __atomic_add_fetch(&gap_retries, 1, __ATOMIC_RELAXED);
++        }
++        errno = saved;
++    }
++#endif
+     rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset);
+     pw_direct_grant(&wine_direct, bytes, rc);
++    if (!context) pw_direct_grant(&heap_grants, bytes, rc);
+     slow_end(t0, "allocate", bytes);
+     if (rc) log_refusal("allocate", 0, bytes, 0, rc);
+     if ((uint32_t)rc == 0x80020023u) return PW_WINE_DMEM_NO_BLOCK;
+@@ -166,6 +203,7 @@ static int release(void *context, int64_t offset, size_t bytes)
+     (void)context;
+     rc = sceKernelReleaseDirectMemory(offset, bytes) != 0;
+     pw_direct_return(&wine_direct, bytes, rc);
++    if (!context) pw_direct_return(&heap_grants, bytes, rc);
+     slow_end(t0, "release", bytes);
+     return rc;
+ }
+@@ -216,7 +254,7 @@ static size_t split_largest(void)
+     return largest_free_block(sceKernelGetDirectMemorySize(), &bytes) ? SIZE_MAX : bytes;
+ }
+ 
+-static const PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release, fallback };
++static const PwWineDmemOps ops = { &non_heap, PAGE, reserve, allocate, map, protect, unmap, release, fallback };
+ static PwWineDmem dmem;
+ 
+ /* Runtime .31 (Wine patch 1232): a helper process's sections and the descriptors the server sends it
+@@ -259,6 +297,13 @@ static PwWineDmemRun runs[RUNS];
+ /* 0 before the self-check, 1 in use, -1 refused: every call passes. */
+ static int state;
+ 
++/* Called by the optional Wine image census while it holds virtual_mutex.
++ * Never spin or wait for backing allocations. */
++int __wine_ps5_try_image_bytes(const void *base, size_t bytes, size_t *out)
++{
++    return state > 0 && pw_wine_dmem_try_backed(&dmem, (uintptr_t)base, bytes, out);
++}
++
+ static uintptr_t page_down(const void *address) { return (uintptr_t)address & ~(uintptr_t)(PAGE - 1); }
+ static size_t page_span(const void *address, size_t bytes)
+ {
+@@ -298,14 +343,14 @@ static int map_home(void *context, size_t bytes, int64_t offset, uintptr_t *addr
+  * server, must be told apart by device and inode. */
+ static int sections_check(void)
+ {
+-    static const PwWineSectionOps section_ops = { NULL, PAGE, allocate, release, map_home, unmap };
++    static const PwWineSectionOps section_ops = { &non_heap, PAGE, allocate, release, map_home, unmap };
+     uintptr_t one = 0, two = 0;
+     int64_t offset;
+     int ok = 0, a[2] = { -1, -1 }, b[2] = { -1, -1 };
+ 
+     pw_wine_sections_init(&sections, &section_ops, section_slots, PW_SMALL_SECTIONS_SLOTS, section_view_slots,
+                           PW_SMALL_SECTIONS_VIEW_SLOTS);
+-    if (allocate(NULL, PAGE, &offset)) return 0;
++    if (allocate(&non_heap, PAGE, &offset)) return 0;
+     if (!map_home(NULL, PAGE, offset, &one) && !map_home(NULL, PAGE, offset, &two) && one != two) {
+         *(volatile uint8_t *)one = 0x5a;
+         *(volatile uint8_t *)(one + PAGE - 1) = 0xa5;
+@@ -313,7 +358,7 @@ static int sections_check(void)
+     }
+     if (two) unmap(NULL, two, PAGE);
+     if (one) unmap(NULL, one, PAGE);
+-    release(NULL, offset, PAGE);
++    release(&non_heap, offset, PAGE);
+     if (ok) {
+         struct stat sa, sb;
+ 
+@@ -454,6 +499,7 @@ void __wine_ps5_dmem_region(void *base, size_t size)
+                  pw_children_switch_on(getenv("PS5PCGL_BEAMNG_SECTIONS"))) {
+             dmem.split_unit = 16u << 20;
+             dmem.split_largest = split_largest;
++            __atomic_store_n(&prefer_gap, 1, __ATOMIC_RELAXED);
+         }
+     }
+     if (state < 0) return;
+@@ -583,7 +629,13 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     out[21] = pw_direct_live(&wine_direct);
+     out[22] = __atomic_load_n(&wine_direct.peak, __ATOMIC_RELAXED);
+     out[23] = __atomic_load_n(&wine_direct.failures, __ATOMIC_RELAXED);
+-    return 24;
++    if (count < 27) return 24;
++    out[24] = __atomic_load_n(&gap_hits, __ATOMIC_RELAXED);
++    out[25] = __atomic_load_n(&gap_bytes, __ATOMIC_RELAXED);
++    out[26] = __atomic_load_n(&gap_retries, __ATOMIC_RELAXED);
++    if (count < 28) return 27;
++    out[27] = pw_direct_live(&heap_grants);
++    return 28;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

@@ -21,10 +21,14 @@ enum {ST_MISSING,ST_TEMPLATE,ST_THREE,ST_OURS,ST_FOREIGN};
 typedef struct {long long size;uint64_t digest;} Mark;
 #define SLOTS 2   /* per file in the marker: the build being written and an older one it replaces */
 #define MARKER_MAX 2048
+static int beam_file(int arch,int dll){return !arch&&dll==3;}
+static int selected(int want,int arch,int dll)
+{return want==DXVK_SELECT_3||(want==DXVK_SELECT_BEAMNG&&beam_file(arch,dll));}
 /* the three paths of DLL i of architecture a: the runtime's 3.1.1 file, the template's, the prefix's */
-static int paths(const char *rt,const char *tp,const char *px,int a,int i,char three[PATH],char tmpl[PATH],char dst[PATH])
+static int paths(const char *rt,const char *tp,const char *px,int a,int i,int want,char three[PATH],char tmpl[PATH],char dst[PATH])
 {
-    int n1=snprintf(three,PATH,"%s/" DXVK_SELECT_DIR "/%s/%s",rt,arches[a][0],dlls[i]);
+    const char *dir=want==DXVK_SELECT_BEAMNG&&beam_file(a,i)?DXVK_BEAM_DIR:DXVK_SELECT_DIR;
+    int n1=snprintf(three,PATH,"%s/%s/%s/%s",rt,dir,arches[a][0],dlls[i]);
     int n2=snprintf(tmpl,PATH,"%s/drive_c/windows/%s/%s",tp,arches[a][1],dlls[i]);
     int n3=snprintf(dst,PATH,"%s/drive_c/windows/%s/%s",px,arches[a][1],dlls[i]);
     return n1<0||n1>=PATH||n2<0||n2>=PATH||n3<0||n3>=PATH?(errno=ENAMETOOLONG,-1):0;
@@ -171,9 +175,15 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
 {
     DxvkSelectReport z={0,0,0,0};if(r)*r=z;
     if(!runtime_dir||!template_dir||!prefix||runtime_dir[0]!='/'||template_dir[0]!='/'||prefix[0]!='/'||
-       (want!=DXVK_SELECT_DEFAULT&&want!=DXVK_SELECT_3)){errno=EINVAL;return -1;}
-    char three[PATH],tmpl[PATH],dst[PATH];unsigned char st[2][5];unsigned foreign=0;Mark mark[2][5][SLOTS],now[2][5];
+       (want!=DXVK_SELECT_DEFAULT&&want!=DXVK_SELECT_3&&want!=DXVK_SELECT_BEAMNG)){errno=EINVAL;return -1;}
+    char three[PATH],tmpl[PATH],dst[PATH];unsigned char st[2][5];unsigned foreign=0;Mark mark[2][5][SLOTS],now[2][5]={0};
     Marker mk;int marked=marker_read(prefix,mark,&mk);if(marked<0)return -1;
+    if(want==DXVK_SELECT_BEAMNG){
+        if(paths(runtime_dir,template_dir,prefix,0,3,want,three,tmpl,dst))return -1;
+        long long size=file_size(three);
+        if(size<0&&errno==ENOENT)want=DXVK_SELECT_DEFAULT;
+        else if(size<=0){if(!size)errno=EINVAL;return -1;}
+    }
     /* The default with no marker: this module never wrote into the prefix - nothing is read or changed (every game that never
      * asked for DXVK 3 keeps its prefix exactly as the runtime made it). */
     if(want==DXVK_SELECT_DEFAULT&&!marked)return 0;
@@ -181,32 +191,35 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
      * runtime without dxvk3) only the way back works, and the prefix's copies are known by the marker. */
     int no_three=0,needs_copy=0;memset(now,0,sizeof(now));
     for(int a=0;a<2;++a)for(int i=0;i<5;++i){
-        if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst))return -1;
+        if(paths(runtime_dir,template_dir,prefix,a,i,want,three,tmpl,dst))return -1;
         if(file_size(three)<0){if(errno!=ENOENT||want!=DXVK_SELECT_DEFAULT)return -1;no_three=1;}
         if(!thin&&file_size(tmpl)<0)return -1;
     }
     for(int a=0;a<2;++a)for(int i=0;i<5;++i){
-        if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst))return -1;
+        if(paths(runtime_dir,template_dir,prefix,a,i,want,three,tmpl,dst))return -1;
         /* An equal pair provides the marker digest in the comparison pass. */
-        Mark *matched=want==DXVK_SELECT_3?&now[a][i]:NULL;
+        Mark *matched=selected(want,a,i)?&now[a][i]:NULL;
         int s=state(dst,no_three?NULL:three,tmpl,mark[a][i],matched);if(s<0)return -1;
         if(matched&&s!=ST_THREE&&file_digest(three,matched))return -1;
-        if(s!=ST_THREE)needs_copy=1;
+        if(matched ? s!=ST_THREE : s==ST_THREE||s==ST_OURS||(!thin&&s==ST_MISSING))needs_copy=1;
         st[a][i]=(unsigned char)s;foreign+=s==ST_FOREIGN;
     }
     if(r)r->foreign=foreign;
     if(foreign)return 1;
     /* pass 2. DXVK 3: the marker first (each new file, and an older copy of ours it replaces), then the copies. A marker already
      * with these bytes is not written again (O10), here and at the end. */
-    if(want==DXVK_SELECT_3){
+    if(want!=DXVK_SELECT_DEFAULT){
         for(int a=0;a<2;++a)for(int i=0;i<5;++i){Mark old={0,0};
-            if(st[a][i]==ST_OURS){Mark d;if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst)||file_digest(dst,&d))return -1;old=d;}
+            /* Keep earlier ownership records until the other DLLs have
+             * been restored, even if a copy is interrupted. */
+            if(!selected(want,a,i))continue;
+            if(st[a][i]==ST_OURS){Mark d;if(paths(runtime_dir,template_dir,prefix,a,i,want,three,tmpl,dst)||file_digest(dst,&d))return -1;old=d;}
             mark[a][i][0]=now[a][i];mark[a][i][1]=old;}
         if(marker_write(prefix,mark,&mk,needs_copy,0))return -1;
     }
     for(int a=0;a<2;++a)for(int i=0;i<5;++i){
-        int s=st[a][i];if(paths(runtime_dir,template_dir,prefix,a,i,three,tmpl,dst))return -1;
-        if(want==DXVK_SELECT_3){
+        int s=st[a][i];if(paths(runtime_dir,template_dir,prefix,a,i,want,three,tmpl,dst))return -1;
+        if(selected(want,a,i)){
             if(s==ST_THREE){if(r)r->kept++;continue;}
             if(copy_atomic(three,dst,&now[a][i]))return -1;if(r)r->copied++;
         }else{
@@ -215,7 +228,7 @@ int dxvk_select_apply(const char *runtime_dir,const char *template_dir,const cha
             else{if(copy_atomic(tmpl,dst,NULL))return -1;if(r)r->copied++;}
         }
     }
-    if(want==DXVK_SELECT_3){Mark zero={0,0};for(int a=0;a<2;++a)for(int i=0;i<5;++i){mark[a][i][0]=now[a][i];mark[a][i][1]=zero;}
+    if(want!=DXVK_SELECT_DEFAULT){Mark zero={0,0};for(int a=0;a<2;++a)for(int i=0;i<5;++i){mark[a][i][0]=now[a][i];mark[a][i][1]=zero;}
         return marker_write(prefix,mark,&mk,0,needs_copy);}
     char p[PATH];if(marker_path(prefix,p)||sync_dll_dirs(prefix)||(unlink(p)&&errno!=ENOENT))return -1;
     return sync_windows(prefix,"");

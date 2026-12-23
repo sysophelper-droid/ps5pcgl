@@ -1,0 +1,856 @@
+From 2d8031339e2b7225efc411a7c81d8e9d15baf075 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 19:01:51 +0100
+Subject: [PATCH] ps5pcgl: measure BeamNG pool fragmentation and preserve large
+ RADV gaps
+
+Sample direct grants in Wine, libvulkan and child processes alongside a bounded free-range walk. Keep the existing guard. Under pressure, try one smaller gap for eligible RADV allocations with the same alignment, type and original fallback.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/child/pw_child.c          |   2 +-
+ native/child/pw_child_dmem_ps5.c |   5 +
+ native/pw_children_ps5.c         |   8 ++
+ native/pw_children_ps5.h         |   2 +
+ native/pw_children_run.c         |  28 ++++-
+ native/pw_children_run.h         |   6 +
+ native/wine64_main.c             |  62 +++++++++-
+ tests/test_pw_child_refusal.c    |   2 +
+ tests/test_pw_children_run.c     |   8 ++
+ tests/test_pw_direct_ranges.c    | 206 +++++++++++++++++++++++++++++++
+ tools/link_radv_prx.sh           |   8 +-
+ wine/ps5/pw_direct_meter.h       |  38 ++++++
+ wine/ps5/pw_direct_ranges.h      | 102 +++++++++++++++
+ wine/ps5/pw_radv_direct.c        |  63 ++++++++++
+ wine/ps5/pw_wine_dmem_ps5.c      |  12 +-
+ 15 files changed, 539 insertions(+), 13 deletions(-)
+ create mode 100644 tests/test_pw_direct_ranges.c
+ create mode 100644 wine/ps5/pw_direct_meter.h
+ create mode 100644 wine/ps5/pw_direct_ranges.h
+ create mode 100644 wine/ps5/pw_radv_direct.c
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index cb69903..3645541 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -550,7 +550,7 @@ static void report_memory(void)
+     int value = renderer_floor;
+     if (cef_budget && refused) value |= PW_CHILDREN_MEMORY_REFUSED;
+     PwChildDmem sample;
+-    if (renderer && pw_child_dmem_ps5_try_stats(&sample)) {
++    if (cef_budget && pw_child_dmem_ps5_try_stats(&sample)) {
+         memory.dmem = sample.used;
+         if (sample.over_cap) value |= PW_CHILDREN_MEMORY_LIMIT_REFUSED;
+         if (sample.refusals > sample.over_cap) value |= PW_CHILDREN_MEMORY_SYSTEM_REFUSED;
+diff --git a/native/child/pw_child_dmem_ps5.c b/native/child/pw_child_dmem_ps5.c
+index 79683e7..3aad967 100644
+--- a/native/child/pw_child_dmem_ps5.c
++++ b/native/child/pw_child_dmem_ps5.c
+@@ -27,6 +27,7 @@ extern size_t sceKernelGetDirectMemorySize(void);
+ 
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static PwChildDmem books;
++static uint64_t pending_bytes; /* claims awaiting the kernel, protected by lock */
+ static uint32_t gpu_refused;
+ static int refused;
+ 
+@@ -34,6 +35,7 @@ void pw_child_dmem_ps5_init(uint64_t cap)
+ {
+     pthread_mutex_lock(&lock);
+     pw_child_dmem_init(&books, cap);
++    pending_bytes = 0;
+     __atomic_store_n(&refused, 0, __ATOMIC_RELAXED);
+     pthread_mutex_unlock(&lock);
+ }
+@@ -51,6 +53,7 @@ int pw_child_dmem_ps5_try_stats(PwChildDmem *out)
+ {
+     if (pthread_mutex_trylock(&lock)) return 0;
+     *out = books;
++    out->used = books.used >= pending_bytes ? books.used - pending_bytes : UINT64_MAX;
+     pthread_mutex_unlock(&lock);
+     return 1;
+ }
+@@ -72,6 +75,7 @@ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+ 
+     pthread_mutex_lock(&lock);
+     status = pw_child_dmem_claim(&books, bytes) ? SCE_ENOMEM : 0;
++    if (!status) pending_bytes += bytes;
+     pthread_mutex_unlock(&lock);
+     if (status) { __atomic_store_n(&refused, 1, __ATOMIC_RELAXED); return status; }
+     /* the application's pool; the system partition (next to nothing in a payload) only when that refuses */
+@@ -79,6 +83,7 @@ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+                                                  offset);
+     if (status) status = sceKernelAllocateMainDirectMemory(bytes, alignment, type, offset);
+     pthread_mutex_lock(&lock);
++    pending_bytes -= bytes;
+     pw_child_dmem_settle(&books, bytes, status);
+     pthread_mutex_unlock(&lock);
+     if (status) __atomic_store_n(&refused, 1, __ATOMIC_RELAXED);
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 3b429bb..deaf8ff 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -259,6 +259,14 @@ static struct {
+     uint8_t holds[PW_CHILDREN_RUNNING_HARD];
+ } dmem;
+ 
++uint64_t pw_children_ps5_reserve_bytes(void)
++{
++    if (!started || pthread_mutex_trylock(&dmem_lock)) return UINT64_MAX;
++    uint64_t bytes = ((uint64_t)dmem.held * dmem.slice_mib) << 20;
++    pthread_mutex_unlock(&dmem_lock);
++    return bytes;
++}
++
+ static int dmem_paused(uint32_t largest)
+ {
+     pthread_mutex_lock(&dmem_lock);
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index d54d47f..f19c799 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -43,6 +43,8 @@ unsigned int pw_children_ps5_relieve(uint32_t largest_mib, uint32_t warn_mib);
+ 
+ /* The guard's resident figure with the started programs' (MiB, src/pw_memory_guard.h). */
+ uint32_t pw_children_ps5_guard_resident(uint32_t title_mib);
++/* Only unassigned physical slices still held by the host. */
++uint64_t pw_children_ps5_reserve_bytes(void);
+ 
+ /* One census line while programs run or after one started: the run's
+  * counters, the server's census (census may be NULL: an older server), the
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 8c98edb..ffa986a 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -51,7 +51,7 @@ typedef struct Child {
+     int cef_reserve;  /* -1 not reported, 0 short, 1 full */
+     uint64_t received;   /* output bytes read, for drain_output */
+     int output_closed;
+-    uint64_t resident, mappings, mappings_ms;
++    uint64_t resident, mappings, mappings_ms, direct;
+     uint32_t wine_threads;
+     struct {
+         unsigned reports, polls, state, rr, pressure;
+@@ -327,6 +327,7 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     memcpy(&memory, payload, sizeof(memory));
+     pthread_mutex_lock(&lock);
+     child->resident = memory.resident;
++    child->direct = memory.dmem;
+     child->mappings = memory.mappings;
+     if (config.cef_budget) child->mappings_ms = pw_children_io_now_ms();
+     child->wine_threads = memory.threads;
+@@ -675,7 +676,7 @@ static Child *take_slot(void)
+         slot->klass = slot->lines = slot->dropped = 0;
+         slot->received = 0;
+         slot->output_closed = 0;
+-        slot->resident = slot->mappings = UINT64_MAX;
++        slot->resident = slot->mappings = slot->direct = UINT64_MAX;
+         slot->mappings_ms = 0;
+         slot->wine_threads = 0;
+         memset(&slot->out, 0, sizeof(slot->out));
+@@ -1171,6 +1172,29 @@ void pw_children_run_stats(PwChildrenRunStats *out)
+     pthread_mutex_unlock(&lock);
+ }
+ 
++int pw_children_run_direct(PwCefDirect *out)
++{
++    if (!out || !config.cef_budget || pthread_mutex_trylock(&lock)) return 0;
++    const uint64_t now = pw_children_io_now_ms();
++    *out = (PwCefDirect){0};
++    for (unsigned i = 0; i < PW_CHILDREN_RUNNING_HARD; ++i) {
++        const Child *c = &children[i];
++        if (!c->used || c->ended) continue;
++        out->active++;
++        if (!c->mappings_ms || c->mappings_ms > now || now - c->mappings_ms > 6000 ||
++            c->direct == UINT64_MAX || c->direct > UINT64_MAX - out->total) {
++            out->missing++;
++            continue;
++        }
++        uint64_t age = now - c->mappings_ms;
++        if (age > out->oldest_ms) out->oldest_ms = age;
++        out->total += c->direct;
++        if (c->cef_role == PW_CEF_RENDERER) out->renderers += c->direct;
++    }
++    pthread_mutex_unlock(&lock);
++    return 1;
++}
++
+ unsigned int pw_children_run_memory(uint64_t *resident, uint64_t *mappings, unsigned int max)
+ {
+     unsigned int n = 0;
+diff --git a/native/pw_children_run.h b/native/pw_children_run.h
+index 7164622..39c40ae 100644
+--- a/native/pw_children_run.h
++++ b/native/pw_children_run.h
+@@ -139,6 +139,12 @@ int pw_children_run_cef_active(const struct pw_children_census *server);
+ /* Filter shared Windows stderr on the bounded profile's single fd 2 reader. */
+ void pw_children_run_cef_stderr(char *line, size_t size, void (*log)(const char *, ...));
+ void pw_children_run_stats(PwChildrenRunStats *stats);
++/* Nonblocking. Reports older than 6 s are missing, never zero. */
++typedef struct PwCefDirect {
++    uint64_t total, renderers, oldest_ms;
++    unsigned active, missing;
++} PwCefDirect;
++int pw_children_run_direct(PwCefDirect *out);
+ /* P3: the last MEMORY of each running program (UINT64_MAX not reported) into
+  * resident[] and mappings[] (max each): how many. */
+ unsigned int pw_children_run_memory(uint64_t *resident, uint64_t *mappings, unsigned int max);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index a45a21e..715c2f7 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -38,6 +38,7 @@
+ #include "pw_children.h"
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
++#include "../wine/ps5/pw_direct_ranges.h"
+ #include "pw_cef_budget.h"
+ #include "pw_cef_frames.h"
+ #include "pw_children_helper.h"
+@@ -608,6 +609,7 @@ typedef struct VulkanFrames {
+     void (*stats)(int64_t *, uint32_t *, uint64_t *);
+     /* PS5 PC Game Launcher (overlay): RADV 0002's GPU time on the game's work (pw_gpu_busy_ns), NULL without it. */
+     int (*gpu_busy)(uint64_t *);
++    unsigned (*direct)(uint64_t *, unsigned, int);
+     /* PS5 PC Game Launcher (url_open): VideoOut's second cursor over the game's frames (pw_videoout_overlay), NULL without it. */
+     int (*overlay)(const uint32_t *, uint32_t, int);
+     uint32_t *tiled;
+@@ -627,6 +629,7 @@ static void vulkan_frames_resolve(VulkanFrames *vf, const PwPrxDescriptor *ntdll
+         vf->stats = (void (*)(int64_t *, uint32_t *, uint64_t *))(uintptr_t)wine_dlsym(NULL, "pw_videoout_stats");
+         vf->gpu_busy = (int (*)(uint64_t *))(uintptr_t)wine_dlsym(NULL, "pw_gpu_busy_ns");
+         vf->overlay = (int (*)(const uint32_t *, uint32_t, int))(uintptr_t)wine_dlsym(NULL, "pw_videoout_overlay");
++        vf->direct = (unsigned (*)(uint64_t *, unsigned, int))(uintptr_t)wine_dlsym(NULL, "pw_radv_direct");
+     }
+     if (vf->idle && vf->show_tiled) {
+         void *tiled = cef_frames.tiled;
+@@ -1614,8 +1617,55 @@ static void guard_start(const PwGameProfile *game)
+     guard_state_write(PW_SESSION_RUNNING, NULL);
+ }
+ 
+-/* One sample, at most once a second: frames is the frame watch's count (see above). */
+-static void guard_tick(uint64_t now, uint64_t frames)
++static long long direct_kib(uint64_t bytes)
++{
++    return bytes == UINT64_MAX ? -1 : (long long)(bytes >> 10);
++}
++
++/* No allocator calls, new module loads or waiting for the children. The
++ * guard decision uses its original, independently measured largest block.
++ * Samples share an id; no mixing component peaks or counting BOs twice. */
++static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGuardSample *s,
++                               PwGuardVerdict verdict)
++{
++    if (verdict == PW_GUARD_FINE && s->direct_free_mib > 1024 && guard_samples % 5 != 1) return;
++    const unsigned long long id = guard_samples;
++    uint64_t v[7] = {0}, w[24] = {0};
++    PwCefDirect cef = {0};
++    int gpu = vf->direct && vf->direct(v, 7, s->direct_free_mib <= 2048) == 7;
++    int wine = children_start && children_start->memory_stats &&
++               children_start->memory_stats(w, 24) == 24;
++    int helpers = pw_children_run_direct(&cef);
++    uint64_t reserve = pw_children_ps5_reserve_bytes();
++    const uint64_t before = now_ns();
++    PwDirectPool pool = pw_direct_pool(guard_direct, total, now_ns);
++    uint64_t us = (now_ns() - before) / 1000;
++    if (!pool.status && (s->direct_free_mib == PW_GUARD_UNKNOWN ||
++                         (pool.largest >> 20) != s->direct_free_mib)) pool.status = PW_POOL_MOVED;
++    PS5LOG_LOG("PW_CEF pool id=%llu guard_mib=%d flex_mib=%d total_kib=%lld seen_kib=%llu biggest_kib=%llu "
++               "holes=%u whole16=%llu calls=%u status=%u us=%llu verdict=%d", id,
++               s->direct_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)s->direct_free_mib,
++               s->flexible_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)s->flexible_free_mib,
++               total > 0 ? (long long)(total >> 10) : -1ll, (unsigned long long)(pool.seen >> 10),
++               (unsigned long long)(pool.largest >> 10), pool.holes, (unsigned long long)pool.whole16,
++               pool.calls, pool.status,
++               (unsigned long long)us, (int)verdict);
++    PS5LOG_LOG("PW_CEF direct id=%llu wine_kib=%lld vm_kib=%lld wine_peak_kib=%lld refused=%lld "
++               "cef_kib=%lld render_kib=%lld children=%d missing=%d oldest_ms=%llu frames_kib=%lld reserve_kib=%lld",
++               id, wine ? direct_kib(w[21]) : -1ll, wine ? direct_kib(w[0]) : -1ll,
++               wine ? direct_kib(w[22]) : -1ll, wine ? (long long)w[23] : -1ll,
++               helpers && !cef.missing ? direct_kib(cef.total) : -1ll,
++               helpers && !cef.missing ? direct_kib(cef.renderers) : -1ll,
++               helpers ? (int)cef.active : -1, helpers ? (int)cef.missing : -1,
++               (unsigned long long)cef.oldest_ms, direct_kib(cef_frames.bytes), direct_kib(reserve));
++    PS5LOG_LOG("PW_CEF radv id=%llu direct_kib=%lld peak_kib=%lld bo_kib=%lld refused=%lld "
++               "placed=%lld placed_kib=%lld retries=%lld", id, gpu ? direct_kib(v[0]) : -1ll,
++               gpu ? direct_kib(v[1]) : -1ll, gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[3] : -1ll,
++               gpu ? (long long)v[4] : -1ll, gpu ? direct_kib(v[5]) : -1ll, gpu ? (long long)v[6] : -1ll);
++}
++
++/* One sample, at most once a second: frames is the frame watch's count. */
++static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+ {
+     static uint64_t next;
+     PwGuardSample sample;
+@@ -1675,7 +1725,9 @@ static void guard_tick(uint64_t now, uint64_t frames)
+                    sample.direct_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.direct_free_mib,
+                    sample.flexible_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.flexible_free_mib,
+                    (unsigned long long)frames, (unsigned long long)(sample.now_ms - guard.frame_at_ms));
+-    switch (pw_guard_sample(&guard, &sample, &reason)) {
++    PwGuardVerdict verdict = pw_guard_sample(&guard, &sample, &reason);
++    if (cef_budget > 0 && !guard_close_pending) beam_direct_sample(vf, total, &sample, verdict);
++    switch (verdict) {
+     case PW_GUARD_WARN: {
+         const int rc = title_notify(guard_profile && guard_profile->warn_text[0] ? guard_profile->warn_text :
+                                     "PS5 PC Game Launcher: memory is running low. Save your game.");
+@@ -3850,8 +3902,8 @@ int main(int argc, char **argv)
+                 if (cef_budget) {
+                     static uint64_t content_frames;
+                     content_frames = pw_cef_frames(content_frames, game_frame, swapchain_frame);
+-                    guard_tick(now, content_frames);
+-                } else guard_tick(now, vk_seen || !guard_any ? guard_count : guard_count + tick);
++                    guard_tick(now, content_frames, &vulkan_frames);
++                } else guard_tick(now, vk_seen || !guard_any ? guard_count : guard_count + tick, &vulkan_frames);
+             }
+             const int legacy_content = !vulkan_frames.stats && loading.presenting_since &&
+                                        now - loading.presenting_since >= PW_WINE64_PRESENTING_MS * 1000000ull;
+diff --git a/tests/test_pw_child_refusal.c b/tests/test_pw_child_refusal.c
+index c7f2130..478c8d4 100644
+--- a/tests/test_pw_child_refusal.c
++++ b/tests/test_pw_child_refusal.c
+@@ -13,6 +13,8 @@ static unsigned attempts, fallbacks;
+ int sceKernelAllocateDirectMemoryForApp(int64_t start, int64_t end, size_t size, size_t alignment, int type, int64_t *off)
+ {
+     (void)start; (void)end; (void)size; (void)alignment; (void)type; (void)off;
++    PwChildDmem snapshot;
++    assert(pw_child_dmem_ps5_try_stats(&snapshot) && !snapshot.used);
+     attempts++;
+     return -1;
+ }
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 7b2950e..68d11a2 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -832,6 +832,14 @@ static void test_cef(void)
+     assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
+     assert(logged("PW_CEF role=4 id=1 dmem_refused=1"));
+     assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 mappings=1234"));
++    PwCefDirect snapshot;
++    int measured = 0;
++    for (unsigned i = 0; i < 50 && !measured; ++i) {
++        measured = pw_children_run_direct(&snapshot);
++        if (!measured) sleep_ms(1);
++    }
++    assert(measured && snapshot.active == 1 && !snapshot.missing);
++    assert(snapshot.total == (64ull << 20) && snapshot.renderers == snapshot.total);
+     assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+diff --git a/tests/test_pw_direct_ranges.c b/tests/test_pw_direct_ranges.c
+new file mode 100644
+index 0000000..6825828
+--- /dev/null
++++ b/tests/test_pw_direct_ranges.c
+@@ -0,0 +1,206 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../wine/ps5/pw_direct_ranges.h"
++#include "../wine/ps5/pw_direct_meter.h"
++#include "../src/pw_memory_guard.h"
++#include <assert.h>
++#include <stdio.h>
++#include <errno.h>
++#include <string.h>
++#include <pthread.h>
++#define MIB (1ll << 20)
++#define POOL (12288 * MIB)
++static PwFreeRange holes[640], given;
++static unsigned nholes, queries, error, fail_spare, fail_all, rejects;
++static uint64_t ticks = 1, step;
++uint64_t radv_ps5_allocated_bytes;
++extern int __wrap_sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
++extern int __wrap_sceKernelReleaseDirectMemory(int64_t, size_t);
++extern unsigned pw_radv_direct(uint64_t *, unsigned, int);
++size_t sceKernelGetDirectMemorySize(void) { return POOL; }
++static uint64_t clock_ns(void) { ticks += step; return ticks; }
++int sceKernelAvailableDirectMemorySize(int64_t lo, int64_t hi, size_t align, int64_t *at, size_t *bytes)
++{
++    assert(lo >= 0 && lo < hi && hi <= POOL && align);
++    ++queries;
++    if (error == 1) return -1;
++    if (error == 2) { *at = hi; *bytes = 16384; return 0; }
++    if (error == 3 && queries > 1 && lo == 0 && hi == POOL) return -1;
++    *bytes = 0;
++    for (unsigned i = 0; i < nholes; ++i) {
++        int64_t first = holes[i].lo > lo ? holes[i].lo : lo;
++        int64_t last = holes[i].hi < hi ? holes[i].hi : hi;
++        first = (first + align - 1) & ~(align - 1);
++        if (last > first && (size_t)(last-first) > *bytes) {
++            *at = first;
++            *bytes = (size_t)(last-first);
++        }
++    }
++    return *bytes ? 0 : (int)0x8002000c;
++}
++int __real_sceKernelAllocateDirectMemory(int64_t lo, int64_t hi, size_t bytes, size_t alignment,
++                                         int type, int64_t *offset)
++{
++    assert(type == 3 && alignment == 2*MIB && bytes);
++    if (fail_all || (fail_spare && (lo || hi != POOL))) { rejects++; errno = ENOMEM; return -1; }
++    given = (PwFreeRange){lo,hi};
++    *offset = lo;
++    return 0;
++}
++int __real_sceKernelReleaseDirectMemory(int64_t offset, size_t bytes)
++{
++    return !bytes || offset < 0 ? -1 : 0;
++}
++
++static void test_ranges(void)
++{
++    PwDirectPool p;
++    p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    assert(!p.status && p.calls == 1 && !p.seen && !p.holes);
++    holes[0] = (PwFreeRange){0, POOL}; nholes = 1;
++    p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    assert(!p.status && p.holes == 1 && p.seen == POOL && p.largest == POOL);
++    for (unsigned n = 1; n <= 120; n++) {
++        uint64_t expected = 0;
++        nholes = n;
++        for (unsigned i = 0; i < n; i++) {
++            size_t bytes = (1 + (i*31+n)%63) * PW_POOL_PAGE;
++            holes[i].lo = i*2*MIB;
++            holes[i].hi = holes[i].lo + (int64_t)bytes;
++            expected += bytes;
++        }
++        p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++        assert(!p.status && p.holes == n && p.seen == expected && p.calls <= 2*n+2);
++    }
++    nholes = 600;
++    for (unsigned i=0; i<nholes; i++) holes[i] = (PwFreeRange){i*2*MIB, i*2*MIB+MIB};
++    p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    assert(p.status == PW_POOL_BUDGET && p.calls == PW_POOL_CALLS && p.seen < 600*MIB);
++    nholes = 2;
++    step = PW_POOL_NS/2;
++    p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    assert(p.status == PW_POOL_BUDGET && p.calls == 1);
++    step = 0;
++    for (error=1; error<=3; ++error) {
++        queries=0;
++        p = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++        assert(p.status == (error==1 ? PW_POOL_ERROR : PW_POOL_MOVED));
++    }
++    error = 0;
++    assert(pw_direct_pool(NULL, POOL, clock_ns).status == PW_POOL_ERROR);
++}
++
++static PwGuardVerdict simulate(uint32_t largest)
++{
++    PwGuardMarks marks;
++    PwGuard g;
++    pw_guard_marks_default(PW_GUARD_MODEL_PS5, &marks);
++    pw_guard_init(&g, &marks);
++    PwGuardSample s = {.direct_free_mib=largest,.flexible_free_mib=255};
++    for (int i=0; i<10; i++) {
++        s.now_ms+=1000;
++        s.frames++;
++        assert(pw_guard_sample(&g,&s,NULL)!=PW_GUARD_CLOSE);
++    }
++    s.now_ms+=1000;
++    return pw_guard_sample(&g,&s,NULL);
++}
++
++static void test_placement(void)
++{
++    uint64_t v[7];
++    int64_t offset;
++    nholes = 2;
++    holes[0]=(PwFreeRange){0,270*MIB};
++    holes[1]=(PwFreeRange){1024*MIB,1204*MIB};
++    const size_t bytes=146*MIB;
++    assert(!__wrap_sceKernelAllocateDirectMemory(0,POOL,bytes,2*MIB,3,&offset));
++    assert(given.hi==POOL && !offset);
++    assert(!__wrap_sceKernelReleaseDirectMemory(offset,bytes));
++    assert(pw_radv_direct(v,7,1)==7 && !v[0]);
++    assert(!__wrap_sceKernelAllocateDirectMemory(0,POOL,bytes,2*MIB,3,&offset));
++    assert(offset==1024*MIB && given.hi==1204*MIB);
++    radv_ps5_allocated_bytes = 128*MIB;
++    assert(pw_radv_direct(v,7,1)==7 && v[0]==bytes && v[1]==bytes && v[2]==128*MIB);
++    assert(!v[3] && v[4]==1 && v[5]==bytes && !v[6]);
++    assert(__wrap_sceKernelReleaseDirectMemory(-1,bytes));
++    assert(!__wrap_sceKernelReleaseDirectMemory(offset,16*MIB));
++    assert(pw_radv_direct(v,7,1)==7 && v[0]==130*MIB);
++    assert(!__wrap_sceKernelReleaseDirectMemory(offset+16*MIB,130*MIB));
++    /* Fixed test geometry, not an inference from the previous run. */
++    holes[0].lo = bytes;
++    PwDirectPool plain = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    holes[0].lo = 0;
++    holes[1].lo += bytes;
++    PwDirectPool packed = pw_direct_pool(sceKernelAvailableDirectMemorySize, POOL, clock_ns);
++    assert(plain.seen == packed.seen && plain.largest==180*MIB && packed.largest==270*MIB);
++    assert(simulate(124) == PW_GUARD_CLOSE && simulate(270) != PW_GUARD_CLOSE);
++    printf("model: same %llu MiB free, largest %llu -> %llu MiB\n",
++           (unsigned long long)(plain.seen>>20), (unsigned long long)(plain.largest>>20),
++           (unsigned long long)(packed.largest>>20));
++    holes[1].lo = 1024*MIB;
++    fail_spare = 1; errno=0;
++    assert(!__wrap_sceKernelAllocateDirectMemory(0,POOL,bytes,2*MIB,3,&offset));
++    assert(!errno && given.hi==POOL && rejects==1);
++    assert(!__wrap_sceKernelReleaseDirectMemory(offset,bytes));
++    fail_spare=0;
++    assert(!__wrap_sceKernelAllocateDirectMemory(2*MIB,POOL,bytes,2*MIB,3,&offset));
++    assert(given.lo==2*MIB && rejects==1);
++    assert(!__wrap_sceKernelReleaseDirectMemory(offset,bytes));
++    fail_all = 1;
++    assert(__wrap_sceKernelAllocateDirectMemory(0,POOL,bytes,2*MIB,3,&offset));
++    assert(pw_radv_direct(v,7,0)==7 && !v[0] && v[3]==1 && v[6]==2);
++    assert(!pw_radv_direct(v,6,1));
++}
++/* Two allocations like the 80 MiB request in the Italy log and
++ * a second synthetic 66 MiB allocation. Both layouts have 296 MiB free. */
++static void test_guard_geometry(void)
++{
++    uint64_t v[7];
++    fail_all=0;
++    for (int enabled=0; enabled<=1; ++enabled) {
++        nholes = 3;
++        holes[0]=(PwFreeRange){0,270*MIB};
++        holes[1]=(PwFreeRange){512*MIB,608*MIB};
++        holes[2]=(PwFreeRange){1024*MIB,1100*MIB};
++        int64_t offsets[2];
++        size_t requests[] = {80*MIB,66*MIB};
++        assert(pw_radv_direct(v,7,enabled)==7);
++        uint32_t largest = 0;
++        for (int i=0; i<2; ++i) {
++            assert(!__wrap_sceKernelAllocateDirectMemory(0,POOL,requests[i],2*MIB,3,&offsets[i]));
++            unsigned index=enabled ? (unsigned)i+1 : 0;
++            assert(given.hi == (enabled ? holes[index].hi : POOL));
++            holes[index].lo += requests[i];
++        }
++        PwDirectPool p = pw_direct_pool(sceKernelAvailableDirectMemorySize,POOL,clock_ns);
++        largest = (uint32_t)(p.largest>>20);
++        assert(!p.status && p.seen==296*MIB && largest==(enabled ? 270u : 124u));
++        assert(p.whole16 == 17);
++        assert((simulate(largest)==PW_GUARD_CLOSE)==!enabled);
++        for (int i=0; i<2; ++i) assert(!__wrap_sceKernelReleaseDirectMemory(offsets[i],requests[i]));
++        printf("fragmentation model: placement=%d total_free=296 largest=%u MiB\n",enabled,largest);
++    }
++}
++static PwDirectMeter shared;
++static void *meter_thread(void *arg)
++{
++    (void)arg;
++    for (int i=0;i<50000;i++) {
++        pw_direct_grant(&shared,16384,0);
++        pw_direct_return(&shared,16384,0);
++    }
++    return NULL;
++}
++int main(void)
++{
++    test_ranges();
++    test_placement();
++    test_guard_geometry();
++    pthread_t threads[4];
++    for(int i=0;i<4;i++)assert(!pthread_create(&threads[i],NULL,meter_thread,NULL));
++    for(int i=0;i<4;i++)assert(!pthread_join(threads[i],NULL));
++    assert(!pw_direct_live(&shared) && shared.peak>=16384 && shared.peak<=65536);
++    pw_direct_return(&shared,1,0);
++    assert(pw_direct_live(&shared)==UINT64_MAX);
++    puts("direct ranges: ok");
++}
+diff --git a/tools/link_radv_prx.sh b/tools/link_radv_prx.sh
+index 3fe9bc6..e314c3e 100755
+--- a/tools/link_radv_prx.sh
++++ b/tools/link_radv_prx.sh
+@@ -50,23 +50,23 @@ done
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$install/include" -I"$root/wine/ps5" \
+     -c "$root/wine/ps5/pw_vulkan_radv.c" -o "$work/obj/pw_vulkan_radv.o"
+ # The entry-point profile behind the shim (wine/ps5/pw_vk_radv_profile.h).
+-for unit in pw_vk_radv_profile pw_vk_radv_profile_wrap; do
++for unit in pw_vk_radv_profile pw_vk_radv_profile_wrap pw_radv_direct; do
+     "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$install/include" -I"$root/wine/ps5" \
+         -c "$root/wine/ps5/$unit.c" -o "$work/obj/$unit.o"
+ done
+ python3 "$root/tools/gen_prx_descriptor.py" "$work/obj/libvulkan_desc.c" \
+     vkGetInstanceProcAddr vkGetDeviceProcAddr pw_videoout_idle pw_videoout_show_tiled pw_videoout_cursor pw_videoout_stats \
+-    pw_gpu_busy_ns pw_videoout_overlay pw_videoout_quiesce \
++    pw_gpu_busy_ns pw_videoout_overlay pw_videoout_quiesce pw_radv_direct \
+     pw_vk_radv_profile_set_frame_hook
+ "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" \
+     -c "$work/obj/libvulkan_desc.c" -o "$work/obj/libvulkan_desc.o"
+ 
+ "$sdk/bin/prospero-lld" --shared -Bsymbolic -T "$pie" -T "$root/wine/ps5/prx_eh_frame.ld" \
+     --eh-frame-hdr -T "$work/build/mesa_optional_zero.ld" -soname libvulkan.prx -z defs \
+-    --wrap=sceVideoOutOpen \
++    --wrap=sceVideoOutOpen --wrap=sceKernelAllocateDirectMemory --wrap=sceKernelReleaseDirectMemory \
+     --warn-unresolved-symbols -o "$prx/libvulkan.shared.elf" \
+     "$work/obj/pw_vulkan_radv.o" "$work/obj/pw_vk_radv_profile.o" "$work/obj/pw_vk_radv_profile_wrap.o" \
+-    "$work/obj/libvulkan_desc.o" \
++    "$work/obj/libvulkan_desc.o" "$work/obj/pw_radv_direct.o" \
+     "$work/stubs/libSceAgc.so" "$work/stubs/libSceAgcDriver.so" \
+     "${radv_link_flags[@]}" "${radv_link_inputs[@]}" \
+     --as-needed "$sdk"/target/lib/*.so > "$log" 2>&1
+diff --git a/wine/ps5/pw_direct_meter.h b/wine/ps5/pw_direct_meter.h
+new file mode 100644
+index 0000000..dcacfe1
+--- /dev/null
++++ b/wine/ps5/pw_direct_meter.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DIRECT_METER_H
++#define PW_DIRECT_METER_H
++#include <stdint.h>
++#include <stddef.h>
++
++/* Successful physical grants and releases in one module, including partial
++ * releases. No table of addresses, locks, heap or logging on the hot path.
++ * Never report a wrapped counter as actual usage. */
++typedef struct PwDirectMeter {
++    uint64_t live, peak, failures, invalid;
++} PwDirectMeter;
++
++static inline void pw_direct_grant(PwDirectMeter *m, size_t bytes, int status)
++{
++    if (status) {
++        __atomic_add_fetch(&m->failures, 1, __ATOMIC_RELAXED);
++        return;
++    }
++    uint64_t live = __atomic_add_fetch(&m->live, bytes, __ATOMIC_RELAXED);
++    if (live < bytes) __atomic_store_n(&m->invalid, 1, __ATOMIC_RELAXED);
++    uint64_t peak = __atomic_load_n(&m->peak, __ATOMIC_RELAXED);
++    while (live > peak && !__atomic_compare_exchange_n(&m->peak, &peak, live, 1,
++                                                       __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
++}
++
++static inline void pw_direct_return(PwDirectMeter *m, size_t bytes, int status)
++{
++    if (!status && __atomic_fetch_sub(&m->live, bytes, __ATOMIC_RELAXED) < bytes)
++        __atomic_store_n(&m->invalid, 1, __ATOMIC_RELAXED);
++}
++
++static inline uint64_t pw_direct_live(const PwDirectMeter *m)
++{
++    uint64_t live = __atomic_load_n(&m->live, __ATOMIC_RELAXED);
++    return __atomic_load_n(&m->invalid, __ATOMIC_RELAXED) || live > INT64_MAX ? UINT64_MAX : live;
++}
++#endif
+diff --git a/wine/ps5/pw_direct_ranges.h b/wine/ps5/pw_direct_ranges.h
+new file mode 100644
+index 0000000..4de781d
+--- /dev/null
++++ b/wine/ps5/pw_direct_ranges.h
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_DIRECT_RANGES_H
++#define PW_DIRECT_RANGES_H
++#include <stdint.h>
++#include <stddef.h>
++
++typedef int (*PwDirectQuery)(int64_t, int64_t, size_t, int64_t *, size_t *);
++typedef struct PwFreeRange { int64_t lo, hi; } PwFreeRange;
++typedef struct PwDirectPool {
++    uint64_t seen, largest, whole16;
++    unsigned holes, calls, status;
++} PwDirectPool;
++
++enum { PW_POOL_PAGE = 16384, PW_POOL_CALLS = 512, PW_POOL_NS = 1500000,
++       PW_POOL_OK = 0, PW_POOL_BUDGET, PW_POOL_ERROR, PW_POOL_MOVED };
++
++/* Search only disjoint subranges of the application's own pool. No
++ * allocation and no probes that take memory. A nonzero status means the
++ * observed sum is partial or changed, never infer total use from it. */
++static inline PwDirectPool pw_direct_pool(PwDirectQuery query, int64_t pool, uint64_t (*clock_ns)(void))
++{
++    PwDirectPool p = {0};
++    PwFreeRange todo[64], span = {0, pool};
++    unsigned pending = 0;
++    int64_t root = 0;
++    uint64_t begin = clock_ns ? clock_ns() : 0;
++    if (!query || !begin || pool <= 0 || pool % PW_POOL_PAGE) { p.status = PW_POOL_ERROR; return p; }
++    for (;;) {
++        int64_t at = 0;
++        size_t bytes = 0;
++        if (p.calls >= PW_POOL_CALLS || clock_ns() - begin >= PW_POOL_NS) {
++            p.status = PW_POOL_BUDGET;
++            break;
++        }
++        int rc = query(span.lo, span.hi, PW_POOL_PAGE, &at, &bytes);
++        p.calls++;
++        /* libkernel reports ENOMEM for an occupied interval. */
++        if ((uint32_t)rc == 0x8002000cu) bytes = 0;
++        else if (rc) { p.status = PW_POOL_ERROR; break; }
++        if (bytes) {
++            if (at < span.lo || at >= span.hi || bytes > (uint64_t)(span.hi - at) ||
++                at % PW_POOL_PAGE || bytes % PW_POOL_PAGE || (p.holes && bytes > p.largest)) {
++                p.status = PW_POOL_MOVED;
++                break;
++            }
++            if (!p.holes) { p.largest = bytes; root = at; }
++            p.seen += bytes;
++            p.whole16 += bytes >> 24; /* full 16 MiB pieces, no cross-hole rounding */
++            p.holes++;
++            PwFreeRange a = {span.lo, at}, b = {at + (int64_t)bytes, span.hi};
++            /* Descend into the shorter side first. Its length halves
++             * with every push, regardless of the number of holes. */
++            if (a.hi - a.lo > b.hi - b.lo) { PwFreeRange swap = b; b = a; a = swap; }
++            if (b.hi > b.lo) {
++                if (pending >= 64) { p.status = PW_POOL_BUDGET; break; }
++                todo[pending++] = b;
++            }
++            if (a.hi > a.lo) { span = a; continue; }
++        }
++        if (!pending) break;
++        span = todo[--pending];
++    }
++    if (!p.status && p.holes) {
++        int64_t at = 0;
++        size_t bytes = 0;
++        if (p.calls >= PW_POOL_CALLS || clock_ns() - begin >= PW_POOL_NS) p.status = PW_POOL_BUDGET;
++        else {
++            p.calls++;
++            if (query(0, pool, PW_POOL_PAGE, &at, &bytes) || at != root || bytes != p.largest)
++                p.status = PW_POOL_MOVED;
++        }
++    }
++    return p;
++}
++
++/* On pressure, attempt one suitable interval outside the largest one.
++ * Search only with the original alignment. The kernel still selects the
++ * location and the caller always retries the original range on failure. */
++static inline int pw_direct_spare(PwDirectQuery query, int64_t pool, size_t bytes, size_t align,
++                                  PwFreeRange *choice)
++{
++    int64_t at = 0;
++    size_t largest = 0;
++    if (!query || pool <= 0 || !bytes || !align || (align & (align - 1)) ||
++        query(0, pool, align, &at, &largest) || at < 0 || at >= pool || (uint64_t)at % align ||
++        largest > (uint64_t)(pool - at) || largest < bytes || largest > (1024ull << 20))
++        return 0;
++    PwFreeRange sides[] = {{0, at}, {at + (int64_t)largest, pool}};
++    size_t best = largest;
++    for (unsigned i = 0; i < 2; i++) {
++        PwFreeRange s = sides[i];
++        size_t available = 0;
++        int64_t found = 0;
++        if ((uint64_t)(s.hi - s.lo) < bytes || query(s.lo, s.hi, align, &found, &available) ||
++            found < s.lo || found >= s.hi || (uint64_t)found % align || available % PW_POOL_PAGE ||
++            available > (uint64_t)(s.hi - found) || available < bytes || available >= best) continue;
++        *choice = (PwFreeRange){found, found + (int64_t)available};
++        best = available;
++    }
++    return best < largest;
++}
++#endif
+diff --git a/wine/ps5/pw_radv_direct.c b/wine/ps5/pw_radv_direct.c
+new file mode 100644
+index 0000000..e4390ac
+--- /dev/null
++++ b/wine/ps5/pw_radv_direct.c
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Linked only into libvulkan.prx. The module meter includes platform heap,
++ * stacks and WSI. Mesa's owned buffer objects are a subset, never add them. */
++#include "pw_direct_meter.h"
++#include "pw_direct_ranges.h"
++#include <errno.h>
++
++extern uint64_t radv_ps5_allocated_bytes;
++extern size_t sceKernelGetDirectMemorySize(void);
++extern int sceKernelAvailableDirectMemorySize(int64_t, int64_t, size_t, int64_t *, size_t *);
++extern int __real_sceKernelAllocateDirectMemory(int64_t, int64_t, size_t, size_t, int, int64_t *);
++extern int __real_sceKernelReleaseDirectMemory(int64_t, size_t);
++
++static PwDirectMeter direct;
++static uint64_t placed, hits, retries;
++static int prefer_spare;
++
++int __wrap_sceKernelAllocateDirectMemory(int64_t lo, int64_t hi, size_t bytes, size_t align,
++                                         int type, int64_t *offset)
++{
++    int saved = errno;
++    if (__atomic_load_n(&prefer_spare, __ATOMIC_RELAXED) && lo == 0 && hi > 0 &&
++        bytes >= (2u << 20) && align >= PW_POOL_PAGE && offset && (uint64_t)hi == sceKernelGetDirectMemorySize()) {
++        PwFreeRange spare;
++        if (pw_direct_spare(sceKernelAvailableDirectMemorySize, hi, bytes, align, &spare)) {
++            int64_t selected;
++            if (!__real_sceKernelAllocateDirectMemory(spare.lo, spare.hi, bytes, align, type, &selected)) {
++                *offset = selected;
++                pw_direct_grant(&direct, bytes, 0);
++                __atomic_add_fetch(&hits, 1, __ATOMIC_RELAXED);
++                __atomic_add_fetch(&placed, bytes, __ATOMIC_RELAXED);
++                errno = saved;
++                return 0;
++            }
++            __atomic_add_fetch(&retries, 1, __ATOMIC_RELAXED);
++        }
++    }
++    errno = saved;
++    int rc = __real_sceKernelAllocateDirectMemory(lo, hi, bytes, align, type, offset);
++    pw_direct_grant(&direct, bytes, rc);
++    return rc;
++}
++
++int __wrap_sceKernelReleaseDirectMemory(int64_t offset, size_t bytes)
++{
++    int rc = __real_sceKernelReleaseDirectMemory(offset, bytes);
++    pw_direct_return(&direct, bytes, rc);
++    return rc;
++}
++
++unsigned int pw_radv_direct(uint64_t *out, unsigned int count, int beam)
++{
++    if (!out || count < 7) return 0;
++    __atomic_store_n(&prefer_spare, beam > 0, __ATOMIC_RELAXED);
++    out[0] = pw_direct_live(&direct);
++    out[1] = __atomic_load_n(&direct.peak, __ATOMIC_RELAXED);
++    out[2] = __atomic_load_n(&radv_ps5_allocated_bytes, __ATOMIC_RELAXED);
++    out[3] = __atomic_load_n(&direct.failures, __ATOMIC_RELAXED);
++    out[4] = __atomic_load_n(&hits, __ATOMIC_RELAXED);
++    out[5] = __atomic_load_n(&placed, __ATOMIC_RELAXED);
++    out[6] = __atomic_load_n(&retries, __ATOMIC_RELAXED);
++    return 7;
++}
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index cea3e15..0de312a 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -11,6 +11,7 @@
+  * frees one page before the first region is taken; if any step fails, the
+  * regions stay ordinary reservations and every call passes through. */
+ #include "pw_wine_dmem.h"
++#include "pw_direct_meter.h"
+ #include "pw_wine_heap.h"
+ #include "pw_wine_sections.h"
+ #include "memory/pw_small_sections.h"
+@@ -67,6 +68,9 @@ static void slow_end(uint64_t start, const char *what, size_t bytes)
+ 
+ /* CPU read-write, unless the kernel wants the GPU bits too. */
+ static int map_protection = CPU_READ_WRITE;
++/* All ntdll-owned direct grants, including its heap and small sections.
++ * Count physical offsets once, regardless of how many VAs alias them. */
++static PwDirectMeter wine_direct;
+ 
+ static int largest_free_block(size_t pool, size_t *bytes);
+ 
+@@ -112,6 +116,7 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     int rc;
+     (void)context;
+     rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset);
++    pw_direct_grant(&wine_direct, bytes, rc);
+     slow_end(t0, "allocate", bytes);
+     if (rc) log_refusal("allocate", 0, bytes, 0, rc);
+     if ((uint32_t)rc == 0x80020023u) return PW_WINE_DMEM_NO_BLOCK;
+@@ -160,6 +165,7 @@ static int release(void *context, int64_t offset, size_t bytes)
+     int rc;
+     (void)context;
+     rc = sceKernelReleaseDirectMemory(offset, bytes) != 0;
++    pw_direct_return(&wine_direct, bytes, rc);
+     slow_end(t0, "release", bytes);
+     return rc;
+ }
+@@ -573,7 +579,11 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     out[18] = ds.last_parts;
+     out[19] = ds.last_reductions;
+     out[20] = ds.last_result;
+-    return 21;
++    if (count < 24) return 21;
++    out[21] = pw_direct_live(&wine_direct);
++    out[22] = __atomic_load_n(&wine_direct.peak, __ATOMIC_RELAXED);
++    out[23] = __atomic_load_n(&wine_direct.failures, __ATOMIC_RELAXED);
++    return 24;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

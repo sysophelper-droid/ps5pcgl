@@ -11,7 +11,7 @@
  * instead), --in-process-gpu, --no-sandbox, --disable-gpu-sandbox, --disable-gpu, --disable-gpu-compositing, NetworkService
  * in the browser process (enable-features), the audio service in it too (disable-features=AudioServiceOutOfProcess); the
  * sandbox information is never passed on. With helper processes (PW_CHILDREN=1 in the environment, C39) Chromium keeps its
- * processes: no --single-process, one renderer with PW_CEF_BUDGET=1, the GPU in the game's process all the same (a helper has no display
+ * processes: no --single-process, a soft renderer limit with PW_CEF_BUDGET=1, the GPU in the game's process all the same (a helper has no display
  * and no Vulkan: ANGLE's Direct3D 11 there crashed in DXVK, Antstream Arcade on runtime .30), and Chromium's own log to the
  * debugger only (--log-file=NUL, app 1.2.7). Rules and layouts: cef_rule.h. Logs one constant code per event on stderr
  * ("ps5pcgl-cef: <code>", CEF_LOG_*), nothing of the game. No CRT; imports kernel32 only.
@@ -29,13 +29,23 @@ __declspec(dllimport) unsigned long WINAPI GetModuleFileNameW(void *module,wchar
 __declspec(dllimport) void *WINAPI GetStdHandle(unsigned long which);
 __declspec(dllimport) int WINAPI WriteFile(void *file,const void *data,unsigned long size,unsigned long *done,void *overlapped);
 __declspec(dllimport) unsigned long WINAPI GetEnvironmentVariableW(const wchar *name,wchar *out,unsigned long size);
+__declspec(dllimport) wchar *WINAPI GetCommandLineW(void);
+typedef struct {
+    unsigned architecture,page_size;
+    void *minimum,*maximum;
+    size_t mask;
+    unsigned count,processor,granularity;
+    unsigned short level,revision;
+} SystemInfo;
+__declspec(dllimport) void WINAPI GetSystemInfo(SystemInfo *);
 
 #define REAL_NAME L"libcef_pcgl_real.dll"   /* = CEF_PROXY_REAL_NAME of src/cef_proxy.h */
 /* Marks the file as ours (the app replaces or restores only a libcef.dll that carries it). */
 __declspec(dllexport) const char PS5PCGL_CEF_PROXY[]="ps5pcgl-cef/1";
 /* Log codes (stderr "ps5pcgl-cef: N", once each). */
 enum {CEF_LOG_SINGLE=1,CEF_LOG_MULTI=2,CEF_LOG_NO_REAL=3,CEF_LOG_APP_LAYOUT=4,CEF_LOG_CMD_LAYOUT=5,CEF_LOG_NO_APP=6,CEF_LOG_OWN_APP=7,
-      CEF_LOG_APPS_FULL=8,CEF_LOG_FEATURES_LONG=9,CEF_LOG_CHILDREN=10,CEF_LOG_BOUNDED=11};
+      CEF_LOG_APPS_FULL=8,CEF_LOG_FEATURES_LONG=9,CEF_LOG_CHILDREN=10,CEF_LOG_BOUNDED=11,
+      CEF_LOG_RENDERER=12,CEF_LOG_NO_HANDLER=13};
 
 typedef struct {const wchar *str;size_t length;void (*dtor)(wchar *);} CefString;   /* cef_string_utf16_t */
 typedef int (*InitializeFn)(const void *args,const void *settings,void *app,void *sandbox);
@@ -134,23 +144,224 @@ static void chromium_log(void *self,AppendFn add,AppendValueFn put)
 }
 /* The runtime's helper processes are on (the title's [debug] env PW_CHILDREN=1 reaches the game's environment). */
 static int enabled(const wchar *name){wchar v[4];unsigned long n=GetEnvironmentVariableW(name,v,4);return n==1&&v[0]==L'1';}
-static void add_switches(void *self)
+/* CEF 150 can fail before the app callback. Inspect only the first type switch,
+ * without copying the process command line. Reject a partial or quoted value.
+ * The launcher's renderer uses the canonical --type=renderer form. */
+enum {ROLE_BROWSER,ROLE_RENDERER,ROLE_OTHER,ROLE_UNKNOWN};
+static unsigned process_role(const wchar *p)
+{
+    static const wchar prefix[]=L"--type=",renderer[]=L"--type=renderer";
+    if(!p) return ROLE_UNKNOWN;
+    unsigned args=0;
+    for(unsigned i=0;i<32767;) {
+        while(i<32767&&(p[i]==' '||p[i]=='\t'))++i;
+        if(i==32767) break;
+        if(!p[i]) return args?ROLE_BROWSER:ROLE_UNKNOWN;
+        unsigned begin=i,quote=0,slashes=0;
+        for(;i<32767&&p[i];++i) {
+            if(!quote&&(p[i]==' '||p[i]=='\t'))break;
+            if(p[i]=='"'&&!(slashes&1))quote=!quote;
+            slashes=p[i]=='\\'?slashes+1:0;
+        }
+        if(i==32767||quote) break;
+        if(!args++) continue;
+        unsigned len=i-begin;
+        if(len>=2&&p[begin]=='"'&&p[i-1]=='"'){++begin;len-=2;}
+        if(len==2&&p[begin]=='-'&&p[begin+1]=='-') return ROLE_BROWSER;
+        unsigned k=0;
+        while(k<len&&prefix[k]&&p[begin+k]==prefix[k])++k;
+        if(prefix[k]) continue;
+        while(k<len&&renderer[k]&&p[begin+k]==renderer[k])++k;
+        return k==len&&!renderer[k]?ROLE_RENDERER:ROLE_OTHER;
+    }
+    return ROLE_UNKNOWN;
+}
+/* stdout is separate from the .42 stderr reader which folds duplicate proxy
+ * codes across processes. Only constant stages, role and numeric flags. */
+static unsigned role=ROLE_UNKNOWN,reported;
+static void stage(unsigned step,unsigned flags)
+{
+    if(step>8||(__atomic_fetch_or(&reported,1u<<step,__ATOMIC_RELAXED)&(1u<<step)))return;
+    void *out=GetStdHandle((unsigned long)-11);
+    if(!out||out==(void *)(ptrdiff_t)-1)return;
+    char msg[]="pcgl-cef150=0:0:00\n";
+    msg[12]=(char)('0'+role);msg[14]=(char)('0'+step);
+    msg[16]="0123456789abcdef"[(flags>>4)&15];msg[17]="0123456789abcdef"[flags&15];
+    unsigned long done;
+    (void)WriteFile(out,msg,sizeof(msg)-1,&done,NULL);
+}
+/* Only the .42 title installs the fixed-code stderr reader and sets PS5PCGL_CEF_DIAG.
+ * Use Wine's vectored dispatch before the renderer's unhandled-exception filter.
+ * The first four breakpoints are observations only. Never expose a VA or a module name. */
+typedef struct {unsigned code,flags;void *nested,*address;} ExceptionPrefix;
+typedef struct {ExceptionPrefix *record;void *context;} ExceptionPointers;
+typedef int (WINAPI *Handler)(ExceptionPointers *);
+typedef void *(WINAPI *AddHandler)(unsigned,Handler);
+typedef unsigned (WINAPI *RemoveHandler)(void *);
+typedef const unsigned char *(WINAPI *NtHeader)(void *);
+typedef struct {size_t base;unsigned size;} ImageRange;
+static ImageRange images[5];
+static RemoveHandler remove_handler;
+static void *handler;
+static unsigned breaks;
+/* RtlImageNtHeader is used only before registration. In PE32 and PE32+ SizeOfImage
+ * is a DWORD at optional-header offset 56, following the signature and COFF header. */
+static ImageRange image_range(NtHeader header,void *base)
+{
+    const unsigned char *nt=base?header(base):NULL;
+    unsigned size=0;
+    if(nt&&(nt[20]>=60||nt[21])&&nt[24]==0x0b&&(nt[25]==1||nt[25]==2))
+        for(unsigned i=0;i<4;i++) size|=(unsigned)nt[24+56+i]<<(8*i);
+    return (ImageRange){(size_t)base,size};
+}
+static int WINAPI observe(ExceptionPointers *ep)
+{
+    if(ep->record->code!=0x80000003u||__atomic_fetch_add(&breaks,1u,__ATOMIC_RELAXED)>=4) return 0;
+    void *err=GetStdHandle((unsigned long)-12);
+    if(!err||err==(void *)(ptrdiff_t)-1) return 0;
+    size_t pc=(size_t)ep->record->address;
+    unsigned module=0,rva=0;
+    for(unsigned i=0;i<5;++i) {
+        size_t delta=pc-images[i].base;
+        if(pc>=images[i].base&&delta<images[i].size){module=i+1;rva=(unsigned)delta;break;}
+    }
+    char line[]="pcgl-bp=0:00000000\n";
+    line[8]=(char)('0'+module);
+    for(unsigned i=0;i<8;i++) line[17-i]="0123456789abcdef"[(rva>>(4*i))&15u];
+    unsigned long done;
+    (void)WriteFile(err,line,sizeof(line)-1,&done,NULL);
+    return 0;   /* EXCEPTION_CONTINUE_SEARCH */
+}
+static void watch_renderer(void)
+{
+    if(handler) return;
+    void *nt=GetModuleHandleW(L"ntdll.dll");
+    if(nt) {
+        AddHandler install=(AddHandler)GetProcAddress(nt,"RtlAddVectoredExceptionHandler");
+        remove_handler=(RemoveHandler)GetProcAddress(nt,"RtlRemoveVectoredExceptionHandler");
+        NtHeader header=(NtHeader)GetProcAddress(nt,"RtlImageNtHeader");
+        if(install&&remove_handler&&header) {
+            images[0]=image_range(header,real_module);images[1]=image_range(header,nt);
+            images[2]=image_range(header,GetModuleHandleW(L"kernelbase.dll"));
+            images[3]=image_range(header,GetModuleHandleW(NULL));
+            images[4]=image_range(header,GetModuleHandleW(L"kernel32.dll"));
+            handler=install(1,observe);
+        }
+    }
+    say(handler?CEF_LOG_RENDERER:CEF_LOG_NO_HANDLER);
+}
+static int renderer_type(const CefString *type)
+{
+    if(!type||!type->str||type->length!=8) return 0;
+    for(unsigned i=0;i<8;i++) if(type->str[i]!=L"renderer"[i]) return 0;
+    return 1;
+}
+/* Custom CEF builds can select UTF-8. Never interpret a narrow string as
+ * UTF-16. Check only a drive prefix or the exact, known process type. */
+typedef CefString *(CEF_CALLBACK *ProgramFn)(void *self);
+static int narrow_api(void **cmd,unsigned base,void *self,const CefString *type)
+{
+    ProgramFn get=(ProgramFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_GET_PROGRAM)];
+    FreeFn free8=(FreeFn)real_proc("cef_string_userfree_utf8_free");
+    FreeFn free16=(FreeFn)real_proc("cef_string_userfree_utf16_free");
+    int narrow=0;
+    if(get&&free8&&free16) {
+        CefString *prog=get(self);
+        if(prog&&prog->str&&prog->length>=3) {
+            const unsigned char *p=(const unsigned char *)prog->str;
+            narrow=(p[0]|32)>='a'&&(p[0]|32)<='z'&&p[1]==':'&&(p[2]=='\\'||p[2]=='/');
+        }
+        if(prog)(narrow?free8:free16)(prog);
+    }
+    if(type&&type->str&&type->length==8) {
+        const unsigned char *p=(const unsigned char *)type->str;
+        unsigned i=0;while(i<8&&p[i]=="renderer"[i])++i;
+        if(i==8)narrow=1;
+    }
+    return narrow;
+}
+#define ASCII_CEF(s) (CefString){(const wchar *)(const void *)(s),sizeof(s)-1u,NULL}
+static void narrow_services(void *self,AppendFn add,AppendValueFn put,HasSwitchFn has,int beam)
+{
+    CefString gpu=ASCII_CEF("in-process-gpu"),features=ASCII_CEF("enable-features");
+    CefString network=ASCII_CEF("NetworkServiceInProcess2"),off=ASCII_CEF("disable-gpu"),soft=ASCII_CEF("disable-gpu-compositing");
+    add(self,&gpu);add(self,&off);add(self,&soft);
+    if(has&&!has(self,&features))put(self,&features,&network);
+    /* Stage 6 describes the game's own switches before our defaults. */
+    if(has) {
+        CefString per=ASCII_CEF("process-per-site"),limit=ASCII_CEF("renderer-process-limit");
+        unsigned existing=(has(self,&per)?1u:0u)|(has(self,&limit)?2u:0u);
+        stage(6,existing);
+        if(beam) {
+            /* The main UI uses two renderers. Encourage reuse for the vehicle
+             * display before Wine would have to refuse a third renderer.
+             * This preserves site isolation and explicit game settings. */
+            CefString two=ASCII_CEF("2");
+            /* Allow more visible tiles during loading than the old 32 MiB
+             * budget. Leave partial raster up to Chromium and the game. */
+            CefString tiles=ASCII_CEF("force-gpu-mem-available-mb"),mb=ASCII_CEF("96");
+            /* Chromium 150's discardable shared-memory manager has a
+             * separate budget from compositor tiles. Select its smaller
+             * cache before opening the selector. Preserve either override. */
+            CefString low=ASCII_CEF("enable-low-end-device-mode"),normal=ASCII_CEF("disable-low-end-device-mode");
+            unsigned added=0;
+            if(!(existing&2u)){put(self,&limit,&two);added|=1u;}
+            if(!has(self,&tiles)){put(self,&tiles,&mb);added|=2u;}
+            if(!has(self,&low)&&!has(self,&normal)){add(self,&low);added|=16u;}
+            stage(7,added|(has(self,&limit)?4u:0u)|(has(self,&tiles)?8u:0u)|(has(self,&low)?32u:0u));
+        }
+    }
+}
+#undef ASCII_CEF
+static void add_switches(void *self,const CefString *type)
 {
     if(!self) return;
     unsigned major=chrome_major(),base=cef_rule_cmd_base(*(const size_t *)self,sizeof(void *),major);
     if(!base){say(CEF_LOG_CMD_LAYOUT);return;}
     void **cmd=(void **)self;unsigned rule=cef_rule_switches(major);const int children=enabled(L"PW_CHILDREN");
     const int bounded=children&&enabled(L"PW_CEF_BUDGET");
+    const int beam=bounded&&enabled(L"PS5PCGL_CEF_DIAG");
     if(children) rule=bounded?CEF_RULE_RENDERER_LIMIT:0u;
     AppendFn add=(AppendFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH)];
     AppendValueFn put=(AppendValueFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_APPEND_SWITCH_WITH_VALUE)];
     if(!add||!put){say(CEF_LOG_CMD_LAYOUT);return;}
+    if(bounded&&major==150u) {
+        HasSwitchFn has=(HasSwitchFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_HAS_SWITCH)];
+        int narrow=narrow_api(cmd,base,self,type);
+        stage(5,(narrow?1u:0u)|(type&&type->length==8?2u:0u));
+        if(narrow) {
+            if(role==ROLE_BROWSER)narrow_services(self,add,put,has,beam);
+            say(CEF_LOG_BOUNDED);
+            return;
+        }
+    }
     static const wchar *const always[]={L"in-process-gpu",L"no-sandbox",L"disable-gpu-sandbox",L"disable-gpu",L"disable-gpu-compositing"};
     if(rule&CEF_RULE_SINGLE_PROCESS){CefString s=str(L"single-process");add(self,&s);}
     for(unsigned i=0;i<sizeof(always)/sizeof(*always);++i){CefString s=str(always[i]);add(self,&s);}
     if(rule&CEF_RULE_RENDERER_LIMIT){CefString n=str(L"renderer-process-limit"),v=str(L"1");put(self,&n,&v);}
     merge_list(cmd,base,self,L"enable-features",L"NetworkServiceInProcess,NetworkServiceInProcess2");
-    merge_list(cmd,base,self,L"disable-features",L"AudioServiceOutOfProcess");
+    /* A second renderer lost the race for the fourth helper slot. Avoid speculative
+     * renderers and ask Chromium to reuse the site's existing process. */
+    const int renderer=beam&&(renderer_type(type)||role==ROLE_RENDERER);
+    const int browser=beam&&!renderer&&role!=ROLE_OTHER&&(!type||!type->length);
+    const int consolidate=browser&&major>=CEF_RULE_SINGLE_PROCESS_BELOW;   /* #8: proxy 02 on .40 */
+    if(browser){CefString s=str(L"process-per-site");add(self,&s);}
+    if(consolidate){CefString s=str(L"disable-site-isolation-trials");add(self,&s);}
+    merge_list(cmd,base,self,L"disable-features",
+               consolidate?L"AudioServiceOutOfProcess,SpareRendererForSitePerProcess,SitePerProcess":
+               beam?L"AudioServiceOutOfProcess,SpareRendererForSitePerProcess":L"AudioServiceOutOfProcess");
+    if(bounded&&major==150u) {
+        HasSwitchFn has=(HasSwitchFn)cmd[cef_rule_cmd_slot(base,CEF_RULE_CMD_HAS_SWITCH)];
+        CefString per=str(L"process-per-site"),limit=str(L"renderer-process-limit"),gpu=str(L"in-process-gpu");
+        stage(2,(beam?1u:0u)|(renderer_type(type)?2u:0u)|(!type||!type->length?4u:0u)|
+              (has?8u:0u)|(has&&has(self,&per)?16u:0u)|(has&&has(self,&limit)?32u:0u)|(has&&has(self,&gpu)?64u:0u));
+    }
+    if(renderer) {
+        watch_renderer();
+        CefString log=str(L"enable-logging"),err=str(L"stderr"),level=str(L"log-severity"),error=str(L"error");
+        CefString file=str(L"log-file"),nul=str(L"NUL");
+        put(self,&file,&nul);put(self,&level,&error);put(self,&log,&err);
+    }
     if(children&&!bounded) chromium_log(self,add,put);
     say(bounded?CEF_LOG_BOUNDED:children?CEF_LOG_CHILDREN:rule&CEF_RULE_SINGLE_PROCESS?CEF_LOG_SINGLE:CEF_LOG_MULTI);
 }
@@ -165,7 +376,7 @@ static void CEF_CALLBACK on_command_line(void *self,const CefString *process_typ
     void **cmd=(void **)command_line;CommandLineFn own=NULL;
     for(unsigned i=0;i<APPS;++i) if(apps[i].app==self){own=apps[i].own;break;}
     if(own){if(cmd&&cmd[1])((AddRefFn)cmd[1])(command_line);own(self,process_type,command_line);}
-    add_switches(command_line);
+    add_switches(command_line,process_type);
     if(cmd&&cmd[2])(void)((ReleaseFn)cmd[2])(command_line);
 }
 /* Our own cef_app_t when the game passed none (modern CEF only): static, so reference counting does nothing. */
@@ -197,7 +408,26 @@ static void *prepare(void *app)
 __declspec(dllexport) int cef_execute_process(const void *args,void *app,void *sandbox)
 {
     (void)sandbox;ExecuteFn f=(ExecuteFn)real_proc("cef_execute_process");
-    return f?f(args,prepare(app),NULL):-1;
+    if(f&&chrome_major()==150u&&enabled(L"PW_CHILDREN")&&enabled(L"PW_CEF_BUDGET")) {
+        role=process_role(GetCommandLineW());
+        stage(1,enabled(L"PS5PCGL_CEF_DIAG"));
+        /* V8 rounds the end of the user address space up to a power of two.
+         * Record just the exponent, never a pointer. */
+        SystemInfo info;
+        GetSystemInfo(&info);
+        unsigned bits=0;
+        for(size_t n=(size_t)info.maximum;n;n>>=1)++bits;
+        stage(4,bits);
+        /* Pure exception metadata is safe even if this child did not inherit
+         * the host's stderr capability. Chromium text still requires it. */
+        if(role==ROLE_RENDERER) {
+            watch_renderer();
+            stage(3,(handler?1u:0u)|(images[0].size?2u:0u));
+        }
+    }
+    int result=f?f(args,prepare(app),NULL):-1;
+    if(handler){(void)remove_handler(handler);handler=NULL;}
+    return result;
 }
 __declspec(dllexport) int cef_initialize(const void *args,const void *settings,void *app,void *sandbox)
 {

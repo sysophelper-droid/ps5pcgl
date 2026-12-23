@@ -1,0 +1,95 @@
+From 2f1a04a1ba5990bf97ce8b23571e8e21abba8c4a Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 20:10:09 +0100
+Subject: [PATCH] ps5pcgl: distinguish live pad samples from XInput polls in
+ BeamNG
+
+---
+ native/pw_pad_ps5.c     | 3 +++
+ native/pw_pad_ps5.h     | 2 ++
+ native/wine64_main.c    | 9 +++++++++
+ tests/test_pw_pad_ps5.c | 6 ++++++
+ 4 files changed, 20 insertions(+)
+
+diff --git a/native/pw_pad_ps5.c b/native/pw_pad_ps5.c
+index 4dcea46..00be2f1 100644
+--- a/native/pw_pad_ps5.c
++++ b/native/pw_pad_ps5.c
+@@ -125,6 +125,9 @@ static int read_batch(PwPadPs5 *pad,PwPadSample samples[PW_PAD_PS5_BATCH])
+         pad->intercepted=intercepted;
+         if(intercepted){pad->intercepted_samples++;centre_analog(pad);}
+         else if(raw[i].connected) {
++            if(!pad->connected_samples || raw[i].timestamp!=pad->last_sample_time)
++                pad->fresh_samples++;
++            pad->last_sample_time=raw[i].timestamp;
+             pad->connected_samples++;
+             pad->left_stick=raw[i].left_stick;pad->right_stick=raw[i].right_stick;
+             pad->l2=raw[i].l2;pad->r2=raw[i].r2;
+diff --git a/native/pw_pad_ps5.h b/native/pw_pad_ps5.h
+index 55b8af7..ef9b65c 100644
+--- a/native/pw_pad_ps5.h
++++ b/native/pw_pad_ps5.h
+@@ -73,6 +73,8 @@ typedef struct PwPadPs5 {
+     int vibration_mode_rc;
+     uint64_t polls,empty_reads,read_errors,connected_samples,disconnected_samples,
+              intercepted_samples,generation_changes;
++    /* Connected samples with a different device time, even at rest. */
++    uint64_t fresh_samples,last_sample_time;
+     uint8_t last_generation;
+     unsigned owns_user_service,opened,generation_valid;
+     /* 1 while the newest sample is intercepted: the system has the pad
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 6fb1a76..f243c68 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3888,6 +3888,15 @@ int main(int argc, char **argv)
+             }
+             if (tick % 300 == 0) input_api_line("api", &in);
+         }
++        /* XInput queries can continue with a stale state. Report native sample
++         * progress separately, without button values, device times or user IDs. */
++        if (cef_budget > 0 && pad_status == PW_OK && tick % 300 == 0)
++            PS5LOG_LOG("PW_WINE64 pad_stats polls=%llu empty=%llu errors=%llu connected=%llu fresh=%llu "
++                       "system=%llu disconnected=%llu",
++                       (unsigned long long)pad.polls, (unsigned long long)pad.empty_reads,
++                       (unsigned long long)pad.read_errors, (unsigned long long)pad.connected_samples,
++                       (unsigned long long)pad.fresh_samples, (unsigned long long)pad.intercepted_samples,
++                       (unsigned long long)pad.disconnected_samples);
+         /* P3 (children): the census of started programs every ~10 s while any runs */
+         if (tick % 120 == 0 && pw_children_ps5_started() && pw_children_run_running())
+             pw_children_ps5_census(children_census, "alive");
+diff --git a/tests/test_pw_pad_ps5.c b/tests/test_pw_pad_ps5.c
+index 32beb66..9eb67cf 100644
+--- a/tests/test_pw_pad_ps5.c
++++ b/tests/test_pw_pad_ps5.c
+@@ -129,6 +129,7 @@ int main(void)
+     assert(pad.connected_samples==1 && pad.core.pressed_edges==(L1|CREATE));
+     fixture_count=0;assert(pw_pad_ps5_read(&pad)==PW_OK &&
+                            !pad.core.pressed_edges && !pad.core.released_edges);
++    assert(pad.fresh_samples==1 && pad.empty_reads==1);
+     fixture_count=1;fixture[0].buttons=0x80000000u|L1;fixture[0].timestamp=2000;
+     assert(pw_pad_ps5_read(&pad)==PW_OK);
+     assert(pad.intercepted && !pad.core.connected);
+@@ -139,6 +140,9 @@ int main(void)
+     fixture[0]=(PwPadPs5Data){.buttons=CREATE,.connected=1,.timestamp=3000,.connected_count=1};
+     fixture_count=1;assert(pw_pad_ps5_read(&pad)==PW_OK);
+     assert(pad.core.pressed_edges==CREATE && pad.core.previous_buttons==CREATE && !pad.intercepted);
++    assert(pad.fresh_samples==2 && pad.connected_samples==2);
++    /* A repeated sample with no new timestamp does not prove a live pad. */
++    assert(pw_pad_ps5_read(&pad)==PW_OK && pad.fresh_samples==2 && pad.connected_samples==3);
+     /* Sticks and triggers follow the newest connected sample... */
+     fixture[0]=(PwPadPs5Data){.buttons=CREATE,.left_stick={10,250},.right_stick={200,40},
+                               .l2=30,.r2=255,.connected=1,.timestamp=3100,.connected_count=1};
+@@ -171,7 +175,9 @@ int main(void)
+         fixture[i].touch_data.touch[1]=(PwPadPs5Touch){1900,1000,6,{0}};
+         fixture[i].angular_velocity[1]=0.5f*(float)(i+1);fixture[i].acceleration[1]=1.0f;
+     }
++    uint64_t fresh_before=pad.fresh_samples;
+     fixture_count=2;assert(pw_pad_ps5_read(&pad)==PW_OK);
++    assert(pad.fresh_samples==fresh_before+2);
+     assert(pad.touch.fingers==2 && pad.touch.touch[0].x==101 && pad.touch.touch[1].finger==6 && pad.timestamp==1001);
+     assert(pad.angular_velocity[1]==1.0f && pad.acceleration[1]==1.0f);
+     fixture[0].touch_data.fingers=7;fixture_count=1;
+-- 
+2.55.0
+

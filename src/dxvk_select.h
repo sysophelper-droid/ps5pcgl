@@ -23,7 +23,11 @@
 #define DXVK_SELECT_FILE_MAX (64u<<20)
 #define DXVK_SELECT_DIR "dxvk3"           /* below the runtime folder */
 #define DXVK_SELECT_MARKER ".ps5pcgl-dxvk3" /* in the prefix's drive_c/windows: the 3.1.1 files written (names, sizes) */
-enum {DXVK_SELECT_DEFAULT=0,DXVK_SELECT_3=3};
+/* Optional x64 BeamNG variant of the template D3D11 only. The existing
+ * marker records this copy too, so selecting DXVK 3 or rolling back to
+ * a runtime without the file uses the usual ownership checks. */
+#define DXVK_BEAM_DIR "beamng-dxvk"
+enum {DXVK_SELECT_DEFAULT=0,DXVK_SELECT_BEAMNG=154,DXVK_SELECT_3=3};
 typedef struct {unsigned copied,removed,kept,foreign;} DxvkSelectReport;
 /* runtime_dir: the title folder (holds dxvk3/); template_dir: the runtime version's prefix template (holds drive_c/windows);
  * prefix: the game's prefix; thin: 1 for a thin prefix (base layers). 0 done (report filled), 1 nothing changed because of a

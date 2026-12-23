@@ -108,6 +108,11 @@ build_title() { # build_title OUTDIR [patches...]
             "$tree/build/host/$test" >> "$out/host_tests.log" 2>&1 || fail "fork host test failed: $test"
         done
         "$tree/build/host/test_pw_children_run" --cef >> "$out/host_tests.log" 2>&1 || fail "CEF helper lifecycle"
+        if [[ -f $tree/tests/test_pw_child_refusal.c ]]; then
+            make -C "$tree" -s CC=clang-18 build/host/test_pw_child_refusal >> "$out/host_tests.log" 2>&1 ||
+                fail "helper memory refusal test did not build"
+            "$tree/build/host/test_pw_child_refusal" >> "$out/host_tests.log" 2>&1 || fail "helper memory refusal"
+        fi
         python3 "$tree/tests/test_native_contract.py" >> "$out/host_tests.log" 2>&1 || fail "native contract"
         python3 "$tree/tests/test_title_identity.py" >> "$out/host_tests.log" 2>&1 || fail "title identity"
         # Fork 0060 (upstream #698): every way out drains VideoOut's flips first.

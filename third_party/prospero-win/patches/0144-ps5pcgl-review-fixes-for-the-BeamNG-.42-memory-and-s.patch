@@ -1,0 +1,720 @@
+From fe883f94bdca9d325332f3cd037af8f0d613359f Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 20 Dec 2026 16:12:20 +0100
+Subject: [PATCH] ps5pcgl: review fixes for the BeamNG .42 memory and scan
+ patches
+
+Keep the helper page-table start guard on mmap minus munmap for every game
+(live Wine views stay a BeamNG diagnostic). A refused part of a mixed unmap no
+longer leaves released backing behind a live view. A failed decommit clears
+COMMITTED and the cached protection of the interior; write watch is cleared
+only after the protection repair succeeds. Sliced USB/SSD scans drop
+duplicates, skip unreadable entries like the full scan and truncate at
+POLL_MAX_ITEMS. Section unpinning needs the title's BeamNG marker and a view
+counter underflow is clamped and counted.
+---
+ native/child/pw_child.c                       |  2 +-
+ native/pw_cef_budget.h                        |  3 +-
+ native/pw_children_run.c                      |  2 +-
+ native/wine64_main.c                          | 15 ++++----
+ tests/test_pw_cef_budget.c                    | 10 +++---
+ tests/test_pw_children_budget.c               | 17 +++++----
+ tests/test_pw_children_run.c                  |  2 +-
+ tests/test_pw_wine_dmem_ps5.c                 | 21 +++++++++++
+ ...rver-ps5-slice-large-usb-watch-scans.patch | 34 +++++++++++++-----
+ ...-verify-fault-repairs-after-decommit.patch | 19 ++++++----
+ ...e-beamng-watches-on-internal-storage.patch |  6 ++--
+ ...release-beamng-anonymous-section-fds.patch | 35 ++++++++++---------
+ .../1299-ntdll-ps5-count-live-views.patch     |  4 +--
+ wine/ps5/children/pw_children_budget.h        | 18 +++++-----
+ wine/ps5/children/pw_children_wire.h          |  2 +-
+ wine/ps5/pw_wine_dmem.c                       | 12 +++++--
+ wine/ps5/pw_wine_dmem.h                       |  3 +-
+ wine/ps5/pw_wine_dmem_ps5.c                   | 31 ++++++++--------
+ 18 files changed, 146 insertions(+), 90 deletions(-)
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 2336ec0..3347fd5 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -534,7 +534,7 @@ static void report_memory(void)
+         memory.dmem = m[0];
+         memory.heap = m[4];
+     }
+-    memory.mappings = pw_children_live_views(start.virtual_stats);
++    memory.mappings = pw_children_mapping_estimate(start.virtual_stats);
+     pthread_mutex_lock(&threads_lock);
+     memory.threads = thread_count;
+     if (renderer) memory.reserved = pw_children_rr_counts(rr_ok, rr_fifo, rr_other, rr_failed);
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index 879840f..f9e7b7c 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -19,8 +19,9 @@ static inline int pw_cef_profile(const char *exe, const char *children, const ch
+     if (strcmp(leaf, "beamng.drive.x64.exe")) return 0;
+     /* The five debug slots may all be taken (BeamNG with PW_CPU_CORES).
+      * Set Wine 1132's guard before the profile applies explicit overrides. */
++    /* Only the title can set PS5PCGL_* (outside the debug env families). */
+     if (!put || put("WINE_PS5_CACHED_FILES", "16", 1) || put("WINE_PS5_PARK_FILES", "24", 1) ||
+-        put("PW_SAFE_SUSPEND", "1", 0)) return -1;
++        put("PW_SAFE_SUSPEND", "1", 0) || put("PS5PCGL_BEAMNG_SECTIONS", "1", 1)) return -1;
+     return 1;
+ }
+ 
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 2222fc0..fab9b6a 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -347,7 +347,7 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     }
+     pthread_mutex_unlock(&lock);
+     if (report_id)
+-        say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u views=%lld",
++        say("PW_CEF renderer=%u direct_kib=%llu limit_refused=%u system_refused=%u mappings=%lld",
+             report_id, (unsigned long long)(memory.dmem >> 10), !!(pressure & PW_CHILDREN_MEMORY_LIMIT_REFUSED),
+             !!(pressure & PW_CHILDREN_MEMORY_SYSTEM_REFUSED),
+             memory.mappings == UINT64_MAX ? -1ll : (long long)memory.mappings);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 3acf5cf..8a7f8b2 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1510,7 +1510,7 @@ static uint32_t children_direct_free_mib(void)
+ 
+ static uint64_t children_title_mappings(void)
+ {
+-    return children_start ? pw_children_live_views(children_start->virtual_stats) : UINT64_MAX;
++    return children_start ? pw_children_mapping_estimate(children_start->virtual_stats) : UINT64_MAX;
+ }
+ 
+ /* P2: everything a started program runs ends before the title leaves (STOP, then SIGKILL). */
+@@ -2329,9 +2329,9 @@ int main(int argc, char **argv)
+         return 1;
+     }
+ #endif
+-    /* Only the validated overlay profile can start the switch worker,
+-     * even if the title inherited the flag or started without a profile. */
+-    if (unsetenv("PW_PAD_SWITCH")) {
++    /* Only a validated profile may enable the switch worker or the
++     * BeamNG section policy. Clear inherited flags even on a bare path. */
++    if (unsetenv("PW_PAD_SWITCH") || unsetenv("PS5PCGL_BEAMNG_SECTIONS")) {
+         leave_game("start-failed");
+         return 1;
+     }
+@@ -3985,6 +3985,8 @@ int main(int argc, char **argv)
+             if (start.virtual_stats && (cef_budget > 0 || tick % 300 == 0)) {
+                 static uint64_t fixed, decommit, retry;
+                 unsigned n = start.virtual_stats(v, 16);
++                if (cef_budget > 0 && tick % 300 == 0 && n > PW_CHILDREN_LIVE_VIEW_INDEX)
++                    PS5LOG_LOG("PW_CEF views=%llu", (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
+                 if (cef_budget > 0 && n >= 12 && (fixed != v[9] || decommit != v[10] || retry != v[11])) {
+                     fixed = v[9];
+                     decommit = v[10];
+@@ -3998,10 +4000,9 @@ int main(int argc, char **argv)
+                 static uint64_t faults_logged;
+ 
+                 PS5LOG_LOG("PW_WINE64 mmap=%llu munmap=%llu mprotect=%llu skipped=%llu "
+-                           "faults=%llu images=%llu views=%llu",
++                           "faults=%llu images=%llu",
+                            (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
+-                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6],
+-                           (unsigned long long)v[PW_CHILDREN_LIVE_VIEW_INDEX]);
++                           (unsigned long long)v[4], (unsigned long long)v[5], (unsigned long long)v[6]);
+                 /* Where the faults are, when there were more since the last
+                  * line: the pages counted most (Wine patch 0545). kind 0
+                  * read, 1 write, 8 execute; result 1 resolved, 2 access
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index 39ab344..696d6d1 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -7,9 +7,9 @@
+ static int calls, fail_at;
+ static int put(const char *name, const char *value, int replace)
+ {
+-    static const char *names[] = { "WINE_PS5_CACHED_FILES", "WINE_PS5_PARK_FILES", "PW_SAFE_SUSPEND" };
+-    static const char *values[] = { "16", "24", "1" };
+-    assert(calls < 3 && replace == (calls < 2));
++    static const char *names[] = { "WINE_PS5_CACHED_FILES", "WINE_PS5_PARK_FILES", "PW_SAFE_SUSPEND", "PS5PCGL_BEAMNG_SECTIONS" };
++    static const char *values[] = { "16", "24", "1", "1" };
++    assert(calls < 4 && replace == (calls != 2));
+     assert(!strcmp(name, names[calls]) && !strcmp(value, values[calls]));
+     return ++calls == fail_at ? -1 : 0;
+ }
+@@ -231,8 +231,8 @@ int main(void)
+     assert(!pw_cef_profile(exe, "10", "1", put));
+     assert(!pw_cef_profile(exe, "1", "0", put));
+     assert(!calls);
+-    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 3);
+-    for (fail_at = 1; fail_at <= 3; fail_at++) {
++    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 4);
++    for (fail_at = 1; fail_at <= 4; fail_at++) {
+         calls = 0;
+         assert(pw_cef_profile(exe, "1", "1", put) == -1 && calls == fail_at);
+     }
+diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
+index 4d3a628..427f96f 100644
+--- a/tests/test_pw_children_budget.c
++++ b/tests/test_pw_children_budget.c
+@@ -17,9 +17,8 @@ static unsigned int old_stats(uint64_t *v, unsigned int n)
+ static unsigned int live_stats(uint64_t *v, unsigned int n)
+ {
+     old_stats(v, n);
+-    assert(n == 13);
+-    v[12] = 1073;
+-    return n;
++    if (n > 12) v[12] = 1073;
++    return 13;
+ }
+ static void test_max_running(void)
+ {
+@@ -94,9 +93,15 @@ static void test_pages(void)
+     assert(pw_children_pt_estimate(UINT64_MAX, maps, 3) == 1000);
+     const uint64_t huge[] = { UINT64_MAX - 1 };
+     assert(pw_children_pt_estimate(5, huge, 1) == PW_CHILDREN_UNKNOWN - 1);
+-    assert(pw_children_live_views(NULL) == UINT64_MAX);
+-    assert(pw_children_live_views(old_stats) == UINT64_MAX);
+-    assert(pw_children_live_views(live_stats) == 1073);
++    struct pw_children_start_state s = fine();
++    assert(pw_children_mapping_estimate(NULL) == UINT64_MAX);
++    assert(pw_children_mapping_estimate(old_stats) == 106316);
++    uint64_t estimate = pw_children_mapping_estimate(live_stats);
++    assert(estimate == 106316);
++    s.pt_estimate = pw_children_pt_estimate(estimate, NULL, 0);
++    assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
++    s.pt_estimate = pw_children_pt_estimate(0, &estimate, 1);
++    assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
+ }
+ 
+ static void test_census(void)
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 6c4fe95..4c343b0 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -831,7 +831,7 @@ static void test_cef(void)
+     assert(logged("progress=1 state=1 requests=10 idle_ms=20"));
+     assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
+     assert(logged("PW_CEF role=4 id=1 dmem_refused=1"));
+-    assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 views=1234"));
++    assert(logged("PW_CEF renderer=1 direct_kib=65536 limit_refused=1 system_refused=0 mappings=1234"));
+     assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
+index 374f928..5ef8afb 100644
+--- a/tests/test_pw_wine_dmem_ps5.c
++++ b/tests/test_pw_wine_dmem_ps5.c
+@@ -69,9 +69,12 @@ int sceKernelMprotect(const void *address, size_t bytes, int protection)
+ }
+ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count);
+ static unsigned unmap_calls, refuse_once, probe_during_unmap;
++static void *refuse_page;
+ int sceKernelMunmap(void *address, size_t bytes)
+ {
+     unmap_calls++;
++    if (refuse_page && (uintptr_t)refuse_page >= (uintptr_t)address &&
++        (uintptr_t)refuse_page < (uintptr_t)address + bytes) return -1;
+     if (probe_during_unmap) {
+         uint64_t untouched = 42;
+         assert(!__wine_ps5_try_memory_stats(&untouched, 1) && untouched == 42);
+@@ -244,6 +247,24 @@ int main(void)
+     assert(__wine_ps5_mmap(base, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED,
+                            -1, 0) == base && used() == 0);
+     assert(!__wine_ps5_munmap(base, PAGE));
++    /* Two direct regions separated by a host page. A refusal at the
++     * last page must leave the entire Wine view intact for retry. */
++    int flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
++    assert(mmap(base, 3 * PAGE, PROT_NONE, flags, -1, 0) == base);
++    __wine_ps5_dmem_region(base, PAGE);
++    __wine_ps5_dmem_region(base + 2 * PAGE, PAGE);
++    assert(__wine_ps5_mmap(base, 3 * PAGE, PROT_READ | PROT_WRITE, flags, -1, 0) == base);
++    base[0] = 1;
++    base[PAGE] = 2;
++    base[2 * PAGE] = 3;
++    unmap_calls = 0;
++    refuse_page = base + 2 * PAGE;
++    assert(__wine_ps5_munmap(base, 3 * PAGE) < 0 && used() == 2 && unmap_calls == 1);
++    assert(base[0] == 1 && base[PAGE] == 2 && base[2 * PAGE] == 3);
++    refuse_page = NULL;
++    assert(!__wine_ps5_munmap(base, 3 * PAGE) && !used() && unmap_calls == 2);
++    assert(__wine_ps5_mmap(base, 3 * PAGE, PROT_READ, flags, -1, 0) == base && !used());
++    assert(!__wine_ps5_munmap(base, 3 * PAGE));
+     /* ntdll reserves it again at a fixed address and hands it over (patch
+      * 0897): committing it by protection backs it, zeroed. */
+     assert(!sceKernelReserveVirtualRange((void **)&base, 8 * PAGE, 0x90, PAGE));
+diff --git a/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
+index 1813fc8..d69f475 100644
+--- a/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
++++ b/wine/patches/1294-server-ps5-slice-large-usb-watch-scans.patch
+@@ -4,10 +4,10 @@ Date: Sat, 19 Dec 2026 18:24:45 +0000
+ Subject: [PATCH] server: split recurring large USB directory scans into short
+  turns on PS5.
+ 
+-In a BeamNG.drive CEF profile a synchronous scan of 16847 USB entries occupied the server for about 0.8 seconds at a time. For recurring scans in this profile, walk large trees in batches. A single owner holds at most one stream. Keep the last complete snapshot until the new one is ready and drop pending work on errors, relocation or close. Initial listings, small trees and other profiles keep the old scheduling. No change off PS5.
++In a BeamNG.drive CEF profile a synchronous scan of 16847 USB entries occupied the server for about 0.8 seconds at a time. For recurring scans in this profile, walk large trees in batches. A single owner holds at most one stream. Keep the last complete snapshot until the new one is ready and drop pending work on resource failures, relocation or close. Initial listings, small trees and other profiles keep the old scheduling. No change off PS5.
+ ---
+- server/change.c | 147 ++++++++++++++++++++++++++++++++++++++++++++++++
+- 1 file changed, 147 insertions(+)
++ server/change.c | 165 ++++++++++++++++++++++++++++++++++++++++++++++++
++ 1 file changed, 165 insertions(+)
+ 
+ diff --git a/server/change.c b/server/change.c
+ index 95b7658..2f9c463 100644
+@@ -72,7 +72,7 @@ index 95b7658..2f9c463 100644
+  
+  static int poll_add_item( struct poll_item **items, unsigned int *count, unsigned int *size,
+                            const char *path, const struct stat *st )
+-@@ -1429,42 +1443,174 @@ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *c
++@@ -1429,42 +1443,192 @@ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *c
+          *items = NULL;
+          *count = 0;
+          return -1;
+@@ -129,6 +129,7 @@ index 95b7658..2f9c463 100644
+ +        size_t len;
+ +        int ret;
+ +
+++        if (s->count >= POLL_MAX_ITEMS) return 1;
+ +        if (!s->stream)
+ +        {
+ +            if (s->relative)
+@@ -148,7 +149,7 @@ index 95b7658..2f9c463 100644
+ +            {
+ +                int err = errno;
+ +                poll_slice_close( s );
+-+                if (err != ENOENT && err != ENOTDIR) return -1;
+++                if (pw_dir_poll_incomplete( err )) return -1;
+ +            }
+ +            continue;
+ +        }
+@@ -166,13 +167,30 @@ index 95b7658..2f9c463 100644
+ +        child = full + strlen( s->base ) + 1;
+ +        if (!lstat( full, &st ))
+ +            ret = poll_add_item( &s->items, &s->count, &s->capacity, child, &st ) ? 0 : -1;
+-+        else ret = errno == ENOENT || errno == ENOTDIR ? 0 : -1;
+++        else ret = 0; /* skip inaccessible and vanished entries as in poll_scan */
+ +        free( full );
+ +        if (ret) return ret;
+ +    } while (++turns < PS5_SLICE_ENTRIES && poll_elapsed_us( start ) < PS5_SLICE_US);
+ +    return 0;
+ +}
+ +
+++/* Directory changes between turns can return a path twice. Compare
+++ * each path once, freeing only the duplicate path allocations. */
+++static void poll_slice_sort( struct poll_slice *s )
+++{
+++    unsigned int i, kept = 0;
+++    if (!s->count) return;
+++    qsort( s->items, s->count, sizeof(*s->items), poll_compare );
+++    for (i = 0; i < s->count; i++)
+++    {
+++        if (kept && !strcmp( s->items[kept - 1].path, s->items[i].path ))
+++            free( s->items[i].path );
+++        else
+++            s->items[kept++] = s->items[i];
+++    }
+++    s->count = kept;
+++}
+++
+ +static void poll_slice_list( struct poll_watch *watch )
+ +{
+ +    struct timespec start;
+@@ -202,7 +220,7 @@ index 95b7658..2f9c463 100644
+ +    }
+ +    if (result > 0)
+ +    {
+-+        if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
+++        poll_slice_sort( s );
+ +        poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
+ +        poll_free_items( watch->items, watch->count );
+ +        watch->items = s->items;
+@@ -247,7 +265,7 @@ index 95b7658..2f9c463 100644
+  
+  static long long poll_budget_us(void)
+  {
+-@@ -1615,32 +1761,33 @@ static void vnode_remove( struct poll_watch *watch )
++@@ -1615,32 +1779,33 @@ static void vnode_remove( struct poll_watch *watch )
+      /* a descriptor closed since (a dismounted volume) took its event with it, and its number may be another's */
+      if (get_fd_fixed_unix_fd( watch->dir->fd ) == watch->vnode)
+      {
+diff --git a/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
+index 984ca02..bade1a7 100644
+--- a/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
++++ b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
+@@ -176,7 +176,7 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+      ULONG64 count;
+      ULONG_PTR page;
+      ULONG_PTR pc;
+-@@ -3336,75 +3349,89 @@
++@@ -3336,75 +3349,91 @@
+               * gives it the protection its remaining pages need. */
+              host_page = (char *)pw_wine_vm_host_page( (UINT_PTR)page, host_page_mask );
+              if (mprotect_exec( host_page, host_page_size,
+@@ -218,9 +218,11 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+ +    if (host_start < host_end &&
+ +        anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 ) == MAP_FAILED)
+ +    {
+-+        /* A failed discard must not publish a successful MEM_DECOMMIT.
+-+         * Only the two partial edge pages may have been opened by the
+-+         * clear above. Do not touch the interior after losing ownership. */
+++        /* The host may have discarded the interior before failing to
+++         * reserve it again. A later commit must restore its backing.
+++         * Only re-protect the partial edges that we still own. */
+++        set_page_vprot_bits( host_start, host_end - host_start, 0, VPROT_COMMITTED );
+++        host_prot_record( host_start, host_end - host_start, 0 );
+ +        vm_stat_add( VM_STAT_DECOMMIT_FAILED, 1 );
+ +        if (base < host_start) mprotect_range( base, host_start - base, 0, 0 );
+ +        if (host_end < end) mprotect_range( host_end, end - host_end, 0, 0 );
+@@ -266,7 +268,7 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+          register_view( new_view );
+  
+          VIRTUAL_DEBUG_DUMP_VIEW( view );
+-@@ -5719,156 +5746,194 @@
++@@ -5719,156 +5748,197 @@
+  }
+  
+  
+@@ -343,10 +345,13 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+              }
+              else
+              {
+-                 set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+ +#ifdef __PROSPERO__
+-+                if (mprotect_range( page, host_page_size, 0, 0 )) goto failed_repair;
+++                /* Compute protection with the watch cleared, but only
+++                 * record the write after the host accepts the change. */
+++                if (mprotect_range( page, host_page_size, 0, VPROT_WRITEWATCH )) goto failed_repair;
+++                set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+ +#else
++                 set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+                  mprotect_range( page, host_page_size, 0, 0 );
+ +#endif
+              }
+diff --git a/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
+index b8bdf91..034b795 100644
+--- a/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
++++ b/wine/patches/1296-server-ps5-slice-large-beamng-watches-on-internal-storage.patch
+@@ -36,7 +36,7 @@ diff --git a/server/change.c b/server/change.c
+  struct poll_watch
+  {
+      struct list          entry;     /* entry in poll_watches, least recently listed first */
+-@@ -1558,27 +1559,38 @@
++@@ -1576,27 +1577,38 @@
+          if (!(s->base = strdup( base ))) { free( s ); return; }
+          poll_owner = watch;
+          watch->slice = s;
+@@ -59,7 +59,7 @@ diff --git a/server/change.c b/server/change.c
+      {
+ +        static unsigned int completed;
+ +        clock_gettime( CLOCK_MONOTONIC, &start );
+-         if (s->items) qsort( s->items, s->count, sizeof(*s->items), poll_compare );
++         poll_slice_sort( s );
+          poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
+          poll_free_items( watch->items, watch->count );
+          watch->items = s->items;
+@@ -76,7 +76,7 @@ diff --git a/server/change.c b/server/change.c
+      poll_slice_drop( watch );
+  }
+  
+-@@ -1589,13 +1601,15 @@
++@@ -1607,13 +1619,15 @@
+  {
+      struct dir *dir = watch->dir;
+      struct poll_item *items;
+diff --git a/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
+index 100d151..46c0a1c 100644
+--- a/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
++++ b/wine/patches/1298-server-release-beamng-anonymous-section-fds.patch
+@@ -61,7 +61,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+      /* There is no memfd on the PS5, so a temp file lives on the console's
+       * storage: every write through a view dirties the page cache of an
+       * unlinked file, and closing the last fd of one was seen to block for
+-@@ -443,21 +448,59 @@
++@@ -443,21 +448,60 @@
+      {
+          if (!ftruncate( fd, length ))
+          {
+@@ -90,12 +90,13 @@ diff --git a/server/mapping.c b/server/mapping.c
+ +static int ps5_transient_section( int enabled, int has_file, int has_name, unsigned int flags )
+ +{
+ +    return enabled && !has_file && !has_name && (flags & SEC_COMMIT) &&
+-+           !(flags & (SEC_IMAGE | SEC_FILE | SEC_RESERVE));
+++           !(flags & (SEC_IMAGE | SEC_FILE | SEC_RESERVE)) &&
+++           pw_small_sections_env_on( getenv( "PS5PCGL_BEAMNG_SECTIONS" ) );
+ +}
+ +
+ +/* Serialized by the Wine server. View sizes include aliases; they are
+ + * not an estimate of resident bytes. No addresses or paths. */
+-+static unsigned int ps5_section_fds, ps5_views, ps5_view_events;
+++static unsigned int ps5_section_fds, ps5_views, ps5_view_events, ps5_view_underflows;
+ +static mem_size_t ps5_view_bytes;
+ +
+ +static void ps5_note_view( mem_size_t size, int add )
+@@ -107,13 +108,13 @@ diff --git a/server/mapping.c b/server/mapping.c
+ +    }
+ +    else
+ +    {
+-+        assert( ps5_views && ps5_view_bytes >= size );
+-+        ps5_views--;
+-+        ps5_view_bytes -= size;
+++        if (!ps5_views || ps5_view_bytes < size) ps5_view_underflows++;
+++        if (ps5_views) ps5_views--;
+++        ps5_view_bytes = ps5_view_bytes >= size ? ps5_view_bytes - size : 0;
+ +    }
+ +    if (++ps5_view_events == 1 || !(ps5_view_events % 128))
+-+        fprintf( stderr, "wine-ps5: anonymous fds=%u views=%u view_kib=%llu events=%u\n",
+-+                 ps5_section_fds, ps5_views, (unsigned long long)(ps5_view_bytes >> 10), ps5_view_events );
+++        fprintf( stderr, "wine-ps5: anonymous fds=%u views=%u view_kib=%llu events=%u underflows=%u\n",
+++                 ps5_section_fds, ps5_views, (unsigned long long)(ps5_view_bytes >> 10), ps5_view_events, ps5_view_underflows );
+ +}
+ +#endif
+  
+@@ -121,7 +122,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+  struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
+  {
+      struct memory_view *view;
+-@@ -542,10 +585,13 @@
++@@ -542,10 +586,13 @@
+      return 0;
+  }
+  
+@@ -135,7 +136,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+      if (view->shared) release_object( view->shared );
+      list_remove( &view->entry );
+      free( view );
+-@@ -1184,10 +1230,11 @@
++@@ -1184,10 +1231,11 @@
+      mapping->ver_res     = NULL;
+      mapping->exp_len     = 0;
+      mapping->ver_len     = 0;
+@@ -147,7 +148,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+      if (data->fd)
+      {
+          const unsigned int sharing = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+-@@ -1235,10 +1282,11 @@
++@@ -1235,10 +1283,11 @@
+              if (!grow_file( unix_fd, mapping->size )) goto error;
+          }
+      }
+@@ -159,7 +160,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+              set_error( STATUS_INVALID_PARAMETER );
+              return false;
+          }
+-@@ -1246,14 +1294,22 @@
++@@ -1246,14 +1295,22 @@
+          mapping->size = round_size( mapping->size, page_mask );
+  #ifdef __PROSPERO__
+          if (data->ps5_small && (unix_fd = create_section_stand_in( mapping->size )) != -1) mapping->ps5_direct = 1;
+@@ -184,7 +185,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+          if (current && ps5_children_remote( current->process ))
+          {
+              mapping->ps5_remote_section = 1;
+-@@ -1308,10 +1364,14 @@
++@@ -1308,10 +1365,14 @@
+      {
+          name->str = view->name;
+          name->len = view->namelen;
+@@ -199,7 +200,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+      return 1;
+  }
+  
+-@@ -1432,10 +1492,11 @@
++@@ -1432,10 +1493,11 @@
+          release_object( mapping->fd );
+      }
+      if (mapping->committed) release_object( mapping->committed );
+@@ -211,7 +212,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+      free( mapping->exp_name );
+      free( mapping->ver_res );
+  }
+-@@ -1706,10 +1767,14 @@
++@@ -1706,10 +1768,14 @@
+      if (!(data.flags = get_mapping_flags( req->file_handle, req->flags )))
+      {
+          if (params.root) release_object( params.root );
+@@ -226,7 +227,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+          if (!(file = get_file_obj( current->process, req->file_handle, req->file_access )))
+          {
+              if (params.root) release_object( params.root );
+-@@ -1827,11 +1892,20 @@
++@@ -1827,11 +1893,20 @@
+          view->base      = req->base;
+          view->size      = req->size;
+          view->start     = req->start;
+@@ -248,7 +249,7 @@ diff --git a/server/mapping.c b/server/mapping.c
+          add_process_view( current, view );
+  #ifdef __PROSPERO__
+          if (ps5_children_remote( current->process )) ps5_children_census_note( PS5_CENSUS_SECTION_VIEW );  /* 1232 */
+-@@ -1867,10 +1941,13 @@
++@@ -1867,10 +1942,13 @@
+          view->base      = req->base;
+          view->size      = req->size;
+          view->flags     = mapping->flags;
+diff --git a/wine/patches/1299-ntdll-ps5-count-live-views.patch b/wine/patches/1299-ntdll-ps5-count-live-views.patch
+index 36b2430..806c24f 100644
+--- a/wine/patches/1299-ntdll-ps5-count-live-views.patch
++++ b/wine/patches/1299-ntdll-ps5-count-live-views.patch
+@@ -1,7 +1,7 @@
+ From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+ From: sysophelper <sysophelper@gmail.com>
+ Date: Sun, 20 Dec 2026 02:23:00 +0000
+-Subject: [PATCH] ntdll: export live PS5 Wine views for child admission.
++Subject: [PATCH] ntdll: export live PS5 Wine views for BeamNG diagnostics.
+ 
+ Track actual entries in the virtual address tree, including splits and
+ merges. Preserve all earlier counters and avoid locks in observers.
+@@ -19,7 +19,7 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+         VM_STAT_IMAGE_MPROTECT,
+  #ifdef __PROSPERO__
+         VM_STAT_FIXED_FAILED, VM_STAT_DECOMMIT_FAILED, VM_STAT_RETRY_FAILED,
+-+       VM_STAT_LIVE_VIEWS, /* index 12, for the title and helper admission estimates */
+++       VM_STAT_LIVE_VIEWS, /* index 12, for diagnostics only */
+  #endif
+         VM_STAT_COUNT };
+  static ULONG64 vm_stats[VM_STAT_COUNT];
+diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
+index 9c8246a..92757a9 100644
+--- a/wine/ps5/children/pw_children_budget.h
++++ b/wine/ps5/children/pw_children_budget.h
+@@ -151,7 +151,7 @@ static inline uint32_t pw_children_resident_mib( uint32_t title_mib, const uint6
+     return (uint32_t)sum;
+ }
+ 
+-/* The page-table pool estimate: one entry per live Wine view of the title
++/* The page-table pool estimate: one entry per estimated host mapping of the title
+  * and of every running program (UINT64_MAX: not reported, adds nothing);
+  * saturates below PW_CHILDREN_UNKNOWN. */
+ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const uint64_t *child_mappings,
+@@ -169,17 +169,15 @@ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const u
+     return sum >= PW_CHILDREN_UNKNOWN ? PW_CHILDREN_UNKNOWN - 1 : (uint32_t)sum;
+ }
+ 
+-/* Wine 1299 appends the virtual address tree size to __wine_virtual_stats.
+- * The first two counters count attempts, including failed and replacement
+- * maps. Never infer occupancy by subtracting them. A Wine view is still a
+- * proxy for page-table cost, not a physical page-table measurement. */
++/* Keep the admission threshold in its original units. Failed calls and
++ * fixed replacements can inflate this conservative proxy. Wine 1299's
++ * live view count is a separate BeamNG diagnostic only. */
+ enum { PW_CHILDREN_LIVE_VIEW_INDEX = 12 };
+-static inline uint64_t pw_children_live_views( unsigned int (*read_stats)(uint64_t *, unsigned int) )
++static inline uint64_t pw_children_mapping_estimate( unsigned int (*read_stats)(uint64_t *, unsigned int) )
+ {
+-    uint64_t v[PW_CHILDREN_LIVE_VIEW_INDEX + 1];
+-    if (!read_stats || read_stats( v, PW_CHILDREN_LIVE_VIEW_INDEX + 1 ) <= PW_CHILDREN_LIVE_VIEW_INDEX)
+-        return UINT64_MAX;
+-    return v[PW_CHILDREN_LIVE_VIEW_INDEX];
++    uint64_t v[2] = { 0, 0 };
++    if (!read_stats || read_stats( v, 2 ) < 2 || v[1] > v[0]) return UINT64_MAX;
++    return v[0] - v[1];
+ }
+ 
+ /* ---- the server's census (Wine patch 1162, pw_wineserver_children_census) ---- */
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 64d3ea6..36c16b6 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -128,7 +128,7 @@ struct pw_children_memory
+     uint64_t resident;      /* bytes of the process's resident flexible memory */
+     uint64_t dmem;          /* direct bytes in use (renderer: loader ledger, including heap) */
+     uint64_t heap;          /* bytes of ntdll's heap */
+-    uint64_t mappings;      /* live Wine views, used to estimate page-table usage */
++    uint64_t mappings;      /* mmap minus munmap for the page-table guard */
+     uint32_t threads;       /* Wine threads in the loader's table */
+     uint32_t reserved;
+ };
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 3f2be3d..31e8245 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -29,15 +29,21 @@ static uint32_t first_after(const PwWineDmem *d, uintptr_t address)
+     return low;
+ }
+ 
+-static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
++static int valid_range(const PwWineDmem *d, uintptr_t address, size_t bytes, int discard)
+ {
+     const size_t page = d->ops.page;
+     if (!bytes || address % page || bytes % page || address + bytes < address) return 0;
+     for (unsigned i = 0; i < d->regions; i++)
+-        if (address >= d->region_low[i] && address + bytes <= d->region_high[i]) return 1;
++        if (discard ? address < d->region_high[i] && address + bytes > d->region_low[i]
++                    : address >= d->region_low[i] && address + bytes <= d->region_high[i]) return 1;
+     return 0;
+ }
+ 
++static int valid(const PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    return valid_range(d, address, bytes, 0);
++}
++
+ /* A native allocator is outside Wine's virtual mutex. After a collision,
+  * no fixed map, unmap or protect may touch that range until reserve()
+  * (which never overwrites an existing mapping) succeeds. Retry only on
+@@ -345,7 +351,7 @@ static int replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned prot
+ 
+     protection &= 7;
+     lock(d);
+-    if (!valid(d, address, bytes) ||
++    if (!valid_range(d, address, bytes, !reserve) ||
+         d->run_count + replace_needs(d, address, bytes, protection) > d->run_capacity ||
+         reclaim(d, address, address + bytes) ||
+         (reserve && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) ||
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index 6da8f0b..ef4ccb5 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -117,7 +117,8 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
+  * held, backed or the caller's; protection 0 leaves it reserved. This is
+  * an anonymous MAP_FIXED mapping. 0 on success, -1 on failure. */
+ int pw_wine_dmem_replace(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
+-/* Release a mapping outright. No replacement reservation or second unmap. */
++/* Release a complete Wine mapping in one unmap. It may span several
++ * regions and intervening host pages, but must intersect a region. */
+ int pw_wine_dmem_discard(PwWineDmem *, uintptr_t address, size_t bytes);
+ /* A native observer may skip a sample instead of waiting for a game thread. */
+ int pw_wine_dmem_try_stats(PwWineDmem *, PwWineDmemStats *);
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 3de612a..3644168 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -510,24 +510,23 @@ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, in
+ /* Owned pages give their direct memory back, then their address space. */
+ int __wine_ps5_munmap(void *address, size_t bytes)
+ {
+-    uintptr_t at = page_down(address), end = at + page_span(address, bytes);
+-    size_t piece;
+-    int status = 0;
++    uintptr_t at = page_down(address);
++    size_t span = page_span(address, bytes), first;
+ 
+     if (state <= 0) return munmap(address, bytes);
+-    for (; at < end; at += piece) {
+-        /* A discard cannot be implemented as replace(PROT_NONE) followed
+-         * by a second, unlocked unmap. A failed first call must leave the
+-         * old view and backing live. A new mapping may reuse this address. */
+-        int failed = pw_wine_dmem_split(&dmem, at, end - at, &piece)
+-                     ? pw_wine_dmem_discard(&dmem, at, piece) : munmap((void *)at, piece);
+-        if (failed) status = -1;
+-        else if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
+-            pw_wine_sections_unview(&sections, at, piece);
+-    }
+-    if (!status) pw_wine_dmem_remove_regions(&dmem, page_down(address), page_span(address, bytes));
+-    if (status) errno = EINVAL;
+-    return status ? -1 : 0;
++    /* Wine retains the entire view on failure. Submit one kernel unmap
++     * across region boundaries, so no successful prefix can be reused
++     * before Wine retries. Only the tracked runs have backing to release. */
++    if (pw_wine_dmem_split(&dmem, at, span, &first) || first < span) {
++        if (pw_wine_dmem_discard(&dmem, at, span)) {
++            errno = EINVAL;
++            return -1;
++        }
++        pw_wine_dmem_remove_regions(&dmem, at, span);
++    } else if (munmap((void *)at, span)) return -1;
++    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
++        pw_wine_sections_unview(&sections, at, span);
++    return 0;
+ }
+ 
+ /* Only the native observer uses this entry point. Sampling an unloading
+-- 
+2.55.0
+

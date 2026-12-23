@@ -36,6 +36,8 @@ Powiadomienie startowe aplikacji (od 1.2.20) pokazuje „PS5 PC Game Launcher v<
 drugą linię „Runtime <wersja runtime'u>”. Stały znacznik „PS5 PC Game Launcher: ELF dziala! Build …” zostaje tylko w pliku ELF
 (narzędzia i testy go tam szukają) oraz w powiadomieniach payloadów konsoli (instalator, aktualizator, naprawa).
 
+Do wydania kolejne kompilacje testowe zachowują numery aplikacji i runtime’u. Rozróżniamy je po identyfikatorach buildów i sumach SHA-256.
+
 ## 3. Wydanie nowej wersji
 
 1. Zmień `VERSION` (np. `1.1.0`).

@@ -395,9 +395,12 @@ class GameLaunchTests(unittest.TestCase):
         for args in ('-NOCRASHREPORT -gfx dx12', '-crashreport'):
             self.assertEqual(self.run_launch(exe=exe, args=args)['prepare']['rc'], 0)
             self.assertIn(f'arguments = {args}\n', self.profile_text())
-        self.assertEqual(self.h('override', arguments='-own')['rc'], 0)
-        self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
-        self.assertIn('arguments = -own\n', self.profile_text())
+        for args, expected in [('', flag), ('-own', '-own ' + flag),
+                               ('-crashreport', '-crashreport'), ('-gfx d3d12 ' + flag, '-gfx d3d12 ' + flag)]:
+            with self.subTest(arguments=args):
+                self.assertEqual(self.h('override', arguments=args)['rc'], 0)
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                self.assertIn(f'arguments = {expected}\n', self.profile_text())
         self.fresh()
         self.install(exe=False, dll=False, extra=(('BeamNG.drive.exe', image), 'CrashRpt.dll'))
         self.assertEqual(self.run_launch(exe='BeamNG.drive.exe')['prepare']['rc'], 0)
@@ -424,6 +427,25 @@ class GameLaunchTests(unittest.TestCase):
                     (game / sibling).unlink()
                     self.assertEqual(self.local_launch('prepare', local_exe=exe)['prepare']['rc'], 0)
                     self.assertNotIn(flag, (self.work / 'prospero/profiles/local-5.profile').read_text())
+
+    def test_beamng_launcher_handoff_keeps_arguments_and_adds_crash_recipe_once(self):
+        self.runtime()
+        launcher, engine = 'BeamNG.drive.exe', 'Bin64/BeamNG.drive.x64.exe'
+        image = self.exes[('none', APPID)]
+        self.install(exe=False, dll=False, extra=((launcher, image), (engine, image), 'Bin64/CrashRpt.dll'))
+        start = self.run_launch('start', exe=launcher, args='', now=1700000000)['start']
+        self.assertEqual(start['rc'], 0)
+        prefix = self.work / 'prospero/prefixes/steam-220'
+        # Supply both records even when the host temp path exceeds the profile env limit.
+        (prefix / '.ps5steam-handoff-dir').write_text(str(self.game))
+        path = 'Z:' + str(self.game / engine).replace('/', '\\')
+        args = '--supportLaunchTokenId=00000000-0000-0000-0000-000000000000 -gfx d3d12'
+        (prefix / '.ps5steam-handoff').write_text(f'{path}\n"{path}" {args}\n\n')
+        self.logs(CLEAN_LOG)
+        back = self.h('recover', 'from=prospero-win', f'session={start["session"]}', 'exit=0', now=1700000500)
+        self.assertEqual((back['profile']['executable'], back['profile']['arguments']), (engine, args))
+        self.assertEqual(self.run_launch(exe=launcher, args='')['prepare']['rc'], 0)
+        self.assertIn(f'arguments = {args} -nocrashreport\n', self.profile_text())
 
     def test_beamng_cef_budget_requires_engine_sibling_and_opt_in(self):
         self.runtime(caps=('return', 'exit', 'chromium_memory', 'child_processes', 'vkd3d'))
@@ -459,6 +481,146 @@ class GameLaunchTests(unittest.TestCase):
         (self.game / 'Bin64/CrashRpt.dll').unlink()
         self.assertNotIn('PW_CEF_BUDGET=1', launch())
         self.assertNotIn('-nocrashreport', self.profile_text())
+
+    def test_beamng_cef150_address_space_and_explicit_limit(self):
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory', 'vkd3d'))
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        limit = 'PW_PS5_VIRTUAL_LIMIT='
+        for major in (149, 150, 151):
+            with self.subTest(major=major):
+                self.fresh()
+                cef = C.libcef(arch=64, version=(major, 0, 20, 0))
+                self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/crashrpt.dll', ('Bin64/libcef.dll', cef)))
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                self.assertIn(limit + '1', self.env_lines())
+                self.assertEqual(self.h('override', children=1)['rc'], 0)
+                self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                env = self.env_lines()
+                self.assertEqual([e for e in env if e.startswith(limit)], [] if major == 150 else [limit + '1'])
+                self.assertEqual('--in-process-gpu' in self.profile_text(), major == 150)
+                self.assertEqual('--enable-features=NetworkServiceInProcess2' in self.profile_text(), major == 150)
+                for flag in ('PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1'):
+                    self.assertIn(flag, env)
+                self.parses_in_the_fork()
+                if major == 150:
+                    self.assertEqual(self.run_launch(exe=exe, args='--enable-features=Other --in-process-gpu')['prepare']['rc'], 0)
+                    self.assertEqual(self.profile_text().count('--in-process-gpu'), 1)
+                    self.assertEqual(self.profile_text().count('--enable-features='), 1)
+                    self.assertIn('--enable-features=Other', self.profile_text())
+                    for value in ('0', '1'):
+                        self.assertEqual(self.h('override', children=1, env_a=limit + value)['rc'], 0)
+                        self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+                        self.assertEqual([e for e in self.env_lines() if e.startswith(limit)], [limit + value])
+
+    def test_beamng_return_from_direct_level_to_menu(self):
+        """Removing the level in the profile must also remove it from the next Wine launch."""
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory', 'vkd3d'))
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        cef = C.libcef(arch=64, version=(150, 0, 20, 0))
+        self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/crashrpt.dll', ('Bin64/libcef.dll', cef)))
+        menu = '-nocrashreport -gfx d3d12'
+        for extra in (' -level smallgrid', '', ''):
+            self.assertEqual(self.h('override', children=1, arguments=menu + extra)['rc'], 0)
+            self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+            args, = [line for line in self.profile_text().splitlines() if line.startswith('arguments = ')]
+            self.assertTrue(args.startswith('arguments = ' + menu + extra), args)
+            self.assertEqual(args.count('-nocrashreport'), 1)
+            self.assertEqual('-level' in args, bool(extra))
+            self.assertNotIn('-vehicle', args)
+            self.assertIn('--in-process-gpu', args)
+            self.assertIn('PW_CEF_BUDGET=1', self.env_lines())
+            self.parses_in_the_fork()
+
+        # The tested Freeroam profile limits CPU count independently of map
+        # selection. A subsequent launch must keep both CEF and the override.
+        self.assertEqual(self.h('override', env_a='PW_CPU_CORES=6')['rc'], 0)
+        for _ in range(2):
+            self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
+            self.assertEqual([e for e in self.env_lines() if e.startswith('PW_CPU_CORES=')],
+                             ['PW_CPU_CORES=6'])
+            self.assertIn('PW_CHILDREN=1', self.env_lines())
+            self.assertIn('PW_CEF_BUDGET=1', self.env_lines())
+            self.assertNotIn('PW_SUD=1', self.env_lines())
+            self.assertIn('arguments = ' + menu, self.profile_text())
+            self.assertNotIn('-level', self.profile_text())
+            self.assertNotIn('-vehicle', self.profile_text())
+            self.parses_in_the_fork()
+
+    def test_beamng_vulkan_choice_survives_cef_and_graphics_defaults(self):
+        """BeamNG selects its renderer via the last -gfx, independently of Wine DLL overrides."""
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        fork = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']
+        self.runtime(caps=fork['capabilities'], version=PRIVATE_RUNTIME)
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll', 'dxgi.dll')).build()
+        cef = C.libcef(arch=64, version=(150, 0, 20, 0))
+        self.local_dir = self.local_game(name='BeamNG.drive', exe='BeamNG.drive.exe')
+        (self.local_dir / 'Bin64').mkdir()
+        (self.local_dir / exe).write_bytes(image)
+        (self.local_dir / 'Bin64/crashrpt.dll').write_bytes(b'MZ')
+        (self.local_dir / 'Bin64/libcef.dll').write_bytes(cef)
+        path = self.work / 'prospero/profiles/local-5.profile'
+        for renderer in ('d3d12', 'vk', 'vk breadcrumbs', 'd3d12'):
+            with self.subTest(renderer=renderer):
+                requested = '-nocrashreport -gfx ' + renderer
+                self.assertEqual(self.h('override', appid=LOCAL_ID, arguments=requested, children=1,
+                                        env_a='PW_CPU_CORES=6')['rc'], 0)
+                self.assertEqual(self.local_launch('prepare', local_exe=exe)['prepare']['rc'], 0)
+                text = path.read_text()
+                profile = text.splitlines()
+                args, = [line.split(' = ', 1)[1] for line in profile if line.startswith('arguments = ')]
+                self.assertTrue(args.startswith(requested + ' '), args)
+                self.assertEqual(args.split().count('-gfx'), 1)
+                self.assertNotIn('-gfxfallback', args)
+                self.assertNotIn('-level', args)
+                self.assertNotIn('-vehicle', args)
+                self.assertIn('--in-process-gpu', args)
+                self.assertIn('--enable-features=NetworkServiceInProcess2', args)
+                overrides, = [line for line in profile if line.startswith('dll_overrides = ')]
+                self.assertIn('d3d12,d3d12core=n,b', overrides)
+                self.assertNotIn('vulkan', overrides.lower())
+                for entry in ('PW_CPU_CORES=6', 'PW_CHILDREN=1', 'PW_CEF_BUDGET=1',
+                              'PW_CHROMIUM_MEMORY=1', 'PW_PS5_HIGH_RESERVE_SHIFT=1'):
+                    self.assertIn(entry, self.env_lines(text))
+                parsed = self.contract('profile', path, self.work / 'prospero/input', fork=True)
+                self.assertEqual(parsed['status'], PW_OK, parsed)
+
+    def test_beamng_auxiliary_d3d11_uses_patched_runtime(self):
+        names = ('d3d8.dll', 'd3d9.dll', 'd3d10core.dll', 'd3d11.dll', 'dxgi.dll')
+        old = {f'drive_c/windows/{d}/{n}': f'old {d} {n}'.encode()
+               for d in ('system32', 'syswow64') for n in names}
+        fork = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']
+        rt = self.runtime(caps=fork['capabilities'],version=PRIVATE_RUNTIME,template_extra=old)
+        for arch in ('x64', 'x86'):
+            (rt / 'dxvk3' / arch).mkdir(parents=True,exist_ok=True)
+            for n in names:
+                (rt / 'dxvk3' / arch / n).write_bytes(f'three {arch} {n}'.encode())
+        dll = rt / 'beamng-dxvk/x64/d3d11.dll'
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b'MZ corrected D3D11')
+        exe = 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll', 'dxgi.dll')).build()
+        self.local_dir = self.local_game(name='BeamNG.drive', exe='BeamNG.drive.exe')
+        (self.local_dir / 'Bin64').mkdir()
+        (self.local_dir / exe).write_bytes(image)
+        (self.local_dir / 'Bin64/crashrpt.dll').write_bytes(b'MZ')
+        self.assertEqual(self.h('override', appid=LOCAL_ID, arguments='-gfx vk',children=1)['rc'], 0)
+        dst = self.work / 'prospero/prefixes/local-5/drive_c/windows/system32/d3d11.dll'
+        for i in range(2):
+            r = self.local_launch('prepare',local_exe=exe)
+            self.assertEqual(r['prepare']['rc'],0,r)
+            self.assertEqual(dst.read_bytes(),dll.read_bytes(),(r["dxvk3"],r["dxvk3_failed"],r["profile"]["graphics"]))
+            self.assertIn('-gfx vk',(self.work / 'prospero/profiles/local-5.profile').read_text())
+        self.assertEqual(self.h('override', appid=LOCAL_ID, arguments='-gfx vk',graphics=1,dxvk=3)['rc'],0)
+        self.assertEqual(self.local_launch('prepare',local_exe=exe)['prepare']['rc'],0)
+        self.assertEqual(dst.read_bytes(),b'three x64 d3d11.dll')
 
     def test_beamng_no_unbounded_fallback_when_helper_profile_is_full(self):
         self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory'))

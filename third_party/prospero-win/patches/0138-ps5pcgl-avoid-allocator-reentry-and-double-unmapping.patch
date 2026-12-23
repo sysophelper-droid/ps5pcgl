@@ -1,0 +1,642 @@
+From ae2878ba5bef8dc64fef482016cc3b237418e196 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sat, 19 Dec 2026 22:50:27 +0100
+Subject: [PATCH] ps5pcgl: avoid allocator reentry and double unmapping during
+ level unload
+
+---
+ Makefile                             |  3 +-
+ native/child/pw_child.c              | 25 ++++++---
+ native/child/pw_child_dmem_ps5.c     | 21 ++++----
+ native/child/pw_child_dmem_ps5.h     |  4 +-
+ native/pw_cef_budget.h               |  5 +-
+ native/pw_children_run.c             |  8 ++-
+ native/wine64_main.c                 | 13 +++++
+ tests/test_pw_cef_budget.c           | 11 ++--
+ tests/test_pw_child_refusal.c        | 77 ++++++++++++++++++++++++++++
+ tests/test_pw_children_run.c         |  5 +-
+ tests/test_pw_wine_dmem_ps5.c        | 27 +++++++++-
+ tools/build_wine_ps5.sh              |  2 +-
+ wine/ps5/children/pw_children_wire.h |  4 +-
+ wine/ps5/pw_wine_dmem.c              | 23 ++++++++-
+ wine/ps5/pw_wine_dmem.h              |  4 ++
+ wine/ps5/pw_wine_dmem_ps5.c          | 32 +++++++++---
+ wine/ps5/pw_wine_heap.c              |  7 +++
+ wine/ps5/pw_wine_heap.h              |  2 +
+ 18 files changed, 231 insertions(+), 42 deletions(-)
+ create mode 100644 tests/test_pw_child_refusal.c
+
+diff --git a/Makefile b/Makefile
+index e94bf0a..834a8c9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -114,6 +114,7 @@ $(eval $(call test_rule,test_pw_children_kernel,tests/test_pw_children_kernel.c,
+ $(eval $(call test_rule,test_pw_children_dmem,tests/test_pw_children_dmem.c,))
+ $(eval $(call test_rule,test_pw_children_log,tests/test_pw_children_log.c,))
+ $(eval $(call test_rule,test_pw_log_redact,tests/test_pw_log_redact.c,))
++$(eval $(call test_rule,test_pw_child_refusal,tests/test_pw_child_refusal.c native/child/pw_child_dmem_ps5.c wine/ps5/pw_wine_dmem.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_run,tests/test_pw_children_run.c native/pw_children_run.c native/pw_children_io.c,-pthread))
+ $(eval $(call test_rule,test_pw_children_helper,tests/test_pw_children_helper.c native/pw_children_helper.c,))
+ $(eval $(call test_rule,test_pw_children_fault,tests/test_pw_children_fault.c native/pw_children_fault.c,))
+@@ -217,7 +218,7 @@ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm)
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_pad_switch test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+ 	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+-	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
++	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_child_refusal test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 7010ad0..fb8d2f3 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -190,12 +190,16 @@ __asm__(".text\n"
+         "movq $-1,%rax\n\t"
+         "ret\n"
+         ".size pw_child_syscall,.-pw_child_syscall\n");
+-static int end_said;
++static int end_said, cef_budget;
+ 
+ /* runtime .29: the program's memory, numbers only (flexible -1: not readable); .30: its limit, the pool past the
+  * slice, Wine's flexible fallback and the heap's split; the end lines once */
+ static void memory_budget(const char *when)
+ {
++    /* The scoped title discards the free-text budget. Never enter
++     * Wine's allocator locks from an exit hook or STOP in this mode:
++     * their last owner may already have stopped. */
++    if (cef_budget) return;
+     PwChildDmem b;
+     uint32_t gpu = 0, net_asked = 0, net_answered = 0, net_failed = 0;
+     uint64_t f[10] = { 0 }, m[10] = { 0 };
+@@ -225,7 +229,6 @@ static void memory_budget(const char *when)
+         have_h ? (long long)f[6] : -1LL, have_h ? (long long)f[7] : -1LL, have_h ? (long long)f[8] : -1LL,
+         have_h ? (long long)f[9] : -1LL, when);
+ }
+-static void memory_first_refusal(void) { memory_budget("first refusal"); }
+ static void memory_at_exit(void) { memory_budget("end"); }
+ 
+ /* runtime .30: the program's exit and _exit (libSceLibcInternal's and libkernel's, by NID, for the modules this
+@@ -518,7 +521,16 @@ static void report_memory(void)
+     memory.resident = resident_of && resident_of(getpid(), &resident, &mapped) == 0 ? resident :
+                       PW_CHILDREN_MEMORY_UNKNOWN;
+     memory.dmem = memory.heap = memory.mappings = PW_CHILDREN_MEMORY_UNKNOWN;
+-    if (start.memory_stats && start.memory_stats(m, 8) >= 5) {
++    /* The control thread must be able to receive STOP while a renderer
++     * unloads. The title consumes resident and mappings, not heap or dmem.
++     * Keep those two optional fields unknown for the bounded profile. */
++    static int reported_refusal;
++    int refused = pw_child_dmem_ps5_refused();
++    if (refused && !cef_budget && !reported_refusal) {
++        reported_refusal = 1;
++        memory_budget("first refusal");
++    }
++    if (!cef_budget && start.memory_stats && start.memory_stats(m, 8) >= 5) {
+         memory.dmem = m[0];
+         memory.heap = m[4];
+     }
+@@ -532,7 +544,9 @@ static void report_memory(void)
+     if (renderer && !getrusage(RUSAGE_SELF, &usage))
+         cpu = 1 + ((int64_t)usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000 +
+               (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000;
+-    pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, renderer_floor, cpu, sizeof(memory));
++    int value = renderer_floor;
++    if (cef_budget && refused) value |= PW_CHILDREN_MEMORY_REFUSED;
++    pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, value, cpu, sizeof(memory));
+     send_frame(&frame, &memory, NULL, 0);
+ }
+ 
+@@ -633,7 +647,6 @@ int main(void)
+     control = rights[1];
+     /* runtime .29: the title's hand-over value is this program's direct-memory cap in MiB (0 from an older title) */
+     pw_child_dmem_ps5_init(pw_child_dmem_cap_bytes(frame.value));
+-    pw_child_dmem_ps5_set_refused(memory_first_refusal);
+     pw_children_frame_set(&frame, PW_CHILDREN_HELD, (int32_t)getpid(), 0, 0);
+     if (pw_children_io_send(link, &frame, NULL, NULL, 0, 0)) failed(PW_CHILDREN_STEP_HANDOVER, errno);
+     close(link);
+@@ -647,7 +660,7 @@ int main(void)
+         if (eq && eq != pair) { *eq = 0; env_set += setenv(pair, eq + 1, 1) == 0; }
+         free(pair);
+     }
+-    const int cef_budget = pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV));
++    cef_budget = pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV));
+     renderer = renderer_requested && cef_budget;
+     if (renderer) renderer_floor = pw_priority_ceiling_floor(getenv("PW_THREAD_PRIORITY_CEILING"));
+     AT(3, "environment set, %u of %u", (unsigned)env_set, (unsigned)boot.envc);
+diff --git a/native/child/pw_child_dmem_ps5.c b/native/child/pw_child_dmem_ps5.c
+index 6a8e8f6..7784fee 100644
+--- a/native/child/pw_child_dmem_ps5.c
++++ b/native/child/pw_child_dmem_ps5.c
+@@ -28,13 +28,13 @@ extern size_t sceKernelGetDirectMemorySize(void);
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+ static PwChildDmem books;
+ static uint32_t gpu_refused;
+-static void (*on_refused)(void);
+-static int refused_said;
++static int refused;
+ 
+ void pw_child_dmem_ps5_init(uint64_t cap)
+ {
+     pthread_mutex_lock(&lock);
+     pw_child_dmem_init(&books, cap);
++    __atomic_store_n(&refused, 0, __ATOMIC_RELAXED);
+     pthread_mutex_unlock(&lock);
+ }
+ 
+@@ -45,22 +45,19 @@ void pw_child_dmem_ps5_set_limit(uint64_t limit)
+     pthread_mutex_unlock(&lock);
+ }
+ 
+-void pw_child_dmem_ps5_set_refused(void (*refused)(void)) { on_refused = refused; }
++int pw_child_dmem_ps5_refused(void) { return __atomic_load_n(&refused, __ATOMIC_RELAXED); }
+ 
+ void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu)
+ {
+     pthread_mutex_lock(&lock);
+     *out = books;
+-    if (gpu) *gpu = gpu_refused;
++    if (gpu) *gpu = __atomic_load_n(&gpu_refused, __ATOMIC_RELAXED);
+     pthread_mutex_unlock(&lock);
+ }
+ 
+-/* The first refusal, once, outside the lock (the callback reads the books). */
+-static void refused_once(void)
+-{
+-    if (on_refused && !__atomic_exchange_n(&refused_said, 1, __ATOMIC_ACQ_REL)) on_refused();
+-}
+-
++/* Both refusal paths may run under ntdll's dmem spinlock or heap
++ * mutex. Even after dropping our own lock, asking Wine for its stats
++ * here deadlocks before it can try the flexible fallback. */
+ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+ {
+     int status;
+@@ -68,7 +65,7 @@ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+     pthread_mutex_lock(&lock);
+     status = pw_child_dmem_claim(&books, bytes) ? SCE_ENOMEM : 0;
+     pthread_mutex_unlock(&lock);
+-    if (status) { refused_once(); return status; }
++    if (status) { __atomic_store_n(&refused, 1, __ATOMIC_RELAXED); return status; }
+     /* the application's pool; the system partition (next to nothing in a payload) only when that refuses */
+     status = sceKernelAllocateDirectMemoryForApp(0, (int64_t)sceKernelGetDirectMemorySize(), bytes, alignment, type,
+                                                  offset);
+@@ -76,7 +73,7 @@ static int allocate(size_t bytes, size_t alignment, int type, int64_t *offset)
+     pthread_mutex_lock(&lock);
+     pw_child_dmem_settle(&books, bytes, status);
+     pthread_mutex_unlock(&lock);
+-    if (status) refused_once();
++    if (status) __atomic_store_n(&refused, 1, __ATOMIC_RELAXED);
+     return status;
+ }
+ 
+diff --git a/native/child/pw_child_dmem_ps5.h b/native/child/pw_child_dmem_ps5.h
+index 3d33ecf..f68f18e 100644
+--- a/native/child/pw_child_dmem_ps5.h
++++ b/native/child/pw_child_dmem_ps5.h
+@@ -33,7 +33,7 @@ uintptr_t pw_child_dmem_ps5_override(const char *nid);
+ /* The books so far, and the GPU-bit mappings refused. */
+ void pw_child_dmem_ps5_stats(PwChildDmem *out, uint32_t *gpu_refused);
+ 
+-/* Called once, at the first refusal (pw_child prints its budget line). */
+-void pw_child_dmem_ps5_set_refused(void (*refused)(void));
++/* Sticky across reports. Never call back into Wine from its allocator. */
++int pw_child_dmem_ps5_refused(void);
+ 
+ #endif
+diff --git a/native/pw_cef_budget.h b/native/pw_cef_budget.h
+index 0bbd7ee..f112ef6 100644
+--- a/native/pw_cef_budget.h
++++ b/native/pw_cef_budget.h
+@@ -17,7 +17,10 @@ static inline int pw_cef_profile(const char *exe, const char *children, const ch
+     if (!pw_children_switch_on(children) || !pw_children_switch_on(budget)) return 0;
+     pw_children_base_name(exe, leaf, sizeof(leaf));
+     if (strcmp(leaf, "beamng.drive.x64.exe")) return 0;
+-    if (!put || put("WINE_PS5_CACHED_FILES", "16", 1) || put("WINE_PS5_PARK_FILES", "24", 1)) return -1;
++    /* The five debug slots may all be taken (BeamNG with PW_CPU_CORES).
++     * Set Wine 1132's guard before the profile applies explicit overrides. */
++    if (!put || put("WINE_PS5_CACHED_FILES", "16", 1) || put("WINE_PS5_PARK_FILES", "24", 1) ||
++        put("PW_SAFE_SUSPEND", "1", 0)) return -1;
+     return 1;
+ }
+ 
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index a9f5279..f3d2b9b 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -47,6 +47,7 @@ typedef struct Child {
+     unsigned int klass, lines, dropped;
+     unsigned cef_role, cef_id;
+     PwCefLog cef_log;
++    int cef_dmem_refused;
+     int cef_reserve;  /* -1 not reported, 0 short, 1 full */
+     uint64_t received;   /* output bytes read, for drain_output */
+     int output_closed;
+@@ -327,9 +328,13 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     child->resident = memory.resident;
+     child->mappings = memory.mappings;
+     child->wine_threads = memory.threads;
++    if (child->cef_role && !child->cef_dmem_refused && (frame->value & PW_CHILDREN_MEMORY_REFUSED)) {
++        child->cef_dmem_refused = 1;
++        say("PW_CEF role=%u id=%u dmem_refused=1", child->cef_role, child->cef_id);
++    }
+     if (child->cef_role == PW_CEF_RENDERER) {
+         child->renderer.reports++;
+-        child->renderer.floor = frame->value;
++        child->renderer.floor = frame->value & ~PW_CHILDREN_MEMORY_REFUSED;
+         child->renderer.cpu = frame->extra > 0 ? frame->extra - 1 : -1;
+         child->renderer.rr = memory.reserved;
+     }
+@@ -652,6 +657,7 @@ static Child *take_slot(void)
+         slot->started_ms = 0;
+         slot->hash = 0;
+         slot->cef_role = slot->cef_id = 0;
++        slot->cef_dmem_refused = 0;
+         slot->cef_reserve = -1;
+         slot->klass = slot->lines = slot->dropped = 0;
+         slot->received = 0;
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 2e192ff..71c0337 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2602,2 +2602,9 @@ int main(int argc, char **argv)
+     install_early_fault_report(&start);
++    if (status == PW_OK && cef_budget > 0) {
++        /* Applies to HUD, overlay and periodic logging. An older kit may
++         * lack this optional export. Never fall back to a blocking poll. */
++        start.memory_stats = (unsigned int (*)(uint64_t *, unsigned int))
++            (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_try_memory_stats");
++        PS5LOG_LOG("PW_CEF memory_probe=%u", start.memory_stats != NULL);
++    }
+     if (status == PW_OK)
+@@ -3976,2 +3983,8 @@ int main(int argc, char **argv)
+                 (void)sceKernelAvailableFlexibleMemorySize(&flexible);
++                /* An unavailable or busy probe leaves both peaks zero.
++                 * Do not turn a missed sample into a sudden memory drop. */
++                if (cef_budget > 0 && !m[1] && !m[5]) {
++                    PS5LOG_LOG("PW_CEF memory_skipped=1 flexible_free=%zuK", flexible >> 10);
++                    continue;
++                }
+                 /* dmem_low: the part below 4 GiB, where an i386 guest's own
+diff --git a/tests/test_pw_cef_budget.c b/tests/test_pw_cef_budget.c
+index d445bc3..8198a53 100644
+--- a/tests/test_pw_cef_budget.c
++++ b/tests/test_pw_cef_budget.c
+@@ -7,9 +7,10 @@
+ static int calls, fail_at;
+ static int put(const char *name, const char *value, int replace)
+ {
+-    assert(replace == 1 && calls < 2);
+-    assert(!strcmp(name, calls ? "WINE_PS5_PARK_FILES" : "WINE_PS5_CACHED_FILES"));
+-    assert(!strcmp(value, calls ? "24" : "16"));
++    static const char *names[] = { "WINE_PS5_CACHED_FILES", "WINE_PS5_PARK_FILES", "PW_SAFE_SUSPEND" };
++    static const char *values[] = { "16", "24", "1" };
++    assert(calls < 3 && replace == (calls < 2));
++    assert(!strcmp(name, names[calls]) && !strcmp(value, values[calls]));
+     return ++calls == fail_at ? -1 : 0;
+ }
+ 
+@@ -225,8 +226,8 @@ int main(void)
+     assert(!pw_cef_profile(exe, "10", "1", put));
+     assert(!pw_cef_profile(exe, "1", "0", put));
+     assert(!calls);
+-    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 2);
+-    for (fail_at = 1; fail_at <= 2; fail_at++) {
++    assert(pw_cef_profile("Bin64/BEAMNG.DRIVE.X64.EXE", "1", "1", put) == 1 && calls == 3);
++    for (fail_at = 1; fail_at <= 3; fail_at++) {
+         calls = 0;
+         assert(pw_cef_profile(exe, "1", "1", put) == -1 && calls == fail_at);
+     }
+diff --git a/tests/test_pw_child_refusal.c b/tests/test_pw_child_refusal.c
+new file mode 100644
+index 0000000..d3ccde8
+--- /dev/null
++++ b/tests/test_pw_child_refusal.c
+@@ -0,0 +1,77 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Exercise the loader's actual allocation path from inside the Wine lock.
++ * A synchronous call to memory_budget here used to reacquire the same lock. */
++#include "../native/child/pw_child_dmem_ps5.h"
++#include "../wine/ps5/pw_wine_dmem.h"
++#include <assert.h>
++#include <stdio.h>
++#include <unistd.h>
++
++enum { PAGE = 16384 };
++static PwWineDmem dm;
++static unsigned attempts, fallbacks;
++int sceKernelAllocateDirectMemoryForApp(int64_t start, int64_t end, size_t size, size_t alignment, int type, int64_t *off)
++{
++    (void)start; (void)end; (void)size; (void)alignment; (void)type; (void)off;
++    attempts++;
++    return -1;
++}
++int sceKernelAllocateMainDirectMemory(size_t size, size_t alignment, int type, int64_t *off)
++{
++    (void)size; (void)alignment; (void)type; (void)off;
++    attempts++;
++    return -1;
++}
++int sceKernelReleaseDirectMemory(int64_t off, size_t size) { (void)off; (void)size; return 0; }
++size_t sceKernelGetDirectMemorySize(void) { return 64 * PAGE; }
++int sceKernelMapDirectMemory(void **addr, size_t size, int prot, int flags, int64_t off, size_t alignment)
++{
++    (void)addr; (void)size; (void)prot; (void)flags; (void)off; (void)alignment;
++    assert(0);
++    return -1;
++}
++static int allocate(void *ctx, size_t size, int64_t *off)
++{
++    (void)ctx;
++    typedef int (*Allocate)(size_t, size_t, int, int64_t *);
++    Allocate alloc = (Allocate)pw_child_dmem_ps5_override("B+vc2AO2Zrc");
++    PwWineDmemStats stats;
++    assert(alloc && dm.lock && !pw_wine_dmem_try_stats(&dm, &stats));
++    return alloc(size, PAGE, 0, off);
++}
++static int nop(void *ctx, uintptr_t addr, size_t size) { (void)ctx; (void)addr; (void)size; return 0; }
++static int map(void *ctx, uintptr_t addr, size_t size, int64_t off) { (void)off; return nop(ctx, addr, size); }
++static int protect(void *ctx, uintptr_t addr, size_t size, unsigned prot) { (void)prot; return nop(ctx, addr, size); }
++static int release(void *ctx, int64_t off, size_t size) { return nop(ctx, (uintptr_t)off, size); }
++static int fallback(void *ctx, uintptr_t addr, size_t size, unsigned prot, uint64_t used)
++{
++    (void)ctx; (void)addr; (void)size; (void)prot;
++    assert(!used && pw_child_dmem_ps5_refused());
++    fallbacks++;
++    return 0;
++}
++int main(void)
++{
++    PwWineDmemRun runs[8];
++    PwWineDmemOps ops = { NULL, PAGE, nop, allocate, map, protect, nop, release, fallback };
++    alarm(5);
++    for (unsigned kernel = 0; kernel <= 1; ++kernel) {
++        attempts = fallbacks = 0;
++        pw_child_dmem_ps5_init((kernel ? 4 : 1) * PAGE);
++        assert(!pw_child_dmem_ps5_refused());
++        assert(!pw_wine_dmem_init(&dm, &ops, runs, 8, 0));
++        assert(!pw_wine_dmem_add_region(&dm, PAGE, 8 * PAGE, 1));
++        for (unsigned i = 1; i <= 1000; ++i) {
++            assert(!pw_wine_dmem_replace(&dm, PAGE, 2 * PAGE, 3));
++            assert(fallbacks == i && attempts == 2 * kernel * i);
++            assert(!pw_wine_dmem_discard(&dm, PAGE, 2 * PAGE));
++            PwWineDmemStats stats;
++            assert(pw_wine_dmem_try_stats(&dm, &stats) && !stats.runs && !stats.flexible_bytes);
++        }
++        PwChildDmem book;
++        pw_child_dmem_ps5_stats(&book, NULL);
++        assert(!book.used && book.refusals == 1000 && book.over_cap == (kernel ? 0u : 1000u));
++    }
++    puts("pw_child_refusal: ok");
++    return 0;
++}
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index b4fd25a..978fc39 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -197,13 +197,13 @@ static void *fake_loader(void *arg)
+     } else if (f->mode != MODE_NO_READY) {
+         struct pw_children_memory memory = { 300ull << 20, 64ull << 20, 8ull << 20, 1234, 5, 0 };
+         if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? 740 : 0,
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED) : 0,
+                               f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+         pw_children_frame_set(&frame, PW_CHILDREN_READY, 0, 0, 0);
+         (void)pw_children_io_send(f->control, &frame, NULL, NULL, 0, 0);
+         if (f->mode == MODE_CEF) memory.reserved = pw_children_rr_counts(27, 24, 2, 1);
+-        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? 740 : 0,
++        pw_children_frame_set(&frame, PW_CHILDREN_MEMORY, f->mode == MODE_CEF ? (740 | PW_CHILDREN_MEMORY_REFUSED) : 0,
+                               f->mode == MODE_CEF ? 4301 : 0, sizeof(memory));
+         memory.resident = 310ull << 20;
+         (void)pw_children_io_send(f->control, &frame, &memory, NULL, 0, 0);
+@@ -830,6 +830,7 @@ static void test_cef(void)
+     assert(pw_children_run_cef_active(&server) == 1);
+     assert(logged("progress=1 state=1 requests=10 idle_ms=20"));
+     assert(logged("cpu_ms=4300 floor=740 rr=27 fifo=24 other=2 errors=1"));
++    assert(logged("PW_CEF role=4 id=1 dmem_refused=1"));
+     assert(pw_children_rr_counts(256,300,512,999) == UINT32_MAX);
+     server.process[0].idle_ms = PW_CHILDREN_CENSUS_NEVER;
+     assert(!pw_children_run_cef_active(&server));
+diff --git a/tests/test_pw_wine_dmem_ps5.c b/tests/test_pw_wine_dmem_ps5.c
+index 63794de..80e9f48 100644
+--- a/tests/test_pw_wine_dmem_ps5.c
++++ b/tests/test_pw_wine_dmem_ps5.c
+@@ -67,7 +67,18 @@ int sceKernelMprotect(const void *address, size_t bytes, int protection)
+ {
+     return mprotect((void *)address, bytes, protection);
+ }
+-int sceKernelMunmap(void *address, size_t bytes) { return munmap(address, bytes); }
++unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count);
++static unsigned unmap_calls, refuse_once, probe_during_unmap;
++int sceKernelMunmap(void *address, size_t bytes)
++{
++    unmap_calls++;
++    if (probe_during_unmap) {
++        uint64_t untouched = 42;
++        assert(!__wine_ps5_try_memory_stats(&untouched, 1) && untouched == 42);
++    }
++    if (refuse_once) { refuse_once = 0; return -1; }
++    return munmap(address, bytes);
++}
+ int sceKernelReleaseDirectMemory(int64_t offset, size_t bytes)
+ {
+     for (size_t b = 0; b < bytes; b += PAGE) {
+@@ -185,7 +196,21 @@ int main(void)
+     assert(used() == 5);
+     base[9 * PAGE] = 1;
+     assert(!__wine_ps5_mprotect(base + 6 * PAGE, 4 * PAGE, PROT_READ));
++    /* A rejected removal must leave both the old mapping and its backing
++     * intact. An unconditional second unmap used to discard it anyway. */
++    unmap_calls = 0;
++    alarm(5);
++    refuse_once = probe_during_unmap = 1;
++    assert(__wine_ps5_munmap(base + 6 * PAGE, PAGE) < 0);
++    assert(unmap_calls == 1 && used() == 5 && !free_space(base + 6 * PAGE, PAGE));
++    unmap_calls = 0;
+     assert(!__wine_ps5_munmap(base + 6 * PAGE, 4 * PAGE) && used() == 3);
++    assert(unmap_calls == 1);
++    probe_during_unmap = 0;
++    uint64_t sample[8], old[8];
++    assert(__wine_ps5_try_memory_stats(sample, 8) == 8);
++    assert(__wine_ps5_memory_stats(old, 8) >= 8 && !memcmp(sample, old, sizeof(sample)));
++    alarm(0);
+     assert(free_space(base + 6 * PAGE, 4 * PAGE));
+ 
+     /* A private file view (an image section) is refused with ENODEV, so
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 528832e..96b5d4a 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -645,7 +645,7 @@ if [ "$prx_status" = 0 ]; then
+         pw_wine_set_menu pw_wine_menu pw_wine_menu_queries \
+         pw_wine_set_url_open pw_wine_open_url pw_wine_take_url pw_wine_url_stats \
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+-        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
++        __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_try_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+         __wine_ps5_set_server_connected_hook \
+         __wine_ps5_set_spawn __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 8926254..8b90748 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -105,7 +105,9 @@ _Static_assert( sizeof(struct pw_children_frame) == 24, "a control frame is part
+  * MEMORY.value: local RR floor. MEMORY.extra: process CPU ms + 1 (0 unknown).
+  * MEMORY.reserved: four saturating registration counters, low byte first.
+  * Old peers leave these fields zero or ignore them. */
+-enum { PW_CHILDREN_RENDERER = 1 };
++/* MEMORY.value bit 16 indicates at least one child allocation refusal,
++ * independent of whether the fallback succeeded. Low bits still hold the floor. */
++enum { PW_CHILDREN_RENDERER = 1, PW_CHILDREN_MEMORY_REFUSED = 1 << 16 };
+ static inline uint32_t pw_children_rr_counts(unsigned ok, unsigned fifo, unsigned other, unsigned failed)
+ {
+     return (ok > 255 ? 255u : ok) | ((fifo > 255 ? 255u : fifo) << 8) |
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index d8bf66b..15416e5 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -279,7 +279,7 @@ static uint32_t replace_needs(const PwWineDmem *d, uintptr_t address, size_t byt
+     return (uint32_t)split + (protection != 0);
+ }
+ 
+-int pw_wine_dmem_replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protection)
++static int replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protection, int reserve)
+ {
+     int status = -1;
+ 
+@@ -295,12 +295,22 @@ int pw_wine_dmem_replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigne
+     forget(d, address, address + bytes);
+     /* If the reservation is refused the range is merely free, and a fixed
+      * map still takes it. */
+-    if (d->ops.reserve(d->ops.context, address, bytes)) d->stats.failures++;
++    if (reserve && d->ops.reserve(d->ops.context, address, bytes)) d->stats.failures++;
+     status = protection ? back(d, address, bytes, protection) : 0;
+     unlock(d);
+     return status;
+ }
+ 
++int pw_wine_dmem_replace(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protection)
++{
++    return replace(d, address, bytes, protection, 1);
++}
++
++int pw_wine_dmem_discard(PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    return replace(d, address, bytes, 0, 0);
++}
++
+ int pw_wine_dmem_adopt(PwWineDmem *d, uintptr_t address, size_t bytes)
+ {
+     lock(d);
+@@ -368,6 +378,15 @@ size_t pw_wine_dmem_backed(PwWineDmem *d, uintptr_t address, size_t bytes)
+     return total;
+ }
+ 
++int pw_wine_dmem_try_stats(PwWineDmem *d, PwWineDmemStats *stats)
++{
++    if (__atomic_exchange_n(&d->lock, 1, __ATOMIC_ACQUIRE)) return 0;
++    *stats = d->stats;
++    stats->runs = d->run_count;
++    unlock(d);
++    return 1;
++}
++
+ void pw_wine_dmem_stats(PwWineDmem *d, PwWineDmemStats *stats)
+ {
+     lock(d);
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index 68d3761..b04df80 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -111,6 +111,10 @@ int pw_wine_dmem_split(PwWineDmem *, uintptr_t address, size_t bytes, size_t *pi
+  * held, backed or the caller's; protection 0 leaves it reserved. This is
+  * an anonymous MAP_FIXED mapping. 0, or -1 with the range reserved. */
+ int pw_wine_dmem_replace(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
++/* Release a mapping outright. No replacement reservation or second unmap. */
++int pw_wine_dmem_discard(PwWineDmem *, uintptr_t address, size_t bytes);
++/* A native observer may skip a sample instead of waiting for a game thread. */
++int pw_wine_dmem_try_stats(PwWineDmem *, PwWineDmemStats *);
+ /* The caller has mapped something of its own (a file) over the range with
+  * a fixed mapping: the direct memory it replaced is released, and the
+  * range is protected like the rest but never backed. 0, or -1. */
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 12f6570..021a364 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -511,17 +511,35 @@ int __wine_ps5_munmap(void *address, size_t bytes)
+     int status = 0;
+ 
+     if (state <= 0) return munmap(address, bytes);
+-    if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0) pw_wine_sections_unview(&sections, at, end - at);
+-    for (; at < end; at += piece)
+-        if (pw_wine_dmem_split(&dmem, at, end - at, &piece))
+-            status |= pw_wine_dmem_replace(&dmem, at, piece, 0) | sceKernelMunmap((void *)at, piece);
+-        else
+-            status |= munmap((void *)at, piece);
+-    pw_wine_dmem_remove_regions(&dmem, page_down(address), page_span(address, bytes));
++    for (; at < end; at += piece) {
++        /* A discard cannot be implemented as replace(PROT_NONE) followed
++         * by a second, unlocked unmap. A failed first call must leave the
++         * old view and backing live. A new mapping may reuse this address. */
++        int failed = pw_wine_dmem_split(&dmem, at, end - at, &piece)
++                     ? pw_wine_dmem_discard(&dmem, at, piece) : munmap((void *)at, piece);
++        if (failed) status = -1;
++        else if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
++            pw_wine_sections_unview(&sections, at, piece);
++    }
++    if (!status) pw_wine_dmem_remove_regions(&dmem, page_down(address), page_span(address, bytes));
+     if (status) errno = EINVAL;
+     return status ? -1 : 0;
+ }
+ 
++/* Only the native observer uses this entry point. Sampling an unloading
++ * game must not spin on an allocator lock held by a lower-priority thread.
++ * Match the first eight counters of __wine_ps5_memory_stats. */
++unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
++{
++    PwWineDmemStats ds = { 0 };
++    PwWineHeapStats hs;
++    if ((state > 0 && !pw_wine_dmem_try_stats(&dmem, &ds)) || !pw_wine_heap_try_stats(&hs)) return 0;
++    const uint64_t values[] = { ds.backed_bytes, ds.peak_backed_bytes, ds.runs, ds.failures,
++                                hs.mapped_bytes, hs.peak_mapped_bytes, ds.low_backed_bytes, ds.peak_low_backed_bytes };
++    for (unsigned i = 0; out && i < count && i < 8; ++i) out[i] = values[i];
++    return 8;
++}
++
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+ {
+     uintptr_t at = page_down(address), end = at + page_span(address, bytes);
+diff --git a/wine/ps5/pw_wine_heap.c b/wine/ps5/pw_wine_heap.c
+index 8359202..ca72bb3 100644
+--- a/wine/ps5/pw_wine_heap.c
++++ b/wine/ps5/pw_wine_heap.c
+@@ -278,6 +278,13 @@ size_t pw_wine_heap_usable_size(const void *pointer)
+     heap_unlock();
+     return usable;
+ }
++int pw_wine_heap_try_stats(PwWineHeapStats *out)
++{
++    if (!out || pthread_mutex_trylock(&lock)) return 0;
++    *out = stats;
++    pthread_mutex_unlock(&lock);
++    return 1;
++}
+ void pw_wine_heap_stats(PwWineHeapStats *out)
+ {
+     if(!out)return;
+diff --git a/wine/ps5/pw_wine_heap.h b/wine/ps5/pw_wine_heap.h
+index 7f7a9b0..5f54089 100644
+--- a/wine/ps5/pw_wine_heap.h
++++ b/wine/ps5/pw_wine_heap.h
+@@ -28,6 +28,8 @@ void *pw_wine_heap_memalign(size_t alignment,size_t bytes);
+  * server's copy has none: its code runs with signals blocked. Set once; the hooks must not allocate, and a leave
+  * without its enter (the guard set in between) must do nothing. */
+ void pw_wine_heap_set_guard(void (*enter)(void),void (*leave)(void));
++/* Nonblocking sample for the native title loop. 0 leaves the result untouched. */
++int pw_wine_heap_try_stats(PwWineHeapStats *stats);
+ /* Usable bytes of a block this heap returned, 0 for anything else. */
+ size_t pw_wine_heap_usable_size(const void *pointer);
+ void pw_wine_heap_stats(PwWineHeapStats *stats);
+-- 
+2.55.0
+

@@ -1,0 +1,145 @@
+From 7d2fb5c2c67dfafff37c9042d88f04aeea32be5b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 21:51:02 +0100
+Subject: [PATCH] ps5pcgl: keep resampledmo timestamps at 48 kHz and above
+
+Use a 64-bit swresample timebase product and av_rescale_rnd in both directions. Preserve valid zero timestamps, the rounding mode and missing-time sentinels. Ship the corrected PE module for both Wine architectures.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ tools/build_wine_ps5.sh                       |   2 +
+ ...esampledmo-preserve-48khz-timestamps.patch | 109 ++++++++++++++++++
+ 2 files changed, 111 insertions(+)
+ create mode 100644 wine/patches/1302-resampledmo-preserve-48khz-timestamps.patch
+
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 96b5d4a..6638c28 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -144,6 +144,8 @@ PE_MODULES="$PE_MODULES dbghelp"
+ # mfreadwrite ignores a shut-down source's late events, mf calls the sample grabber's callback outside its lock (quartz,
+ # above, waits for the paused state with a timeout). winegstreamer's PE side (1113) is built by build-wine-ps5.sh.
+ PE_MODULES="$PE_MODULES colorcnv msvproc mfplat mfreadwrite mf"
++# Wine 1302: preserve Media Foundation timestamps at 48 kHz and above.
++PE_MODULES="$PE_MODULES resampledmo"
+ # PS5 PC Game Launcher 0.2.0-ps5steam.23 (1175-1185, from GE-Proton through MihawkOS): amstream's DirectDraw
+ # stream gives no sample while flushing (Trails in the Sky), qasf decommits before stopping, honours the
+ # allocator's row order and delivers compressed ASF streams (The Witch's Love Diary, Ys: Memories of
+diff --git a/wine/patches/1302-resampledmo-preserve-48khz-timestamps.patch b/wine/patches/1302-resampledmo-preserve-48khz-timestamps.patch
+new file mode 100644
+index 0000000..2d5b349
+--- /dev/null
++++ b/wine/patches/1302-resampledmo-preserve-48khz-timestamps.patch
+@@ -0,0 +1,109 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 22 Dec 2026 20:50:00 +0000
++Subject: [PATCH] resampledmo: use 64-bit swresample ticks in both directions
++
++Preserve the 100ns conversion, truncation and timestamp sentinels. An
++AVRational cannot express the rate product for 48 kHz stereo Float to PCM.
++---
++diff --git a/dlls/resampledmo/resampler.c b/dlls/resampledmo/resampler.c
++--- a/dlls/resampledmo/resampler.c
+++++ b/dlls/resampledmo/resampler.c
++@@ -40,7 +40,7 @@
++
++ WINE_DEFAULT_DEBUG_CHANNEL(dmo);
++
++-static const AVRational USER_TIME_BASE_Q = {1, 10000000};
+++enum { USER_TICKS_PER_SECOND = 10000000 };
++
++ static void clear_dmo_media_type(DMO_MEDIA_TYPE *mt)
++ {
++@@ -83,9 +83,8 @@
++     frame->sample_rate = format->Format.nSamplesPerSec;
++ }
++
++-static const char *debugstr_avtime(INT64 time, AVRational time_base)
++-{
++-    time = av_rescale_q_rnd(time, time_base, USER_TIME_BASE_Q, AV_ROUND_PASS_MINMAX);
+++static const char *debugstr_avtime(INT64 time)
+++{
++     if (time == AV_NOPTS_VALUE)
++         return "(none)";
++     return wine_dbg_sprintf("%I64d", time);
++@@ -207,17 +206,19 @@
++     AVFrame input_frame;
++     AVFrame output_frame;
++     AVFrame current_frame;
++-    AVRational time_base;
+++    /* swr_next_pts uses units of 1 / (input rate * output rate).
+++     * Even 48000 * 48000 exceeds the signed int denominator of AVRational. */
+++    INT64 ticks_per_second;
++ };
++
++ static INT64 resampler_time_to_user(struct resampler *impl, INT64 time)
++ {
++-    return av_rescale_q_rnd(time, impl->time_base, USER_TIME_BASE_Q, AV_ROUND_PASS_MINMAX);
+++    return av_rescale_rnd(time, USER_TICKS_PER_SECOND, impl->ticks_per_second, AV_ROUND_PASS_MINMAX);
++ }
++
++ static INT64 resampler_time_from_user(struct resampler *impl, INT64 time)
++ {
++-    return av_rescale_q_rnd(time, USER_TIME_BASE_Q, impl->time_base, AV_ROUND_PASS_MINMAX);
+++    return av_rescale_rnd(time, impl->ticks_per_second, USER_TICKS_PER_SECOND, AV_ROUND_PASS_MINMAX);
++ }
++
++ static HRESULT resampler_process_frame(struct resampler *impl, AVFrame *input_frame, DMO_OUTPUT_DATA_BUFFER *output)
++@@ -244,7 +245,7 @@
++             ret = audio_frame_copy_to_buffer(&output_frame, &impl->output_format, buffer);
++         else
++             ret = output_frame.nb_samples * impl->output_format.Format.nBlockAlign;
++-        duration = av_rescale(output_frame.nb_samples, 10000000, output_frame.sample_rate);
+++        duration = av_rescale(output_frame.nb_samples, USER_TICKS_PER_SECOND, output_frame.sample_rate);
++     }
++
++     if (!output_frame.opaque)
++@@ -282,8 +283,8 @@
++     }
++
++     TRACE("returning output size %#x, pts %s, duration %s status %#lx\n", ret,
++-            debugstr_avtime(output->rtTimestamp, USER_TIME_BASE_Q),
++-            debugstr_avtime(output->rtTimelength, USER_TIME_BASE_Q), output->dwStatus);
+++            debugstr_avtime(output->rtTimestamp),
+++            debugstr_avtime(output->rtTimelength), output->dwStatus);
++     return S_OK;
++ }
++
++@@ -321,8 +322,8 @@
++     impl->current_frame.pts = resampler_time_from_user(impl, pts);
++     impl->current_frame.duration = resampler_time_from_user(impl, duration);
++     TRACE("input samples %u, time %s, duration %s\n", impl->current_frame.nb_samples,
++-            debugstr_avtime(impl->current_frame.pts, impl->time_base),
++-            debugstr_avtime(impl->current_frame.duration, impl->time_base));
+++            debugstr_avtime(resampler_time_to_user(impl, impl->current_frame.pts)),
+++            debugstr_avtime(resampler_time_to_user(impl, impl->current_frame.duration)));
++     return S_OK;
++ }
++
++@@ -344,7 +345,7 @@
++
++ static void resampler_cleanup(struct resampler *impl)
++ {
++-    impl->time_base.num = impl->time_base.den = 1;
+++    impl->ticks_per_second = 0;
++     memset(&impl->input_format, 0, sizeof(impl->input_format));
++     memset(&impl->output_format, 0, sizeof(impl->output_format));
++     av_frame_unref(&impl->current_frame);
++@@ -402,12 +403,11 @@
++     av_opt_set_chlayout(impl->context, "in_chlayout", &impl->input_frame.ch_layout, 0);
++     av_opt_set_int(impl->context, "in_sample_rate", impl->input_frame.sample_rate, 0);
++     av_opt_set_sample_fmt(impl->context, "in_sample_fmt", impl->input_frame.format, 0);
++-    impl->time_base.den *= impl->input_frame.sample_rate;
++
++     av_opt_set_chlayout(impl->context, "out_chlayout", &impl->output_frame.ch_layout, 0);
++     av_opt_set_int(impl->context, "out_sample_rate", impl->output_frame.sample_rate, 0);
++     av_opt_set_sample_fmt(impl->context, "out_sample_fmt", impl->output_frame.format, 0);
++-    impl->time_base.den *= impl->output_frame.sample_rate;
+++    impl->ticks_per_second = (INT64)impl->input_frame.sample_rate * impl->output_frame.sample_rate;
++
++     if ((ret = swr_init(impl->context)) < 0)
++         goto failed;
+-- 
+2.55.0
+

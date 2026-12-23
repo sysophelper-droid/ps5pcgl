@@ -1,0 +1,514 @@
+From 61e9655edddda02181d3ba76b74eb83fd0748978 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Sun, 20 Dec 2026 01:08:22 +0100
+Subject: [PATCH] ps5pcgl: stop false write fault retries on protected subpages
+ and check decommits
+
+---
+ native/wine64_main.c                          |  15 +-
+ ...-verify-fault-repairs-after-decommit.patch | 464 ++++++++++++++++++
+ 2 files changed, 478 insertions(+), 1 deletion(-)
+ create mode 100644 wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8aab6f8..95951f7 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3955,10 +3955,23 @@ int main(int argc, char **argv)
+                        (unsigned long long)vulkan_frames.busy, cpu_ms(), audio_grains, audio_audible,
+                        census.files, census.fds, (long long)vk_flips, vk_queued,
+                        (unsigned long long)(vk_wait / 1000000u));
++            /* Wine 1295 appends three counters. Observe them off the fault
++             * path and only log changes. Older ntdll builds return nine. */
++            if (start.virtual_stats && (cef_budget > 0 || tick % 300 == 0)) {
++                static uint64_t fixed, decommit, retry;
++                unsigned n = start.virtual_stats(v, 16);
++                if (cef_budget > 0 && n >= 12 && (fixed != v[9] || decommit != v[10] || retry != v[11])) {
++                    fixed = v[9];
++                    decommit = v[10];
++                    retry = v[11];
++                    PS5LOG_LOG("PW_CEF fixed_failed=%llu decommit_failed=%llu repair_failed=%llu",
++                               (unsigned long long)fixed, (unsigned long long)decommit,
++                               (unsigned long long)retry);
++                }
++            }
+             if (start.virtual_stats && tick % 300 == 0) {
+                 static uint64_t faults_logged;
+ 
+-                start.virtual_stats(v, 16);
+                 PS5LOG_LOG("PW_WINE64 mmap=%llu munmap=%llu mprotect=%llu skipped=%llu "
+                            "faults=%llu images=%llu",
+                            (unsigned long long)v[0], (unsigned long long)v[1], (unsigned long long)v[2],
+diff --git a/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
+new file mode 100644
+index 0000000..984ca02
+--- /dev/null
++++ b/wine/patches/1295-ntdll-ps5-verify-fault-repairs-after-decommit.patch
+@@ -0,0 +1,464 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Sun, 20 Dec 2026 00:06:05 +0000
++Subject: [PATCH] ntdll: PS5: propagate failed decommits and verify fault repairs.
++
++Wine may lose a mapping on a failed fixed replacement. Invalidate the
++host cache, refuse a failed decommit and require a successful host call
++before retrying a write-watch or hot subpage fault. Expose aggregate
++failures to the title without printing from a fault handler.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -74,75 +74,79 @@
++ #endif
++ 
++ #if defined(HAVE_LINUX_USERFAULTFD_H) && defined(HAVE_LINUX_FS_H) && !defined(__ANDROID__)
++ # include <linux/userfaultfd.h>
++ # include <linux/fs.h>
++ #if defined(UFFD_FEATURE_WP_ASYNC) && defined(PM_SCAN_WP_MATCHING)
++ #define USE_UFFD_WRITEWATCH
++ #endif
++ #endif
++ 
++ #include "ntstatus.h"
++ #include "windef.h"
++ #include "winnt.h"
++ #include "winternl.h"
++ #include "ddk/wdm.h"
++ #include "wine/list.h"
++ #include "wine/rbtree.h"
++ #include "unix_private.h"
++ #include "wine/debug.h"
++ /* PS5 PC Game Launcher (memory, Wine patches 1089-1094): the decisions, header only,
++  * which the fork's tests/test_pw_wine_vm.c runs on the host (wine/ps5/memory). */
++ #include "pw_wine_vm.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(virtual);
++ WINE_DECLARE_DEBUG_CHANNEL(module);
++ WINE_DECLARE_DEBUG_CHANNEL(virtual_ranges);
++ 
++ /* Host address-space accounting. Every mmap/munmap/mprotect issued by this
++  * file goes through the wrappers below, which count them and remember the
++  * protection each host page was last given. An mprotect that would leave
++  * every page of its range as it already is gets skipped: with host pages
++  * larger than Windows pages (16 KiB on PS5) most Windows-level protection
++  * changes do not change the host page, whose protection is the union of its
++  * Windows pages. Pages last touched by anything else are "unknown" and
++  * never skipped. Counters are readable through __wine_virtual_stats. */
++ enum { VM_STAT_MMAP, VM_STAT_MUNMAP, VM_STAT_MPROTECT, VM_STAT_MPROTECT_BYTES,
++        VM_STAT_MPROTECT_SKIPPED, VM_STAT_FAULTS, VM_STAT_IMAGES, VM_STAT_IMAGE_MMAP,
++-       VM_STAT_IMAGE_MPROTECT, VM_STAT_COUNT };
+++       VM_STAT_IMAGE_MPROTECT,
+++#ifdef __PROSPERO__
+++       VM_STAT_FIXED_FAILED, VM_STAT_DECOMMIT_FAILED, VM_STAT_RETRY_FAILED,
+++#endif
+++       VM_STAT_COUNT };
++ static ULONG64 vm_stats[VM_STAT_COUNT];
++ 
++ static inline void vm_stat_add( unsigned int index, ULONG64 value )
++ {
++     __atomic_add_fetch( &vm_stats[index], value, __ATOMIC_RELAXED );
++ }
++ 
++ /* Known host protection, one byte per host page: 0 = unknown, else prot | 0x80.
++  * Two levels over the 47-bit user range, leaves of 64k pages mapped on demand. */
++ enum { HOST_PROT_LEAF_SHIFT = 16, HOST_PROT_KNOWN = 0x80 };
++ static unsigned char **host_prot_leaves;
++ static size_t host_prot_leaf_count;
++ 
++ static size_t host_prot_page_size(void)
++ {
++     static size_t size;
++ 
++     if (!size) size = sysconf( _SC_PAGESIZE );
++     return size;
++ }
++ 
++ static unsigned char *host_prot_entry( size_t host_page, int create )
++ {
++     size_t leaf = host_page >> HOST_PROT_LEAF_SHIFT;
++     unsigned char *ptr;
++ 
++     if (!host_prot_leaves)
++     {
++         size_t shift = __builtin_ctzl( host_prot_page_size() );
++         void *top;
++ 
++         if (!create) return NULL;
++         host_prot_leaf_count = ((size_t)1 << 47 >> shift) >> HOST_PROT_LEAF_SHIFT;
++         top = mmap( NULL, host_prot_leaf_count * sizeof(*host_prot_leaves), PROT_READ | PROT_WRITE,
++                     MAP_PRIVATE | MAP_ANON, -1, 0 );
++         if (top == MAP_FAILED) return NULL;
++         host_prot_leaves = top;
++@@ -176,74 +180,83 @@
++     const size_t size = host_prot_page_size();
++     size_t first = (size_t)addr / size, last = ((size_t)addr + len + size - 1) / size;
++ 
++     if (!len) return FALSE;
++     for (; first < last; first++)
++     {
++         unsigned char *entry = host_prot_entry( first, 0 );
++         if (!entry || *entry != (unsigned char)(prot | HOST_PROT_KNOWN)) return FALSE;
++     }
++     return TRUE;
++ }
++ 
++ #ifdef __PROSPERO__
++ /* wine/ps5/pw_wine_dmem_ps5.c, linked into ntdll: anonymous memory in the
++  * reserved areas comes from the console's direct memory instead of its
++  * ~440 MiB of flexible memory; every other call passes through. */
++ extern void *__wine_ps5_mmap( void *addr, size_t len, int prot, int flags, int fd, off_t off );
++ extern int __wine_ps5_munmap( void *addr, size_t len );
++ extern int __wine_ps5_mprotect( void *addr, size_t len, int prot );
++ extern void __wine_ps5_dmem_region( void *base, size_t size );
++ /* Wine patch 1150 (PW_SMALL_SECTIONS=1): a small section in direct memory has its bytes there, not in its fd */
++ extern int __wine_ps5_section_read( int fd, void *to, size_t size, off_t offset );
++ #define host_mmap __wine_ps5_mmap
++ #define host_munmap __wine_ps5_munmap
++ #define host_mprotect __wine_ps5_mprotect
++ #else
++ #define host_mmap mmap
++ #define host_munmap munmap
++ #define host_mprotect mprotect
++ #endif
++ 
++ static inline void *counted_mmap( void *addr, size_t len, int prot, int flags, int fd, off_t off )
++ {
++     void *ret = host_mmap( addr, len, prot, flags, fd, off );
++ 
++     vm_stat_add( VM_STAT_MMAP, 1 );
++     if (ret != MAP_FAILED) host_prot_record( ret, len, prot | HOST_PROT_KNOWN );
+++#ifdef __PROSPERO__
+++    else if (flags & MAP_FIXED)
+++    {
+++        /* Replacing a direct mapping can fail AFTER unmap. The old
+++         * protection must never suppress a later commit or fault repair. */
+++        host_prot_record( addr, len, 0 );
+++        vm_stat_add( VM_STAT_FIXED_FAILED, 1 );
+++    }
+++#endif
++     return ret;
++ }
++ 
++ static inline int counted_munmap( void *addr, size_t len )
++ {
++     vm_stat_add( VM_STAT_MUNMAP, 1 );
++     host_prot_record( addr, len, 0 );
++     return host_munmap( addr, len );
++ }
++ 
++ static inline int counted_mprotect( void *addr, size_t len, int prot )
++ {
++     int ret;
++ 
++     if (host_prot_unchanged( addr, len, prot ))
++     {
++         vm_stat_add( VM_STAT_MPROTECT_SKIPPED, 1 );
++         return 0;
++     }
++     vm_stat_add( VM_STAT_MPROTECT, 1 );
++     vm_stat_add( VM_STAT_MPROTECT_BYTES, len );
++     if (!(ret = host_mprotect( addr, len, prot ))) host_prot_record( addr, len, prot | HOST_PROT_KNOWN );
++     else host_prot_record( addr, len, 0 );
++     return ret;
++ }
++ 
++ /* The pages that fault most often, for the title's log: a fixed table kept
++  * by the space-saving rule (a new page takes the least counted entry and
++  * adds one to its count), so a storm of faults on one page stands out
++  * without logging each fault. Entries are keyed by the 4 KiB page and what
++  * the fault was: its kind, the page's protection, its host page's combined
++  * protection and how the fault was resolved. */
++ struct fault_top_entry
++ {
++     ULONG64 count;
++     ULONG_PTR page;
++     ULONG_PTR pc;
++@@ -3336,75 +3349,89 @@
++              * gives it the protection its remaining pages need. */
++             host_page = (char *)pw_wine_vm_host_page( (UINT_PTR)page, host_page_mask );
++             if (mprotect_exec( host_page, host_page_size,
++                                get_unix_prot( get_host_page_vprot( host_page ) ) | PROT_READ | PROT_WRITE ))
++                 return STATUS_ACCESS_DENIED;
++         }
++         else if (mprotect_range( page, page_size, VPROT_READ | VPROT_WRITE, VPROT_GUARD | VPROT_WRITEWATCH ))
++             return STATUS_ACCESS_DENIED;
++         memset( page, 0, page_size );
++     }
++     return STATUS_SUCCESS;
++ }
++ 
++ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size )
++ {
++     char *end, *host_end, *host_start = (char *)ROUND_SIZE( 0, base, host_page_mask );
++     NTSTATUS status = STATUS_SUCCESS;
++ 
++     if (!size) size = view->size;
++     end = base + size;
++     host_end = ROUND_ADDR( end, host_page_mask );
++ 
++     /* A host page that also holds pages staying committed cannot be replaced,
++      * so the decommitted pages in it keep their contents, and committing them
++      * again would return those instead of zeroes. Clear them. */
++     if (host_start >= host_end) status = clear_committed_pages( base, end );
++     else
++     {
++         status = clear_committed_pages( base, host_start );
++         if (!status) status = clear_committed_pages( host_end, end );
++     }
++     if (status)
++     {
++         mprotect_range( base, size, 0, 0 );
++         return status;
++     }
++ 
+++#ifdef __PROSPERO__
+++    if (host_start < host_end &&
+++        anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 ) == MAP_FAILED)
+++    {
+++        /* A failed discard must not publish a successful MEM_DECOMMIT.
+++         * Only the two partial edge pages may have been opened by the
+++         * clear above. Do not touch the interior after losing ownership. */
+++        vm_stat_add( VM_STAT_DECOMMIT_FAILED, 1 );
+++        if (base < host_start) mprotect_range( base, host_start - base, 0, 0 );
+++        if (host_end < end) mprotect_range( host_end, end - host_end, 0, 0 );
+++        return STATUS_ACCESS_DENIED;
+++    }
+++#else
++     if (host_start < host_end) anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 );
+++#endif
++     set_page_vprot_bits( base, size, 0, VPROT_COMMITTED );
++     if (host_start < host_end) kernel_writewatch_register_range( view, host_start, host_end - host_start );
++     /* the partial host pages get the protection their remaining pages need */
++     if (host_page_mask != page_mask && mprotect_range( base, size, 0, 0 )) return STATUS_ACCESS_DENIED;
++     return STATUS_SUCCESS;
++ }
++ 
++ 
++ /***********************************************************************
++  *           remove_pages_from_view
++  *
++  * Remove some pages of a given view.
++  * virtual_mutex must be held by caller.
++  */
++ static NTSTATUS remove_pages_from_view( struct file_view *view, char *base, size_t size )
++ {
++     assert( size < view->size );
++ 
++     if (view->base != base && base + size != (char *)view->base + view->size)
++     {
++         struct file_view *new_view = alloc_view();
++ 
++         if (!new_view)
++         {
++             ERR( "out of memory for %p-%p\n", base, base + size );
++             return STATUS_NO_MEMORY;
++         }
++         new_view->base    = base + size;
++         new_view->size    = (char *)view->base + view->size - (char *)new_view->base;
++         new_view->protect = view->protect;
++ 
++         unregister_view( view );
++         view->size = base - (char *)view->base;
++         register_view( view );
++         register_view( new_view );
++ 
++         VIRTUAL_DEBUG_DUMP_VIEW( view );
++@@ -5719,156 +5746,194 @@
++ }
++ 
++ 
++ /***********************************************************************
++  *           grow_thread_stack_to
++  *
++  * Grows a stack committed on demand to a page under its guard page that was
++  * touched first. Wine writes some of its own frames on a thread's stack
++  * from their low end, past the guard page: a new thread clears the 60 KiB
++  * under its initial context (signal_start_thread), and a user callback's
++  * arguments can be larger than a guard page (a WM_GETTEXT buffer).
++  * Everything up to the stack limit is committed, as the guard pages in
++  * between would have been.
++  */
++ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, struct thread_stack_info *stack_info )
++ {
++     set_page_vprot_bits( page, stack_info->limit - page, VPROT_COMMITTED, VPROT_GUARD );
++     mprotect_range( page, stack_info->limit - page, 0, 0 );
++     return grow_thread_stack( data, page, stack_info );
++ }
++ 
++ 
++ /***********************************************************************
++  *           virtual_handle_fault
++  */
++ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack )
++ {
++     NTSTATUS ret = STATUS_ACCESS_VIOLATION;
++     ULONG_PTR err = rec->ExceptionInformation[0];
++     void *addr = (void *)rec->ExceptionInformation[1];
++     char *page = ROUND_ADDR( addr, host_page_mask );
++     struct thread_stack_info stack_info;
++     BYTE vprot;
++ 
++     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
++     vprot = get_host_page_vprot( page );
++     vm_stat_add( VM_STAT_FAULTS, 1 );
+++#ifdef __PROSPERO__
+++    /* A real fault outranks the cached protection. Require the host to
+++     * confirm any repair before retrying the faulting instruction. */
+++    host_prot_record( page, host_page_size, 0 );
+++#endif
++ 
++ #ifdef __APPLE__
++     /* Rosetta on Apple Silicon misreports certain write faults as read faults. */
++     if (err == EXCEPTION_READ_FAULT && (get_unix_prot( vprot ) & PROT_READ))
++     {
++         WARN( "treating read fault in a readable page as a write fault, addr %p\n", addr );
++         err = EXCEPTION_WRITE_FAULT;
++     }
++ #endif
++ 
++     if (!is_inside_signal_stack( data, stack ) && (vprot & VPROT_GUARD))
++     {
++         if (!is_inside_thread_stack( data, page, &stack_info ))
++         {
++             set_page_vprot_bits( page, host_page_size, 0, VPROT_GUARD );
++             mprotect_range( page, host_page_size, 0, 0 );
++             ret = STATUS_GUARD_PAGE_VIOLATION;
++         }
++         else ret = grow_thread_stack( data, page, &stack_info );
++     }
++     else if (!is_inside_signal_stack( data, stack ) && is_stack_reserve( data, page, &stack_info ))
++         ret = grow_thread_stack_to( data, page, &stack_info );
++     else if (err == EXCEPTION_WRITE_FAULT)
++     {
++         if (vprot & VPROT_WRITEWATCH)
++         {
++             if (enable_write_exceptions && is_vprot_exec_write( vprot ) && !data->allow_writes)
++             {
++                 rec->NumberParameters = 3;
++                 rec->ExceptionInformation[2] = STATUS_EXECUTABLE_MEMORY_WRITE;
++                 ret = STATUS_IN_PAGE_ERROR;
++             }
++             else
++             {
++                 set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+++#ifdef __PROSPERO__
+++                if (mprotect_range( page, host_page_size, 0, 0 )) goto failed_repair;
+++#else
++                 mprotect_range( page, host_page_size, 0, 0 );
+++#endif
++             }
++         }
++         /* ignore fault if page is writable now */
++         if (get_unix_prot( get_host_page_vprot( page )) & PROT_WRITE)
++         {
++             if ((vprot & VPROT_WRITEWATCH) || is_write_watch_range( page, 1 ))
+++            {
+++#ifdef __PROSPERO__
+++                /* An adjacent read-only page can still forbid the write
+++                 * after WRITEWATCH cleared. Let the subpage code below
+++                 * step the access, but only for a writable guest page. */
+++                if (ret == STATUS_ACCESS_VIOLATION &&
+++                    (get_unix_prot( get_page_vprot( addr ) ) & PROT_WRITE) &&
+++                    (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & PROT_WRITE))
+++                {
+++                    if (!(vprot & VPROT_WRITEWATCH) && mprotect_range( page, host_page_size, 0, 0 ))
+++                        goto failed_repair;
+++                    ret = STATUS_SUCCESS;
+++                }
+++#else
++                 ret = STATUS_SUCCESS;
+++#endif
+++            }
++         }
++     }
++     /* A thread can fault again on the host page it is stepping over when another thread
++      * protects that page again first (restore_write_access, virtual_subpage_step_done):
++      * it is opened again for the same instruction. */
++     if (ret == STATUS_ACCESS_VIOLATION && host_page_size != page_size &&
++         (!data->subpage_step || data->subpage_step == page))
++     {
++         /* The page itself allows the access and the host page only refuses it for a
++          * neighbour's sake: open the host page for one instruction, and close it
++          * again in virtual_subpage_step_done when the single step traps. */
++         int need = err == EXCEPTION_WRITE_FAULT ? PROT_WRITE : err == EXCEPTION_EXECUTE_FAULT ? PROT_EXEC : PROT_READ;
++         int prot = get_unix_prot( get_page_vprot( addr ) );
++         char *protected_page;
++ 
++         if (!(prot & need))
++             ;
++         else if (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need)
++         {
++             /* another thread kept the host page whole while this access faulted */
++-            if (subpage_whole( page )) ret = STATUS_SUCCESS;
+++            if (subpage_whole( page ))
+++            {
+++#ifdef __PROSPERO__
+++                if (mprotect_range( page, host_page_size, 0, 0 )) goto failed_repair;
+++#endif
+++                ret = STATUS_SUCCESS;
+++            }
++         }
++         else if (subpage_hot( page, err == EXCEPTION_WRITE_FAULT, &protected_page ))
++         {
++             /* Accesses beside a protected page come too often to step each one. Beside a
++              * read-only data page, report a write to that page instead, as if this one had
++              * touched it: a program that protects pages to learn when they change (an
++              * emulator's recompiled code) then drops its protection, and the host page is
++              * writable again. Otherwise give the host page the union of its pages'
++              * protections and run the access again. */
++             if (protected_page) rec->ExceptionInformation[1] = (ULONG_PTR)protected_page;
++             else if (!mprotect_range( page, host_page_size, 0, 0 )) ret = STATUS_SUCCESS;
++         }
++         else if (!mprotect_exec( page, host_page_size, get_unix_prot( get_host_page_vprot( page ) ) ))
++         {
++             data->subpage_step = page;
++             ret = STATUS_SUCCESS;
++         }
++     }
+++#ifdef __PROSPERO__
+++    goto report_fault;
+++failed_repair:
+++    vm_stat_add( VM_STAT_RETRY_FAILED, 1 );
+++    ret = STATUS_ACCESS_VIOLATION;
+++report_fault:
+++#endif
++     fault_top_note( addr, err, get_page_vprot( addr ), vprot, ret, rec->ExceptionAddress );
++     mutex_unlock( &virtual_mutex );
++     rec->ExceptionCode = ret;
++     return ret;
++ }
++ 
++ 
++ /***********************************************************************
++  *           virtual_subpage_step_done
++  *
++  * Called on the single step after virtual_handle_fault opened a host page for
++  * one instruction: closes it again. Returns FALSE when no step was pending.
++  */
++ BOOL virtual_subpage_step_done( struct thread_data *data )
++ {
++     char *page = data->subpage_step;
++ 
++     if (!page) return FALSE;
++     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
++     mprotect_range( page, host_page_size, 0, 0 );
++     data->subpage_step = NULL;
++     mutex_unlock( &virtual_mutex );
++     return TRUE;
++ }
++ 
++ 
++ /***********************************************************************
++  *           virtual_setup_exception
++  */
++ void *virtual_setup_exception( struct thread_data *data, void *stack_ptr, size_t size, EXCEPTION_RECORD *rec )
++ {
++     char *stack = stack_ptr;
++     struct thread_stack_info stack_info;
++ 
++     if (!is_inside_thread_stack( data, stack, &stack_info ))
++     {
++         if (is_inside_signal_stack( data, stack ))
+-- 
+2.55.0
+

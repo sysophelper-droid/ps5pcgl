@@ -1,0 +1,446 @@
+From 30a419c2d5b86863d523f5f7b97f0da28240b46d Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 18:35:09 +0100
+Subject: [PATCH] ps5pcgl: adapt BeamNG direct-memory pieces to free space on
+ Italy
+
+Keep the contiguous fast path. For eligible BeamNG writes, reduce a refused piece to a page-aligned hint or halve it. Bound the virtual request, ledger, and retry count independently. Publish the last outcome via the nonblocking sampler.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/wine64_main.c        |   9 ++-
+ tests/test_pw_wine_dmem.c   | 146 +++++++++++++++++++++++++++++++++++-
+ wine/ps5/pw_wine_dmem.c     |  84 +++++++++++++++------
+ wine/ps5/pw_wine_dmem.h     |  17 ++++-
+ wine/ps5/pw_wine_dmem_ps5.c |  18 ++++-
+ 5 files changed, 245 insertions(+), 29 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 859745f..a45a21e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3941,8 +3941,8 @@ int main(int argc, char **argv)
+         if (cef_budget > 0 && start.memory_stats && tick % 60 == 0) {
+             static uint64_t refused, missing, last_bytes;
+             static uint64_t unit = UINT64_MAX, split_ok, split_failed;
+-            uint64_t counters[16];
+-            unsigned count = start.memory_stats(counters, 16);
++            uint64_t counters[21];
++            unsigned count = start.memory_stats(counters, 21);
+             if (count >= 16 && (unit != counters[12] || split_ok != counters[13] || split_failed != counters[14])) {
+                 unit = counters[12];
+                 split_ok = counters[13];
+@@ -3950,6 +3950,11 @@ int main(int argc, char **argv)
+                 PS5LOG_LOG("PW_CEF split unit_kib=%llu ok=%llu failed=%llu total_kib=%llu",
+                            (unsigned long long)(unit >> 10), (unsigned long long)split_ok,
+                            (unsigned long long)split_failed, (unsigned long long)(counters[15] >> 10));
++                if (count >= 21 && counters[16])
++                    PS5LOG_LOG("PW_CEF split last_kib=%llu final_unit_kib=%llu parts=%llu reductions=%llu result=%llu",
++                               (unsigned long long)(counters[16] >> 10), (unsigned long long)(counters[17] >> 10),
++                               (unsigned long long)counters[18], (unsigned long long)counters[19],
++                               (unsigned long long)counters[20]);
+             }
+             if (count >= 12) {
+                 if (tick % 300 == 0 || refused != counters[10] || missing != counters[11] ||
+diff --git a/tests/test_pw_wine_dmem.c b/tests/test_pw_wine_dmem.c
+index e9f05fc..0783e9b 100644
+--- a/tests/test_pw_wine_dmem.c
++++ b/tests/test_pw_wine_dmem.c
+@@ -248,6 +248,143 @@ static int limited_allocate(void *context, size_t bytes, int64_t *offset)
+     return model_allocate(context, bytes, offset);
+ }
+ 
++static unsigned attempts, granted, adaptive_limit, shrink_each;
++static size_t hint;
++
++static size_t largest_hint(void) { return hint; }
++static int adaptive_allocate(void *context, size_t bytes, int64_t *offset)
++{
++    attempts++;
++    if (shrink_each || (granted && bytes > adaptive_limit * PAGE) || bytes > 4 * PAGE)
++        return PW_WINE_DMEM_NO_BLOCK;
++    granted++;
++    return model_allocate(context, bytes, offset);
++}
++
++/* Check the new bound after a mid-request reduction, including a stale
++ * largest-block query, rollback of a split prefix and a sub-unit tail. */
++static void test_adaptive(void)
++{
++    const uintptr_t base = at(16);
++    dmem.ops.allocate = adaptive_allocate;
++    dmem.split_largest = largest_hint;
++    dmem.split_unit = 4 * PAGE;
++    attempts = granted = 0;
++    adaptive_limit = 3;
++    hint = 3 * PAGE + 17;
++    assert(!pw_wine_dmem_protect(&dmem, base, 11 * PAGE, 3));
++    assert(granted == 4 && attempts == 6 && dmem.stats.last_unit == 3 * PAGE);
++    assert(dmem.stats.last_reductions == 1 && dmem.stats.last_result == PW_SPLIT_OK);
++    assert(dmem.stats.last_request == 11 * PAGE && dmem.stats.last_parts == 4);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, 11 * PAGE, 0) && !allocated_pages());
++
++    /* A failed tail smaller than the current unit must shrink as well. */
++    granted = 0;
++    adaptive_limit = 1;
++    hint = SIZE_MAX;
++    assert(!pw_wine_dmem_replace(&dmem, base, 7 * PAGE, 3));
++    assert(dmem.stats.last_parts == 4 && dmem.stats.last_unit == PAGE);
++    assert(!pw_wine_dmem_replace(&dmem, base, 7 * PAGE, 0));
++    hint = 12 * PAGE;
++    assert(!pw_wine_dmem_protect(&dmem, base, 4 * PAGE, 3));
++    assert(dmem.stats.last_reductions == 2 && dmem.stats.last_parts == 4);
++    assert(!pw_wine_dmem_replace(&dmem, base, 4 * PAGE, 0));
++
++    granted = 0;
++    dmem.run_capacity = 3;
++    hint = PAGE;
++    assert(pw_wine_dmem_protect(&dmem, base, 9 * PAGE, 3) < 0);
++    assert(granted == 1 && !allocated_pages() && !dmem.run_count);
++    assert(dmem.stats.last_result == PW_SPLIT_LIMIT);
++    dmem.run_capacity = RUNS;
++    hint = 0;
++    granted = 0;
++    assert(pw_wine_dmem_protect(&dmem, base, 9 * PAGE, 3) < 0);
++    assert(dmem.stats.last_result == PW_SPLIT_NO_BLOCK && !allocated_pages());
++    hint = PAGE;
++    assert(!pw_wine_dmem_protect(&dmem, base, 128 * PAGE, 3));
++    assert(dmem.stats.last_parts == 128);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, 128 * PAGE, 0));
++    assert(pw_wine_dmem_protect(&dmem, base, 129 * PAGE, 3) < 0);
++    assert(dmem.stats.last_result == PW_SPLIT_LIMIT && !allocated_pages());
++
++    granted = 0;
++    hint = 2 * PAGE;
++    adaptive_limit = 2;
++    fail_map = 3;
++    fail_unmap = 1;
++    assert(pw_wine_dmem_protect(&dmem, base, 11 * PAGE, 3) < 0);
++    assert(dmem.stats.last_result == PW_SPLIT_UNMAP && allocated_pages() == 6);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, 11 * PAGE, 0) && !allocated_pages());
++    shrink_each = 1;
++    attempts = 0;
++    hint = SIZE_MAX;
++    assert(pw_wine_dmem_protect(&dmem, base, 8 * PAGE, 3) < 0);
++    assert(attempts == 4 && !allocated_pages() && dmem.stats.last_result == PW_SPLIT_NO_BLOCK);
++    shrink_each = 0;
++    dmem.ops.allocate = model_allocate;
++    dmem.split_unit = 0;
++    dmem.split_largest = NULL;
++    check_consistent();
++}
++
++/* Metadata-only model for the large boundary. No memory is dereferenced. */
++static size_t in_use, high_water;
++static unsigned limit_calls;
++static int limit_alloc(void *ctx, size_t bytes, int64_t *offset)
++{
++    (void)ctx;
++    limit_calls++;
++    if (bytes > (8u << 20)) return PW_WINE_DMEM_NO_BLOCK;
++    *offset = (int64_t)in_use;
++    in_use += bytes;
++    if (in_use > high_water) high_water = in_use;
++    return 0;
++}
++static int limit_map(void *ctx, uintptr_t address, size_t bytes, int64_t offset)
++{
++    (void)ctx;
++    assert(address == FOUR_GIB + (uintptr_t)offset && bytes == (8u << 20));
++    return 0;
++}
++static int limit_release(void *ctx, int64_t offset, size_t bytes)
++{
++    (void)ctx;
++    assert(offset == 0 && bytes == in_use);
++    in_use = 0;
++    return 0;
++}
++static int limit_unmap(void *ctx, uintptr_t address, size_t bytes)
++{
++    (void)ctx;
++    assert(address == FOUR_GIB && bytes == PW_WINE_DMEM_SPLIT_MAX);
++    return 0;
++}
++
++static void test_split_limits(void)
++{
++    static PwWineDmem trial;
++    static PwWineDmemRun ledger[PW_WINE_DMEM_PARTS];
++    PwWineDmemOps big = ops;
++    big.allocate = limit_alloc;
++    big.map = limit_map;
++    big.unmap = limit_unmap;
++    big.release = limit_release;
++    assert(!pw_wine_dmem_init(&trial, &big, ledger, PW_WINE_DMEM_PARTS, 0));
++    trial.split_unit = 16u << 20;
++    assert(!pw_wine_dmem_add_region(&trial, FOUR_GIB, PW_WINE_DMEM_SPLIT_MAX + PAGE, 1));
++    assert(pw_wine_dmem_protect(&trial, FOUR_GIB, PW_WINE_DMEM_SPLIT_MAX + PAGE, 3) < 0);
++    assert(limit_calls == 1 && !in_use && trial.stats.last_result == PW_SPLIT_LIMIT);
++    assert(!pw_wine_dmem_protect(&trial, FOUR_GIB, PW_WINE_DMEM_SPLIT_MAX, 3));
++    assert(trial.stats.last_parts == 128 && trial.stats.last_reductions == 1);
++    assert(trial.stats.last_unit == (8u << 20) && high_water == PW_WINE_DMEM_SPLIT_MAX);
++    assert(!pw_wine_dmem_discard(&trial, FOUR_GIB, PW_WINE_DMEM_SPLIT_MAX));
++    assert(!trial.run_count && !in_use && !trial.stats.backed_bytes);
++}
++
+ static void test_parts(void)
+ {
+     const uintptr_t base = at(16);
+@@ -260,7 +397,10 @@ static void test_parts(void)
+     dmem.run_capacity = 2;
+     assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !allocated_pages());
+     dmem.run_capacity = RUNS;
+-    assert(pw_wine_dmem_protect(&dmem, base, 65 * PAGE, 3) < 0 && !allocated_pages());
++    /* More than the old sixteen-piece ceiling. */
++    assert(!pw_wine_dmem_protect(&dmem, base, 65 * PAGE, 3));
++    assert(dmem.stats.last_parts == 17);
++    assert(!pw_wine_dmem_replace(&dmem, base, 65 * PAGE, 0) && !allocated_pages());
+     for (unsigned i = 1; i <= 3; i++) {
+         fail_allocate = i;
+         assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !allocated_pages());
+@@ -280,7 +420,7 @@ static void test_parts(void)
+     assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && dmem.missing_count == 1);
+     assert(!allocated_pages() && !pw_wine_dmem_reclaim(&dmem, base, span));
+     assert(!pw_wine_dmem_replace(&dmem, base, span, 3));
+-    assert(dmem.stats.split_ok == 1 && dmem.stats.split_bytes == span);
++    assert(dmem.stats.split_ok == 2 && dmem.stats.split_bytes == span + 65 * PAGE);
+     for (size_t i = 0; i < span; i++) assert(!((uint8_t *)base)[i]);
+     check_consistent();
+     assert(!pw_wine_dmem_replace(&dmem, base, span, 0) && !allocated_pages());
+@@ -534,6 +674,8 @@ int main(void)
+     test_merge_and_failures();
+     test_lost_reservation();
+     test_parts();
++    test_adaptive();
++    test_split_limits();
+     test_random();
+     test_remove_regions();
+     test_fallback();
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index e865364..06fcdd2 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -189,31 +189,63 @@ static void add_run(PwWineDmem *d, PwWineDmemRun run)
+     }
+ }
+ 
+-/* Only for anonymous, read/write Wine pages after a contiguous allocation
+- * failed. No heap, recursion, spill, or new virtual address. Claim the entire
+- * backing before mapping any part. The caller holds the allocator lock. */
++/* A smaller whole-page request after NO_BLOCK. A concurrent allocation
++ * can invalidate the kernel estimate. Always make progress even then.
++ * The hint is never a grant and a short final tail is never rounded up. */
++static size_t smaller_part(const PwWineDmem *d, size_t refused)
++{
++    size_t pages = refused / d->ops.page;
++    if (pages <= 1) return 0;
++    size_t largest = d->split_largest ? d->split_largest() : SIZE_MAX;
++    size_t fit = largest / d->ops.page;
++    return (fit < pages ? fit : pages / 2) * d->ops.page;
++}
++
++/* Anonymous read/write Wine pages only. First try the normal contiguous
++ * allocation in back(). Under the allocator lock, obtain all pieces before
++ * mapping anything. A smaller unit applies only to this transaction.
++ * At most PARTS successful allocations and REDUCTIONS downsizes, with no
++ * heap allocation, recursion or extra virtual address space. */
+ static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
+ {
+     const PwWineDmemOps *ops = &d->ops;
+-    PwWineDmemRun parts[PW_WINE_DMEM_PARTS];
+-    unsigned count = 0, mapped = 0;
++    PwWineDmemRun *parts = d->parts;
++    unsigned count = 0, mapped = 0, reductions = 0;
++    unsigned result = PW_SPLIT_LIMIT;
+     size_t unit = d->split_unit, done = 0;
+-    size_t needed = 1 + (bytes - 1) / unit;
+-    if (unit % ops->page || needed > PW_WINE_DMEM_PARTS ||
+-        d->missing_count >= PW_WINE_DMEM_MAX_REGIONS ||
+-        needed > d->run_capacity - d->run_count) goto fail;
+-
++    size_t slots = d->run_capacity - d->run_count;
++    if (slots > PW_WINE_DMEM_PARTS) slots = PW_WINE_DMEM_PARTS;
++    if (unit % ops->page || bytes > PW_WINE_DMEM_SPLIT_MAX ||
++        d->missing_count >= PW_WINE_DMEM_MAX_REGIONS) goto fail;
++
++    /* For requests <= the initial unit, do not repeat the rejected call. */
++    if (bytes <= unit) {
++        unit = smaller_part(d, bytes);
++        reductions++;
++    }
+     while (done < bytes) {
+-        size_t piece = bytes - done < unit ? bytes - done : unit;
++        const size_t left = bytes - done;
++        if (!unit) { result = PW_SPLIT_NO_BLOCK; goto fail; }
++        /* The unit can shrink after any failed allocation. Check the
++         * remaining capacity again before writing another entry. */
++        if (1 + (left - 1) / unit > slots - count) { result = PW_SPLIT_LIMIT; goto fail; }
++        const size_t piece = left < unit ? left : unit;
+         int64_t offset;
+-        if (ops->allocate(ops->context, piece, &offset)) goto fail;
++        int rc = ops->allocate(ops->context, piece, &offset);
++        if (rc == PW_WINE_DMEM_NO_BLOCK) {
++            if (reductions == PW_WINE_DMEM_REDUCTIONS) { result = PW_SPLIT_LIMIT; goto fail; }
++            unit = smaller_part(d, piece);
++            reductions++;
++            continue;
++        }
++        if (rc) { result = PW_SPLIT_ALLOCATE; goto fail; }
+         d->stats.allocations++;
+         parts[count++] = (PwWineDmemRun){ address + done, piece, offset };
+         done += piece;
+     }
+     for (; mapped < count; ++mapped) {
+         PwWineDmemRun p = parts[mapped];
+-        if (ops->map(ops->context, p.address, p.bytes, p.offset)) goto fail;
++        if (ops->map(ops->context, p.address, p.bytes, p.offset)) { result = PW_SPLIT_MAP; goto fail; }
+         d->stats.maps++;
+         if (d->zero_fill) memset((void *)p.address, 0, p.bytes);
+     }
+@@ -221,7 +253,8 @@ static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
+     note_backed(d, address, bytes, 1);
+     d->stats.split_ok++;
+     d->stats.split_bytes += bytes;
+-    return 0;
++    result = PW_SPLIT_OK;
++    goto finish;
+ 
+ fail:
+     if (mapped) {
+@@ -231,19 +264,28 @@ fail:
+         if (ops->unmap(ops->context, address, span)) {
+             for (unsigned i = 0; i < mapped; ++i) add_run(d, parts[i]);
+             note_backed(d, address, span, 1);
++            result = PW_SPLIT_UNMAP;
+         } else {
+-            (void)restore_reservation(d, address, span);
++            if (restore_reservation(d, address, span)) result = PW_SPLIT_RESERVE;
+             mapped = 0;
+         }
+     }
+-    while (count > mapped) {
+-        PwWineDmemRun p = parts[--count];
+-        if (ops->release(ops->context, p.offset, p.bytes)) d->stats.failures++;
+-        else d->stats.releases++;
++    for (unsigned i = count; i > mapped; ) {
++        PwWineDmemRun p = parts[--i];
++        if (ops->release(ops->context, p.offset, p.bytes)) {
++            d->stats.failures++;
++            result = PW_SPLIT_RELEASE;
++        } else d->stats.releases++;
+     }
+     d->stats.split_failed++;
+     d->stats.failures++;
+-    return -1;
++finish:
++    d->stats.last_request = bytes;
++    d->stats.last_unit = unit;
++    d->stats.last_parts = count;
++    d->stats.last_reductions = reductions;
++    d->stats.last_result = result;
++    return result == PW_SPLIT_OK ? 0 : -1;
+ }
+ 
+ /* Back a reserved range that no run touches, with one table entry free. */
+@@ -255,7 +297,7 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     if (protection != READ_WRITE && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) goto failed;
+     int rc = ops->allocate(ops->context, bytes, &offset);
+     if (rc) {
+-        if (rc == PW_WINE_DMEM_NO_BLOCK && d->split_unit && bytes > d->split_unit &&
++        if (rc == PW_WINE_DMEM_NO_BLOCK && d->split_unit && bytes > ops->page &&
+             protection == READ_WRITE)
+             return back_parts(d, address, bytes);
+         /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index cb20404..e7f195b 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -28,7 +28,15 @@ enum {
+     PW_WINE_DMEM_EXEC = 4,
+     PW_WINE_DMEM_MAX_REGIONS = 64,
+     PW_WINE_DMEM_NO_BLOCK = 2, /* allocation failed with the console's 0x80020023 */
+-    PW_WINE_DMEM_PARTS = 16,
++    PW_WINE_DMEM_PARTS = 128,        /* scratch and ledger bound per request */
++    PW_WINE_DMEM_SPLIT_MAX = 1u << 30,
++    PW_WINE_DMEM_REDUCTIONS = 16,
++};
++
++/* Last adaptive transaction, sampled through __wine_ps5_try_memory_stats. */
++enum {
++    PW_SPLIT_OK, PW_SPLIT_LIMIT, PW_SPLIT_NO_BLOCK, PW_SPLIT_ALLOCATE,
++    PW_SPLIT_MAP, PW_SPLIT_UNMAP, PW_SPLIT_RESERVE, PW_SPLIT_RELEASE,
+ };
+ 
+ /* What the module asks of the kernel. Addresses and sizes are multiples of
+@@ -78,6 +86,8 @@ typedef struct PwWineDmemStats {
+     uint64_t decommits, discards, reserve_failures;
+     uint32_t missing;
+     uint64_t split_ok, split_failed, split_bytes;
++    uint64_t last_request, last_unit;
++    uint32_t last_parts, last_reductions, last_result;
+     /* runtime .30: flexible memory the fallback holds now and at most, its maps and its refusals */
+     uint64_t flexible_bytes, peak_flexible_bytes, flexible_maps, flexible_refused;
+ } PwWineDmemStats;
+@@ -94,7 +104,10 @@ typedef struct PwWineDmem {
+     PwWineDmemRun *runs;       /* sorted by address, never overlapping */
+     uint32_t run_count, run_capacity;
+     unsigned zero_fill;
+-    size_t split_unit; /* zero by default, set only before publishing the first region */
++    size_t split_unit; /* upper bound, zero disables the retry */
++    size_t (*split_largest)(void); /* optional free-block hint, SIZE_MAX on query failure */
++    /* Protected by the same lock as runs. Keep scratch off Wine thread stacks. */
++    PwWineDmemRun parts[PW_WINE_DMEM_PARTS];
+     PwWineDmemStats stats;
+ } PwWineDmem;
+ 
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index e819a05..cea3e15 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -204,6 +204,12 @@ static int fallback(void *context, uintptr_t address, size_t bytes, unsigned pro
+     return 0;
+ }
+ 
++static size_t split_largest(void)
++{
++    size_t bytes = 0;
++    return largest_free_block(sceKernelGetDirectMemorySize(), &bytes) ? SIZE_MAX : bytes;
++}
++
+ static const PwWineDmemOps ops = { NULL, PAGE, reserve, allocate, map, protect, unmap, release, fallback };
+ static PwWineDmem dmem;
+ 
+@@ -439,8 +445,10 @@ void __wine_ps5_dmem_region(void *base, size_t size)
+         if (pw_wine_dmem_init(&dmem, &ops, runs, RUNS, 1)) state = -1;
+         else if (pw_children_role(getenv(PW_CHILDREN_ENV), getenv(PW_CHILDREN_SERVER_FD_ENV)) == PW_CHILDREN_TITLE &&
+                  pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV)) &&
+-                 pw_children_switch_on(getenv("PS5PCGL_BEAMNG_SECTIONS")))
++                 pw_children_switch_on(getenv("PS5PCGL_BEAMNG_SECTIONS"))) {
+             dmem.split_unit = 16u << 20;
++            dmem.split_largest = split_largest;
++        }
+     }
+     if (state < 0) return;
+     if (pw_wine_dmem_add_region(&dmem, (uintptr_t)base, size, 1)) {
+@@ -559,7 +567,13 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     out[13] = ds.split_ok;
+     out[14] = ds.split_failed;
+     out[15] = ds.split_bytes;
+-    return 16;
++    if (count < 21) return 16;
++    out[16] = ds.last_request;
++    out[17] = ds.last_unit;
++    out[18] = ds.last_parts;
++    out[19] = ds.last_reductions;
++    out[20] = ds.last_result;
++    return 21;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

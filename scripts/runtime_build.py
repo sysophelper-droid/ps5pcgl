@@ -890,7 +890,7 @@ def mono_extract(archive: Path, target: Path, spec: dict) -> dict[str, str]:
 def component_dirs() -> dict[str, Path]:
     return {"wine_mono": COMPONENTS / "wine-mono", "vkd3d_proton": COMPONENTS / "vkd3d-proton",
             "dotnet": COMPONENTS / "dotnet", "openal_soft": COMPONENTS / "openal-soft", "dxvk": COMPONENTS / "dxvk",
-            "dxvk3": COMPONENTS / "dxvk3", "zink": COMPONENTS / "zink", "liberation_fonts": COMPONENTS / "liberation-fonts"}
+            "dxvk3": COMPONENTS / "dxvk3", "beamng_dxvk": COMPONENTS / "beamng-dxvk", "zink": COMPONENTS / "zink", "liberation_fonts": COMPONENTS / "liberation-fonts"}
 
 
 def deb_members(archive: Path) -> dict[str, bytes]:
@@ -1070,6 +1070,10 @@ def components_cmd(args) -> int:
         stage_copy(source / dxvk3["from"], dirs["dxvk3"],
                    {**dxvk3["dlls"], **{f"licenses/{k}": v for k, v in dxvk3["licenses"].items()}}, "DXVK 3")
         say(f"DXVK {dxvk3['build']}: {len(dxvk3['dlls'])} DLLs")
+    if (beam := comps.get("beamng_dxvk")):
+        # 0.2.0-ps5pcgl.43: BeamNG's own x64 d3d11.dll beside the title; the launcher copies it into that game's prefix.
+        stage_copy(source / beam["from"], dirs["beamng_dxvk"], beam["dlls"], "BeamNG DXVK")
+        say(f"BeamNG DXVK {beam['build']}: {len(beam['dlls'])} DLL")
     if (zink := comps.get("zink")):
         # 0.2.0-ps5steam.15: Mesa WGL/Zink at Playden's PS5_Mesa revision (runtime_build.py zink) in place of the release's.
         stage_copy(COMPONENTS / "zink-build/artifacts", dirs["zink"], zink["dlls"], "Zink")
@@ -1110,6 +1114,9 @@ def components_ready(pw: dict) -> dict[str, Path]:
         for rel, digest in comps.get("dxvk3", {}).get("dlls", {}).items():
             if rm.sha256_file(dirs["dxvk3"] / rel) != digest:
                 raise BuildError(f"DXVK 3 {rel} is not the pinned {digest}")
+        for rel, digest in comps.get("beamng_dxvk", {}).get("dlls", {}).items():
+            if rm.sha256_file(dirs["beamng_dxvk"] / rel) != digest:
+                raise BuildError(f"BeamNG DXVK {rel} is not the pinned {digest}")
         for rel, digest in comps.get("zink", {}).get("dlls", {}).items():
             if rm.sha256_file(dirs["zink"] / rel) != digest:
                 raise BuildError(f"Zink {rel} is not the pinned {digest}")
@@ -1214,6 +1221,8 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
         extras[f"{comps['zink']['to']}/{rel}"] = dirs["zink"] / rel      # replaces the release's (build_package)
     for rel in comps.get("dxvk3", {}).get("dlls", {}):
         extras[f"{comps['dxvk3']['to']}/{rel}"] = dirs["dxvk3"] / rel    # <title>/dxvk3/{x64,x86}: src/dxvk_select.c
+    for rel in comps.get("beamng_dxvk", {}).get("dlls", {}):
+        extras[f"{comps['beamng_dxvk']['to']}/{rel}"] = dirs["beamng_dxvk"] / rel    # src/dxvk_select.c; DXVK's licence
     for name in comps.get("dxvk3", {}).get("licenses", {}):
         extras[f"{WINE_LICENSE_DIR}/dxvk3/{name}"] = dirs["dxvk3"] / "licenses" / name
     licences = OUT / "wine-ps5/patched/licenses-ffmpeg"
@@ -1241,6 +1250,9 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
         # 0.2.0-ps5steam.23 (C37, capability dxvk3): DXVK 3.1.1 beside the title, not in the template.
         notes.append(f"DXVK {dxvk3['version']} ({dxvk3['repository']} {dxvk3['commit']}, {dxvk3['license']}) with\n"
                      f"dxvk3/0001-{len(dxvk3['patches']):04d}: {dxvk3['to']}/, for the games whose profile asks for it;")
+    if (beam := comps.get("beamng_dxvk")):
+        notes.append(f"DXVK {beam['version']} as above with dxvk/0008-0009 of this folder too: {beam['to']}/x64/d3d11.dll, for\n"
+                     f"BeamNG.drive's own prefix (the fork's tools/build_beamng_dxvk.sh);")
     if (zink := comps.get("zink")) and zink.get("patches"):
         # 0.2.0-ps5steam.23: Zink is no longer the unmodified pin (its patches ship as files_in_repo, as DXVK's).
         notes.append(f"Mesa WGL/Zink ({zink['repository']} {zink['commit']}, {zink['license']}) with\n"

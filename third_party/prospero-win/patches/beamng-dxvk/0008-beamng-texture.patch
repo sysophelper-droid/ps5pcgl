@@ -1,0 +1,354 @@
+From dd346726b7f90d299319a409193dcedf711806eb Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 23:45:19 +0100
+Subject: [PATCH] d3d11: band BeamNG texture uploads and propagate refused
+ storage
+
+---
+ src/d3d11/d3d11_device.cpp      |  4 +++
+ src/d3d11/d3d11_initializer.cpp | 61 +++++++++++++++++++++++++++++++++
+ src/dxvk/dxvk_adapter.h         |  5 +++
+ src/dxvk/dxvk_buffer.cpp        | 10 ++++--
+ src/dxvk/dxvk_context.cpp       | 21 ++++++++++++
+ src/dxvk/dxvk_context.h         |  9 +++++
+ src/dxvk/dxvk_image.cpp         | 10 ++++--
+ src/dxvk/dxvk_memory.cpp        | 10 ++++++
+ src/dxvk/dxvk_staging.cpp       |  9 ++---
+ src/dxvk/dxvk_upload_rows.h     | 26 ++++++++++++++
+ src/util/util_error.h           |  7 ++--
+ 11 files changed, 160 insertions(+), 12 deletions(-)
+ create mode 100644 src/dxvk/dxvk_upload_rows.h
+
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 84a0651..0a3fd05 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -247,6 +247,10 @@ namespace dxvk {
+       m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
+       *ppTexture2D = texture.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      *ppTexture2D = nullptr;
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_initializer.cpp b/src/d3d11/d3d11_initializer.cpp
+index 902b969..0531e9f 100644
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -3,6 +3,7 @@
+ #include "d3d11_context_imm.h"
+ #include "d3d11_device.h"
+ #include "d3d11_initializer.h"
++#include "../dxvk/dxvk_upload_rows.h"
+ 
+ namespace dxvk {
+ 
+@@ -176,6 +177,66 @@ namespace dxvk {
+             packedFormat, image->mipLevelExtent(mip), formatInfo->aspectMask), CACHE_LINE_SIZE);
+         }
+ 
++        // The native Vulkan game still uses D3D11 to cook terrain textures.
++        // Prepare all slices before recording any copies. The existing path
++        // handles depth/stencil conversion, multi-plane and persistent maps.
++        if (dataSize > upload_rows::Limit && dataSize <= (512ull << 20)
++         && image->info().type == VK_IMAGE_TYPE_2D && !pTexture->HasPersistentBuffers()
++         && image->info().sampleCount == VK_SAMPLE_COUNT_1_BIT
++         && packedFormat == image->info().format && formatInfo->aspectMask == VK_IMAGE_ASPECT_COLOR_BIT
++         && !formatInfo->flags.test(DxvkFormatFlag::MultiPlane)
++         && env::getExeName() == "BeamNG.drive.x64.exe") {
++          auto granule = m_device->adapter()->transferGranularity(m_device->queues().transfer.queueFamily);
++          // Keep the original path for queues with whole-image transfers
++          // and arrays that would exceed our command budget. Check before
++          // consuming any staging memory.
++          uint32_t count = 0;
++          bool fits = granule.width && granule.height && granule.depth;
++          for (uint32_t mip = 0; fits && mip < image->info().mipLevels; ++mip) {
++            auto blocks = util::computeBlockCount(image->mipLevelExtent(mip), formatInfo->blockSize);
++            VkDeviceSize rowBytes = blocks.width * formatInfo->elementSize;
++            for (uint32_t left = blocks.height; fits && left; ) {
++              uint32_t rows = upload_rows::count(rowBytes, left, granule.height);
++              count += image->info().numLayers;
++              fits = rows && count <= upload_rows::MaxBands;
++              left -= rows;
++            }
++          }
++          if (fits) {
++            std::vector<DxvkUploadBand> bands;
++            bands.reserve(count);
++            for (uint32_t mip = 0; mip < image->info().mipLevels; ++mip) {
++              VkExtent3D extent = image->mipLevelExtent(mip);
++              auto blocks = util::computeBlockCount(extent, formatInfo->blockSize);
++              VkDeviceSize rowBytes = blocks.width * formatInfo->elementSize;
++              for (uint32_t layer = 0; layer < image->info().numLayers; ++layer) {
++                const auto& src = pInitialData[D3D11CalcSubresource(mip, layer, desc->MipLevels)];
++                if (!src.pSysMem || !rowBytes || rowBytes > src.SysMemPitch)
++                  throw DxvkError("DXVK: Invalid texture upload pitch");
++
++                for (uint32_t y = 0; y < blocks.height; ) {
++                  uint32_t rows = upload_rows::count(rowBytes, blocks.height - y, granule.height);
++                  if (!rows || bands.size() == upload_rows::MaxBands)
++                    throw DxvkOutOfMemory("DXVK: Texture exceeds staging band limit");
++                  auto slice = m_stagingBuffer.alloc(rows * rowBytes);
++                  upload_rows::copy(slice.mapPtr(0), src.pSysMem, src.SysMemPitch, y, rows, rowBytes);
++                  uint32_t top = y * formatInfo->blockSize.height;
++                  uint32_t height = std::min(rows * formatInfo->blockSize.height, extent.height - top);
++                  bands.push_back({std::move(slice), {VK_IMAGE_ASPECT_COLOR_BIT, mip, layer, 1},
++                    {0, int32_t(top), 0}, {extent.width, height, 1}});
++                  y += rows;
++                }
++              }
++            }
++            Logger::info(str::format("PCGL BeamNG upload bytes=", dataSize, " bands=", bands.size()));
++            m_transferCommands += bands.size();
++            EmitCs([cImage = std::move(image), cBands = std::move(bands)] (DxvkContext* ctx) {
++              ctx->uploadImageBands(cImage, cBands);
++            });
++            ThrottleAllocationLocked();
++            return;
++          }
++        }
+         stagingSlice = m_stagingBuffer.alloc(dataSize);
+       }
+ 
+diff --git a/src/dxvk/dxvk_adapter.h b/src/dxvk/dxvk_adapter.h
+index f545849..087dd7e 100644
+--- a/src/dxvk/dxvk_adapter.h
++++ b/src/dxvk/dxvk_adapter.h
+@@ -114,6 +114,11 @@ namespace dxvk {
+     VkPhysicalDevice handle() const {
+       return m_handle;
+     }
++
++    VkExtent3D transferGranularity(uint32_t family) const {
++      return family < m_queueFamilies.size()
++        ? m_queueFamilies[family].minImageTransferGranularity : VkExtent3D{};
++    }
+     
+     /**
+      * \brief Physical device properties
+diff --git a/src/dxvk/dxvk_buffer.cpp b/src/dxvk/dxvk_buffer.cpp
+index b9edc41..a6657ae 100644
+--- a/src/dxvk/dxvk_buffer.cpp
++++ b/src/dxvk/dxvk_buffer.cpp
+@@ -17,8 +17,6 @@ namespace dxvk {
+     m_shaderStages  (util::shaderStages(createInfo.stages)),
+     m_sharingMode   (device->getSharingMode()),
+     m_info          (createInfo) {
+-    m_allocator->registerResource(this);
+-
+     // Assign debug name to buffer
+     if (device->debugFlags().test(DxvkDebugFlag::Capture)) {
+       m_debugName = createDebugName(createInfo.debugName);
+@@ -28,7 +26,13 @@ namespace dxvk {
+     }
+ 
+     // Create and assign actual buffer resource
+-    assignStorage(allocateStorage());
++    // A refused allocation has no handle. Do not publish a half-built
++    // resource to defragmentation or retain its cookie on an exception.
++    auto storage = allocateStorage();
++    if (unlikely(!storage))
++      throw DxvkOutOfMemory("DXVK: No storage for buffer");
++    assignStorage(std::move(storage));
++    m_allocator->registerResource(this);
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_context.cpp b/src/dxvk/dxvk_context.cpp
+index ebbf881..0669d0b 100644
+--- a/src/dxvk/dxvk_context.cpp
++++ b/src/dxvk/dxvk_context.cpp
+@@ -5544,6 +5544,27 @@ namespace dxvk {
+   }
+ 
+ 
++  // Like uploadImageHw, with one transition pair around the entire
++  // upload. Each staging allocation stays alive through GPU completion.
++  void DxvkContext::uploadImageBands(const Rc<DxvkImage>& image,
++                                     const std::vector<DxvkUploadBand>& bands) {
++    VkImageLayout layout = image->pickLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    addImageInitTransition(*image, image->getAvailableSubresources(),
++      layout, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
++    flushImageLayoutTransitions(DxvkCmdBuffer::SdmaBuffer);
++
++    for (const auto& band : bands) {
++      copyImageBufferData<true>(DxvkCmdBuffer::SdmaBuffer, image, band.layers,
++        band.offset, band.extent, layout, band.source.getSliceHandle(), 0, 0);
++      m_cmd->track(band.source.buffer(), DxvkAccess::Read);
++    }
++
++    accessImageTransfer(*image, image->getAvailableSubresources(), layout,
++      VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
++    m_cmd->track(image, DxvkAccess::Write);
++  }
++
++
+   void DxvkContext::uploadImageHw(
+     const Rc<DxvkImage>&            image,
+     const Rc<DxvkBuffer>&           source,
+diff --git a/src/dxvk/dxvk_context.h b/src/dxvk/dxvk_context.h
+index 94d46cb..961b16a 100644
+--- a/src/dxvk/dxvk_context.h
++++ b/src/dxvk/dxvk_context.h
+@@ -23,6 +23,13 @@ namespace dxvk {
+   };
+ 
+ 
++  struct DxvkUploadBand {
++    DxvkBufferSlice source;
++    VkImageSubresourceLayers layers;
++    VkOffset3D offset;
++    VkExtent3D extent;
++  };
++
+   /**
+    * \brief DXVK context
+    * 
+@@ -1100,6 +1107,8 @@ namespace dxvk {
+      * \param [in] subresourceAlignment Subresource alignment
+      * \param [in] format Actual data format
+      */
++    void uploadImageBands(const Rc<DxvkImage>& image, const std::vector<DxvkUploadBand>& bands);
++
+     void uploadImage(
+       const Rc<DxvkImage>&            image,
+       const Rc<DxvkBuffer>&           source,
+diff --git a/src/dxvk/dxvk_image.cpp b/src/dxvk/dxvk_image.cpp
+index 2564beb..e717754 100644
+--- a/src/dxvk/dxvk_image.cpp
++++ b/src/dxvk/dxvk_image.cpp
+@@ -14,8 +14,6 @@ namespace dxvk {
+     m_properties    (memFlags),
+     m_shaderStages  (util::shaderStages(createInfo.stages)),
+     m_info          (createInfo) {
+-    m_allocator->registerResource(this);
+-
+     copyFormatList(createInfo.viewFormatCount, createInfo.viewFormats);
+ 
+     // Assign debug name to image
+@@ -39,7 +37,13 @@ namespace dxvk {
+     if (m_info.sharing.mode != DxvkSharedHandleMode::Import)
+       m_uninitializedSubresourceCount = m_info.numLayers * m_info.mipLevels;
+ 
+-    assignStorage(allocateStorage());
++    // A refused allocation has no handle. Do not publish a half-built
++    // resource to defragmentation or retain its cookie on an exception.
++    auto storage = allocateStorage();
++    if (unlikely(!storage))
++      throw DxvkOutOfMemory("DXVK: No storage for image");
++    assignStorage(std::move(storage));
++    m_allocator->registerResource(this);
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index b6a61c6..b947494 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -7,6 +7,7 @@
+ #include "dxvk_device.h"
+ #include "dxvk_memory.h"
+ #include "dxvk_sparse.h"
++#include "dxvk_upload_rows.h"
+ 
+ namespace dxvk {
+ 
+@@ -704,6 +705,15 @@ namespace dxvk {
+       while (desiredSize < size * minResourcesPerChunk)
+         desiredSize *= 2u;
+ 
++      // Do not turn a bounded staging request back into a 64 MiB pool
++      // growth on the same host-coherent heap.
++      if (allocationInfo.properties == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
++       && size <= upload_rows::Limit && desiredSize > upload_rows::Limit) {
++        static const bool beam = env::getExeName() == "BeamNG.drive.x64.exe";
++        if (beam)
++          desiredSize = upload_rows::Limit;
++      }
++
+       if (allocateChunkInPool(type, selectedPool, allocationInfo.properties, size, desiredSize)) {
+         address = selectedPool.alloc(size, requirements.alignment);
+         return createAllocation(type, selectedPool, address, size, allocationInfo);
+diff --git a/src/dxvk/dxvk_staging.cpp b/src/dxvk/dxvk_staging.cpp
+index 1047ab7..6eb3002 100644
+--- a/src/dxvk/dxvk_staging.cpp
++++ b/src/dxvk/dxvk_staging.cpp
+@@ -30,11 +30,11 @@ namespace dxvk {
+     info.debugName = "Staging buffer";
+ 
+     VkDeviceSize alignedSize = dxvk::align(size, 256u);
+-    m_allocationCounter += alignedSize;
+-
+-    if (2 * alignedSize > m_size) {
+-      return DxvkBufferSlice(m_device->createBuffer(info,
++    if (alignedSize > m_size / 2) {
++      auto slice = DxvkBufferSlice(m_device->createBuffer(info,
+         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
++      m_allocationCounter += alignedSize;
++      return slice;
+     }
+ 
+     if (m_offset + alignedSize > m_size || m_buffer == nullptr) {
+@@ -49,6 +49,7 @@ namespace dxvk {
+     }
+ 
+     DxvkBufferSlice slice(m_buffer, m_offset, size);
++    m_allocationCounter += alignedSize;
+     m_offset += alignedSize;
+     return slice;
+   }
+diff --git a/src/dxvk/dxvk_upload_rows.h b/src/dxvk/dxvk_upload_rows.h
+new file mode 100644
+index 0000000..510b962
+--- /dev/null
++++ b/src/dxvk/dxvk_upload_rows.h
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include <cstdint>
++#include <cstring>
++
++namespace dxvk::upload_rows {
++  constexpr uint64_t Limit = 8ull << 20;
++  constexpr uint32_t MaxBands = 256;
++
++  // Return whole block rows. The last band may end on the actual image
++  // edge, otherwise observe the transfer queue's granularity in blocks.
++  inline uint32_t count(uint64_t rowBytes, uint32_t remaining, uint32_t granularity) {
++    if (!rowBytes || !remaining || !granularity || rowBytes > Limit)
++      return 0;
++    uint32_t rows = uint32_t(Limit / rowBytes);
++    return remaining <= rows ? remaining : (rows / granularity) * granularity;
++  }
++
++  inline void copy(void* dst, const void* src, uint32_t pitch, uint32_t first,
++                   uint32_t rows, uint64_t bytes) {
++    auto out = static_cast<unsigned char*>(dst);
++    auto in = static_cast<const unsigned char*>(src) + uint64_t(first) * pitch;
++    for (uint32_t i = 0; i < rows; ++i)
++      std::memcpy(out + i * bytes, in + uint64_t(i) * pitch, bytes);
++  }
++}
+diff --git a/src/util/util_error.h b/src/util/util_error.h
+index 2cfd45f..19423eb 100644
+--- a/src/util/util_error.h
++++ b/src/util/util_error.h
+@@ -23,9 +23,12 @@ namespace dxvk {
+     }
+     
+   private:
+-    
+     std::string m_message;
+-    
++  };
++
++  class DxvkOutOfMemory : public DxvkError {
++  public:
++    using DxvkError::DxvkError;
+   };
+   
+ }
+\ No newline at end of file
