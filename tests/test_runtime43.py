@@ -13,15 +13,15 @@ from tests.beamng_patches import PATCHES, replay_beamng
 VERSION = '0.2.0-ps5pcgl.43'
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
-TITLE = '9d1586371f3a1c0c7184d70b61e3375636958e5b989e3a8a2c43e6f3a2c18e22'
-HOST = 'ec5a60c96d5904f7c558e419dc34541fab5b65f1a751b7c57e905890f83aefd1'
+TITLE = 'a3acb44c05bef90364bd0fd4375a3ccdcfb2c94438bbf912c0cd1ebd976d3ca7'
+HOST = 'c6637c8b419c588720582e33e93f54ccc859ec251af6202140d30f24f4a3f96e'
 CHILD = '88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05'
 BEAM_DXVK = '7dbaf33109a81cbde29870202d5b126a30d1b26ec4e93440d7e2463bf5a7165a'
 MODULES = {
     'x86_64-unix/ntdll.prx': ('1a2a885faec7c48491e65d6fbd2dfd86abf58fe4ce04744f95b060822d526bda', 919090),
     'x86_64-unix/ntdll.prx.elf': ('63f4297bb813330e277a1d94928778e795a555527c5a5988c452132c64a923f7', 1046716),
-    'x86_64-unix/wineserver.prx': ('b32a43facaaa5b40c159c72eb577f4874507ee12b30d11cdb03db32c36af1154', 805083),
-    'x86_64-unix/wineps5.prx': ('146839f9ad26307c483f6b382781f71f7538a3982149c28ccc93da5a0264ee76', 49299),
+    'x86_64-unix/wineserver.prx': ('eb74c9b62f744f88ee965b30c2a34158f72bc2b9905c6b813853b603d4472ccc', 805515),
+    'x86_64-unix/wineps5.prx': ('fb0811205f6c06ef12eab6a672467d0d2d568d70e807ea7a6ecd03ba0d6d76af', 49331),
     'x86_64-unix/libvulkan.prx': ('a080bcb011b707807a796198c695ee8627d4685dcdbd4b3a9bf33ae0ef01099c', 24730172),
     'x86_64-windows/mf.dll': ('ea40c70f56d758c92bb9320ab95298b350dcf2544aaa12d8e045186851efcf40', 3420016),
     'x86_64-windows/resampledmo.dll': ('ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76', 2672013),
@@ -48,7 +48,7 @@ class Runtime43(unittest.TestCase):
         self.assertEqual([p['file'][:4] for p in entries], [f'{n:04d}' for n in range(144, 160)])
         for entry in entries:
             self.assertEqual(entry['sha256'], digest(PATCHES / entry['file']))
-        self.assertIn('305 patches, 5f42c09c', wine['checks']['runtime_' + VERSION]['wine_series'])
+        self.assertIn('305 patches, 98fb7363', wine['checks']['runtime_' + VERSION]['wine_series'])
         if current:
             for name, (sha, size) in MODULES.items():
                 self.assertEqual((wine['modules_sha256'][name], wine['modules_size'][name]), (sha, size), name)

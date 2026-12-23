@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "9d1586371f3a1c0c7184d70b61e3375636958e5b989e3a8a2c43e6f3a2c18e22",
-    "eboot_build_id": "261f0d6d74b8a6bb42c6b5c10defd94393777a8f",
+    "eboot_sha256": "a3acb44c05bef90364bd0fd4375a3ccdcfb2c94438bbf912c0cd1ebd976d3ca7",
+    "eboot_build_id": "4ca632804d5be24425dd7887a43f042a56d429f4",
     "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1066,7 +1066,7 @@
       },
       {
         "file": "0159-ps5pcgl-sound-keeps-its-time-while-the-server-lists-.patch",
-        "sha256": "fe2cd7edab74ebcadf006bc76c082484d98e33c7b3b494ff14fb2a46bd9bcc0e",
+        "sha256": "08d2298b86adca6fbffa679e74e6cf7652d8e9564d86b2c6d6ac5894173c2c4f",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: sound keeps its time while the server lists folders",
         "capabilities": []
       }
@@ -1559,7 +1559,7 @@
     ],
     "wine_series": {
       "patches": 305,
-      "sha256": "5f42c09c52b982b49eb9b878f31308ee8a411a4ff3de4f74681ce96ae08dcc30",
+      "sha256": "98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1987,7 +1987,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "b32a43facaaa5b40c159c72eb577f4874507ee12b30d11cdb03db32c36af1154",
+      "x86_64-unix/wineserver.prx": "eb74c9b62f744f88ee965b30c2a34158f72bc2b9905c6b813853b603d4472ccc",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -2031,7 +2031,7 @@
       "x86_64-windows/ucrtbase.dll": "a6316cc50553e621fca5c73343579776a101818002dc94e2a92398b4c5a58fee",
       "i386-windows/ucrtbase.dll": "367b44359ee1f744095f0ed3c04a56d2c328e2cafc37981fbb078454ace06e45",
       "x86_64-windows/wow64.dll": "2f8abf54f7652ecba216edde2989ca09a1f0845597e5a98049a5a163499b9d1c",
-      "x86_64-unix/wineps5.prx": "146839f9ad26307c483f6b382781f71f7538a3982149c28ccc93da5a0264ee76",
+      "x86_64-unix/wineps5.prx": "fb0811205f6c06ef12eab6a672467d0d2d568d70e807ea7a6ecd03ba0d6d76af",
       "x86_64-unix/libvulkan.prx": "a080bcb011b707807a796198c695ee8627d4685dcdbd4b3a9bf33ae0ef01099c",
       "x86_64-windows/dinput.dll": "471273df0bc6f872c93e6db17f6778a8bc1bbaed6a104f3a23da04682d2930fd",
       "i386-windows/dinput.dll": "3d24d96c721fa565bbfb965ed88315a80ab667a1ed4b52721df818654acfb879",
@@ -2149,7 +2149,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 805083,
+      "x86_64-unix/wineserver.prx": 805515,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2193,7 +2193,7 @@
       "x86_64-windows/ucrtbase.dll": 5071362,
       "i386-windows/ucrtbase.dll": 3951276,
       "x86_64-windows/wow64.dll": 1588722,
-      "x86_64-unix/wineps5.prx": 49299,
+      "x86_64-unix/wineps5.prx": 49331,
       "x86_64-unix/libvulkan.prx": 24730172,
       "x86_64-windows/dinput.dll": 1792176,
       "i386-windows/dinput.dll": 1506822,
@@ -2534,7 +2534,7 @@
       "runtime_0.2.0-ps5pcgl.43": {
         "date": "2026-12-23",
         "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning); fork 0145-0152: BeamNG direct memory made of pieces; 0153-0154: Spyro videos (resampledmo, mf); 0155-0156: BeamNG x64 DXVK, CEF refusals; 0157: image code on first use; 0158 with RADV 0017-0021: buffers made of several ranges; 0159: sound queue, small folder scans in turns",
-        "wine_series": "305 patches, 5f42c09c52b982b49eb9b878f31308ee8a411a4ff3de4f74681ce96ae08dcc30",
+        "wine_series": "305 patches, 98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55",
         "repinned": "2026-12-23: the title and module pins moved with fork 0145-0159 under the same number (the user's decision for app 1.4.8); .43 was only ever on the developer's console, never published"
       }
     },

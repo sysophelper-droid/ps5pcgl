@@ -85,6 +85,6 @@ int main(int argc, char **argv)
     }
     printf("held %lld ms of 3000, worst %lld us, over a grain %u of %u ticks, changes %d %d %d %d\n", held / 1000, worst, over, ticks, d[0].changes, d[1].changes, d[2].changes, d[3].changes);
     for (int i = 0; i < 4; i++) assert(d[i].changes == 1);
-    if (!strcmp(argv[2], "after")) assert(worst < 5333 * 2 && over * 50 < ticks); else assert(over > 5);
+    if (!strcmp(argv[2], "after")) assert(worst < 5333 && !over); else assert(over > 5);
     return 0;
 }

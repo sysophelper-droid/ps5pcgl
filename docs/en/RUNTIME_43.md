@@ -47,7 +47,7 @@ Wine's server scanned folders under 4096 entries in one go and again after eight
 takes about 10 ms, a grain of sound 5.33 ms. **This follows from the code and a model, it was not measured on the console.** In 3 s of the model
 the old code holds the server longer than a grain 79 times, the new one never.
 
-The protection works whatever the cause: the queue `PW_AUDIO_QUEUE` (4 grains, 21 ms) with a thread of the launcher. By default only in BeamNG's
+The protection works whatever the cause: the queue `PW_AUDIO_QUEUE` (up to 4 grains, 21 ms) with a thread of the launcher. The lead grows one grain at a time and a short sound plays without waiting for the next. By default only in BeamNG's
 profile; `PW_AUDIO_QUEUE=0` turns it off. To look for in the log:
 
 - `PW_WINE64 audio_queue … dry= late= port_max_us=`: an empty queue, late grains from the mixer and the port's own time.

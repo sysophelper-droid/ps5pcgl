@@ -47,7 +47,7 @@ Serwer Wine przeglądał foldery poniżej 4096 pozycji w całości i powtarzał 
 trwa ok. 10 ms, a jedna porcja dźwięku 5,33 ms. **To wniosek z kodu i modelu, bez pomiaru na konsoli.** Na modelu w 3 s stary kod
 blokuje serwer dłużej niż porcja 79 razy, nowy ani razu.
 
-Osłona działa niezależnie od przyczyny: kolejka `PW_AUDIO_QUEUE` (4 porcje, 21 ms) z wątkiem launchera. Domyślnie tylko w profilu BeamNG,
+Osłona działa niezależnie od przyczyny: kolejka `PW_AUDIO_QUEUE` (do 4 porcji, 21 ms) z wątkiem launchera. Zapas rośnie po jednej porcji, krótki dźwięk gra bez czekania na następny. Domyślnie tylko w profilu BeamNG,
 `PW_AUDIO_QUEUE=0` wyłącza. Do sprawdzenia w logu:
 
 - `PW_WINE64 audio_queue … dry= late= port_max_us=`: puste kolejki, spóźnienia miksera i czas samego portu.
