@@ -670,17 +670,19 @@ class RuntimeFetchTests(unittest.TestCase):
         for path in deferred: self.assertTrue(path.exists())
 
     def test_only_worker_resumes_live_and_trash_after_commit_and_downgrade(self):
+        def near(n):   # the release n numbers from the pinned one
+            family, number = VERSION.rsplit('.', 1); return f'{family}.{int(number) + n}'
         self.assertEqual(self.cached_install()['rc'], 0)
-        keep = self.live_pair('0.2.0-ps5pcgl.40') + self.live_pair('0.2.0-ps5pcgl.42')
-        remove = self.live_pair('0.2.0-ps5pcgl.38')
-        for v in ['0.2.0-ps5pcgl.39', '0.2.0-ps5pcgl.42', VERSION, OLD, '0.2.0-ps5pcgl.40',
-                  '0.2.0-ps5pcgl.43', '0.2.0-ps5pcgl.44', '0.2.0-ps5pcgl.38-extra']:
+        keep = self.live_pair(near(-1)) + self.live_pair(near(1))
+        remove = self.live_pair(near(-3))
+        for v in [near(-2), near(1), VERSION, OLD, near(-1),
+                  near(2), near(3), near(-3) + '-extra']:
             for path in [self.runtime / f'.trash-pw-{v}', self.runtime / f'runtime/template/.trash-template-{v}']:
                 path.mkdir(); (path / 'rest').write_bytes(b'123')
-                (remove if v in ['0.2.0-ps5pcgl.39', '0.2.0-ps5pcgl.42'] else keep).append(path)
-        (self.runtime / '.kept-pw-0.2.0-ps5pcgl.43').mkdir()
+                (remove if v in [near(-2), near(1)] else keep).append(path)
+        (self.runtime / ('.kept-pw-' + near(2))).mkdir()
         title = self.data / 'PPSA99995'; title.mkdir(parents=True)
-        (title / MANIFEST).write_text('{"version":"0.2.0-ps5pcgl.44"}')
+        (title / MANIFEST).write_text(json.dumps({'version': near(3)}))
         for mode in [0, 1]:  # main's pre-frame status, manual full status
             self.assertEqual(self.status(mode)['state'], OK)
             for path in remove: self.assertTrue(path.exists())
