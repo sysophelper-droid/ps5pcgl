@@ -312,8 +312,8 @@ class UiScreensTests(unittest.TestCase):
         result = self.run_harness("settings-labels")
         self.assertEqual(result["groups"], 5, result)
         # Ogólne 6 (1.4.5: + Podświetlenie pada), Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne
-        # ustawienia gier 7 (1.4.4: + Wyjście 120 Hz), Runtime: state + repair, Aplikacja: version, state, check, rollback, test channel
-        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (6, 10, 7, 2, 5), result)
+        # ustawienia gier 7 (1.4.4: + Wyjście 120 Hz), Runtime: state + repair, Aplikacja: version, state, check, rollback
+        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (6, 10, 7, 2, 4), result)
         self.assertEqual(result["accounts"], 6, result)
         self.assertGreaterEqual(result["account_values"], 3, result)
         self.assertEqual((result["missing"], result["help_missing"]), (0, 0), result)

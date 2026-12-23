@@ -494,10 +494,10 @@ int ui_favorites_name(const char *steam_id, char out[40]);
 /* UI preferences file (24 bytes): "PS5UIPR1", u32 version @8, u32
  * default_target @12, u8 renderer @16, u8 tiles @17, u8 language @18 (version
  * 2; 0 in version 1), u8 @19 (0 before version 3; v3: sync_start 0/1; v4: bit 0
- * sync_start, bit 1 sgdb_covers; v5: bit 2 show_dlc_tab; v6: bit 3 sounds_off; v7: bit 4 update_test), u32 CRC-32 of bytes 0..19
+ * sync_start, bit 1 sgdb_covers; v5: bit 2 show_dlc_tab; v6: bit 3 sounds_off; v7: bit 4, the test channel of 1.4.0-1.4.7, ignored), u32 CRC-32 of bytes 0..19
  * @20 (little endian). encode writes the lowest version holding the values (older builds
- * keep reading the file): 1, 2 with a language, 3 with sync_start, 4 with sgdb_covers, 5 with show_dlc_tab, 6 with sounds_off,
- * 7 with update_test. decode: 0 ok, -1
+ * keep reading the file): 1, 2 with a language, 3 with sync_start, 4 with sgdb_covers, 5 with show_dlc_tab, 6 with sounds_off.
+ * decode: 0 ok, -1
  * errno EINVAL (corrupt, out-of-range values) / ENOTSUP (newer version).
  * state is not stored. */
 int ui_prefs_encode(const UiPrefs *prefs, unsigned char out[UI_PREFS_FILE_SIZE]);

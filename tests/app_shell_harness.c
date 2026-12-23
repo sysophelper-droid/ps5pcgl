@@ -576,13 +576,11 @@ int main(int argc,char **argv)
         nav_focus(&n,1);a=press2(NAV_ACCEPT);assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_RUNTIME&&!shell.confirm_repair);
         press2(NAV_BACK);assert(n.view==NAV_SETTINGS_GROUP&&n.exit_choice==1);
         press2(NAV_BACK);
-        /* Aplikacja: version, update state, then check / test channel (a value row: cross and left/right toggle it) */
+        /* Aplikacja: version, update state, then check */
         open_group(APP_GROUP_APP);
-        assert(shell.items[0].item==APP_ITEM_SET_VERSION&&shell.items[1].item==APP_ITEM_SET_UPDATE&&has_item(APP_ITEM_UPD_CHECK)==2&&has_item(APP_ITEM_UPD_TEST)>2);
+        assert(shell.items[0].item==APP_ITEM_SET_VERSION&&shell.items[1].item==APP_ITEM_SET_UPDATE&&has_item(APP_ITEM_UPD_CHECK)==2);
         assert(!strcmp(app_shell_item_label(&shell,&model,0,value,sizeof(value)),"Wersja aplikacji")&&!strcmp(value,"0.0.0-dev (build host)"));
         a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_SETTINGS_GROUP);
-        focus_item(APP_ITEM_UPD_TEST);a=press2(NAV_RIGHT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST&&a.intents[0].value==1);
-        a=press2(NAV_ACCEPT);assert(a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST);
         focus_item(APP_ITEM_UPD_CHECK);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_SYSTEM&&n.view==NAV_SETTINGS_GROUP);
         press2(NAV_BACK);press2(NAV_BACK);assert(n.view==NAV_MENU);
         /* Konta: each account with its download servers under it (with the update service); the servers open NAV_CDN of that provider */
@@ -2041,14 +2039,10 @@ int main(int argc,char **argv)
         snprintf(y->notes,sizeof(y->notes),"Line one\nLine two");
         open_group(APP_GROUP_APP);tick2(0,1);
         assert(has_item(APP_ITEM_SET_VERSION)==0&&has_item(APP_ITEM_SET_UPDATE)==1&&has_item(APP_ITEM_UPD_CHECK)==2&&has_item(APP_ITEM_UPD_INSTALL)==3&&
-               has_item(APP_ITEM_UPD_ROLLBACK)==4&&has_item(APP_ITEM_UPD_TEST)==5&&shell.item_count==6);
+               has_item(APP_ITEM_UPD_ROLLBACK)==4&&shell.item_count==5);
         assert(!strcmp(app_shell_item_label(&shell,&model,1,v,sizeof(v)),"Aktualizacja aplikacji")&&!strcmp(v,"Dostępna 1.3.1"));
         assert(!strcmp(app_shell_item_label(&shell,&model,3,v,sizeof(v)),"Zainstaluj 1.3.1")&&!strcmp(app_shell_item_label(&shell,&model,4,v,sizeof(v)),"Przywróć 1.2.21"));
-        assert(!strcmp(app_shell_item_label(&shell,&model,5,v,sizeof(v)),"Kanał testowy")&&!strcmp(v,"Nie"));
         focus_item(APP_ITEM_UPD_CHECK);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,0));
-        model.prefs.update_test=1;a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].value==UI_SYS_CMD(UI_SYS_CMD_CHECK,1));
-        focus_item(APP_ITEM_UPD_TEST);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_PREF_UPDATE_TEST&&a.intents[0].value==0);
-        model.prefs.update_test=0;
         focus_item(APP_ITEM_UPD_INSTALL);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONFIRM&&shell.confirm_kind==APP_CONFIRM_UPDATE_INSTALL&&!a.intent_count&&app_shell_list_count(&shell,&n,&model)==2);
         a=press2(NAV_ACCEPT);assert(n.view==NAV_SETTINGS_GROUP&&!a.intent_count);   /* "Nie" */

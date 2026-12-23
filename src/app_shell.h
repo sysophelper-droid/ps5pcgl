@@ -86,10 +86,10 @@ enum {
     APP_ITEM_PRESET_IMPORT, APP_ITEM_PRESET_APPLY, APP_ITEM_PRESET_UPDATE, APP_ITEM_PRESET_RENAME, APP_ITEM_PRESET_EXPORT,
     APP_ITEM_PRESET_DELETE, APP_ITEM_PRESET_TARGET, APP_ITEM_PRESET_FILE, APP_ITEM_PRESET_FILES_STATUS,
     /* 2026-12-13: Ustawienia "Runtime" (APP_MENU_RUNTIME: "Pobierz runtime", "Napraw (pełne sprawdzenie)", "Przerwij pobieranie") and
-     * "Aktualizacja aplikacji" (APP_MENU_UPDATE: "Sprawdź teraz", "Zainstaluj X", "Przywróć X", "Przerwij instalację", "Kanał testowy",
+     * "Aktualizacja aplikacji" (APP_MENU_UPDATE: "Sprawdź teraz", "Zainstaluj X", "Przywróć X", "Przerwij instalację",
      * "Uruchom ponownie teraz"); the failed launch screen offers "Pobierz runtime" when the runtime is missing */
     APP_ITEM_SET_RUNTIME, APP_ITEM_SET_UPDATE, APP_ITEM_RT_DOWNLOAD, APP_ITEM_RT_REPAIR, APP_ITEM_RT_CANCEL,
-    APP_ITEM_UPD_CHECK, APP_ITEM_UPD_INSTALL, APP_ITEM_UPD_ROLLBACK, APP_ITEM_UPD_CANCEL, APP_ITEM_UPD_TEST, APP_ITEM_UPD_RESTART,
+    APP_ITEM_UPD_CHECK, APP_ITEM_UPD_INSTALL, APP_ITEM_UPD_ROLLBACK, APP_ITEM_UPD_CANCEL, APP_ITEM_UPD_RESTART,
     APP_ITEM_LAUNCH_RUNTIME,
     APP_ITEM_SET_CDN,
     APP_ITEM_OFFLINE, APP_ITEM_OFFLINE_SCAN, APP_ITEM_OFFLINE_FILE, APP_ITEM_OFFLINE_STATUS,

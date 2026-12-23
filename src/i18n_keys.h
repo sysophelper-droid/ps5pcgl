@@ -8,7 +8,6 @@ enum {
     I18N_ACCOUNTS_CDN_INFO,   /* accounts.cdn_info */
     I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON,   /* app.update.confirm.install.button */
     I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,   /* app.update.confirm.install.current */
-    I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT_TEST,   /* app.update.confirm.install.current_test */
     I18N_APP_UPDATE_CONFIRM_INSTALL_NO_NOTES,   /* app.update.confirm.install.no_notes */
     I18N_APP_UPDATE_CONFIRM_INSTALL_TITLE,   /* app.update.confirm.install.title */
     I18N_APP_UPDATE_CONFIRM_RESTART_BODY,   /* app.update.confirm.restart.body */
@@ -28,22 +27,18 @@ enum {
     I18N_APP_UPDATE_ERROR_NETWORK,   /* app.update.error.network */
     I18N_APP_UPDATE_ERROR_OTHER,   /* app.update.error.other */
     I18N_APP_UPDATE_ERROR_SPACE,   /* app.update.error.space */
-    I18N_APP_UPDATE_EXTRA_STABLE,   /* app.update.extra.stable */
-    I18N_APP_UPDATE_EXTRA_TEST,   /* app.update.extra.test */
     I18N_APP_UPDATE_HELP,   /* app.update.help */
     I18N_APP_UPDATE_ITEM_CANCEL,   /* app.update.item.cancel */
     I18N_APP_UPDATE_ITEM_CHECK,   /* app.update.item.check */
     I18N_APP_UPDATE_ITEM_INSTALL,   /* app.update.item.install */
     I18N_APP_UPDATE_ITEM_RESTART,   /* app.update.item.restart */
     I18N_APP_UPDATE_ITEM_ROLLBACK,   /* app.update.item.rollback */
-    I18N_APP_UPDATE_ITEM_TEST,   /* app.update.item.test */
     I18N_APP_UPDATE_NOTICE_AVAILABLE,   /* app.update.notice.available */
     I18N_APP_UPDATE_NOTICE_CHANGED,   /* app.update.notice.changed */
     I18N_APP_UPDATE_NOTICE_FAILED,   /* app.update.notice.failed */
     I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED,   /* app.update.notice.restart_required */
     I18N_APP_UPDATE_ROW,   /* app.update.row */
     I18N_APP_UPDATE_VALUE_AVAILABLE,   /* app.update.value.available */
-    I18N_APP_UPDATE_VALUE_AVAILABLE_TEST,   /* app.update.value.available_test */
     I18N_APP_UPDATE_VALUE_CHECKING,   /* app.update.value.checking */
     I18N_APP_UPDATE_VALUE_CURRENT,   /* app.update.value.current */
     I18N_APP_UPDATE_VALUE_FAILED,   /* app.update.value.failed */

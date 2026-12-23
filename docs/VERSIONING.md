@@ -45,28 +45,21 @@ Do wydania kolejne kompilacje testowe zachowują numery aplikacji i runtime’u.
 3. `packaging/sce_sys/param.json`: `contentVersion` tej wersji (`1.4.0` → `01.004.000`) — katalogi czytają go z repozytorium
    przy tagu wydania ([RELEASE.md](RELEASE.md)); `tests.test_update` nie przejdzie, gdy różni się od `VERSION`. Build i tak
    wpisuje `contentVersion` z `VERSION`.
-4. `python3 scripts/native_app.py release` — archiwum `dist/release/PPSA99587-X.Y.Z.zip` (wydanie wstępne: `--prerelease` →
-   `PPSA99587-X.Y.Z-test.zip`, §4) do wydania na GitHubie (pakiet `.pkg` nie startuje, [PACKAGING.md](PACKAGING.md)); dla własnej konsoli `update` jak dotąd.
+4. `python3 scripts/native_app.py release` — archiwum `dist/release/PPSA99587-X.Y.Z.zip` do wydania na GitHubie (pakiet `.pkg` nie startuje, [PACKAGING.md](PACKAGING.md)); dla własnej konsoli `update` jak dotąd.
 
-## 4. Kanały wydań na GitHubie
+## 4. Jeden kanał wydań
 
-Decyzja użytkownika z 2026-12-13 (od 1.3.0). Aplikacja wybiera aktualizację według [APP_UPDATE.md](APP_UPDATE.md): kanał
-stabilny widzi tylko wydania zwykłe, kanał testowy (Ustawienia → Aplikacja → Kanał testowy; do 1.4.2 w menu „Aktualizacja aplikacji”) także wydania
-wstępne; zawsze wygrywa najwyższa wersja wyższa od zainstalowanej.
+Decyzja użytkownika z 2026-12-23 (od 1.4.8): każde wydanie jest zwykłym wydaniem GitHuba oznaczonym „Latest”. Nie ma wydań wstępnych ani
+kanału testowego. Aplikacja proponuje najwyższą wersję wyższą od zainstalowanej ([APP_UPDATE.md](APP_UPDATE.md)).
 
-| Kanał | Wydanie GitHub | Numer | Przykład |
-| --- | --- | --- | --- |
-| Testowy (codzienne aktualizacje) | prerelease, nie „Latest” | PATCH + 1 | 1.3.1, 1.3.2, 1.3.3 … |
-| Stabilny | zwykłe wydanie, „Latest” | MINOR + 1, PATCH = 0 | 1.4.0, potem 1.5.0 |
+| Zmiana | Numer | Przykład |
+| --- | --- | --- |
+| Poprawki i drobne zmiany | PATCH + 1 | 1.4.8, 1.4.9 |
+| Nowe funkcje | MINOR + 1, PATCH = 0 | 1.5.0 |
 
-- Po wydaniu stabilnym `X.Y.0` kolejne wydania wstępne to `X.Y.1`, `X.Y.2` … aż do następnego stabilnego `X.(Y+1).0`.
-- Konsola z kanałem testowym dostaje też każde wydanie stabilne (jest wyższe od ostatniego wstępnego).
-- Tag `vX.Y.Z`, nigdy `latest` w nazwie; każde wydanie ma nowy tag i nowy plik ([RELEASE.md](RELEASE.md)). Zasób wydania
-  stabilnego: `PPSA99587-X.Y.Z.zip` (`native_app.py release`); wydania wstępnego: `PPSA99587-X.Y.Z-test.zip`
-  (`native_app.py release --prerelease`, od 1.4.0; `v1.3.1` przemianowany). Powód: bot katalogu ProsperoStore proponuje
-  przejście na najnowsze wydanie **łącznie z wydaniami wstępnymi** i szuka zasobu o nazwie z katalogu ze zmienioną wersją
-  (`PPSA99587-1.3.0.zip` → `PPSA99587-<nowa>.zip`) — inna nazwa sprawia, że wersja testowa nigdy nie trafia do katalogu.
-  Aplikacja na kanale testowym przyjmuje oba (`-test` pierwszy), wydanie stabilne tylko bez `-test`
-  ([APP_UPDATE.md](APP_UPDATE.md) §2).
-- Publikacja wydania wstępnego: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; stabilnego:
-  `gh release edit vX.Y.0 --draft=false --latest`.
+- Tag `vX.Y.Z`, nigdy `latest` w nazwie; każde wydanie ma nowy tag i nowy plik `PPSA99587-X.Y.Z.zip` (`native_app.py release`,
+  [RELEASE.md](RELEASE.md)).
+- Publikacja: `gh release edit vX.Y.Z --draft=false --latest`. Wydania runtime'u: zwykłe, z `--latest=false`.
+- Najpierw runtime, potem aplikacja: aplikacja pobiera przypięty runtime zaraz po starcie.
+- **Starsze wersje:** 1.3.0–1.4.7 widzą zwykłe wydanie na obu kanałach, więc zaproponują 1.4.8. Wydania 1.3.1–1.4.7 z zasobem `-test` zostają
+  na GitHubie jako wstępne. Od 1.4.8 aplikacja ich nie proponuje, a zapisany wybór kanału testowego pomija.

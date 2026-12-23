@@ -47,8 +47,8 @@ documentation writes `$PS5_HOST` and `$LOG_HOST` instead of addresses.
   it the icon `packaging/sce_sys/icon0.png` (512×512 PNG, the bytes of `render_icon` in `scripts/native_app.py`);
   `tests.test_update` guards both, and `native_app.py release` stops when they drift apart.
 - The catalogue bot proposes moving to the newest release, **prereleases included**, looking for the asset named like the
-  listed one with the version changed (`PPSA99587-1.3.0.zip` → `PPSA99587-<new>.zip`). Prereleases therefore carry the asset
-  `PPSA99587-X.Y.Z-test.zip` (`native_app.py release --prerelease`), stable releases `PPSA99587-X.Y.Z.zip`
+  listed one with the version changed (`PPSA99587-1.3.0.zip` → `PPSA99587-<new>.zip`). Since 1.4.8 every release is a regular one
+  with the asset `PPSA99587-X.Y.Z.zip`; up to 1.4.7 prereleases had `PPSA99587-X.Y.Z-test.zip`
   ([VERSIONING.md](VERSIONING.md) §4).
 
 ## Before the first release

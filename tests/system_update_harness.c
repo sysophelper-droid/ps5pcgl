@@ -151,7 +151,7 @@ int main(void)
     CHECK(system_update_command(UI_SYS_CMD(UI_SYS_CMD_STARTUP, 1)) == 0, 10);
     s = wait_idle();
     CHECK(s.rt_state == UI_RTF_MISSING && s.up_state == UI_UPD_AVAILABLE && !strcmp(s.up_version, "1.3.1") && !strcmp(s.up_sha256, sha) &&
-          !strcmp(s.up_current, "1.3.0") && s.up_prerelease == 1 && s.up_found_seq == 1 && !s.up_prev[0] && check_channel == 1 && check_force == 0, 12);
+          !strcmp(s.up_current, "1.3.0") && s.up_found_seq == 1 && !s.up_prev[0] && check_channel == 1 && check_force == 0, 12);
     CHECK(strlen(s.notes) == UI_UPD_NOTES_BYTES - 2 && s.notes[UI_UPD_NOTES_BYTES - 3] == 'a', 13);   /* the 2-byte letter did not fit */
     CHECK(status_mode == RUNTIME_FETCH_STARTUP && emitted(1101) && emitted(1120), 14);
     CHECK(atomic_load(&base_starts) == 1, 15);   /* O11: the start-up check starts the base layer job */

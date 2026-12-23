@@ -54,8 +54,8 @@ in the app build. The runtime belongs to the launcher title and uses the launche
 ## App updates
 
 The app checks GitHub Releases at startup and from **Settings → Application**. Use that group to install an available
-update or roll back to the previous app version after an update. Stable releases are the default. Enable **Test channel**
-in the same group to include prereleases.
+update or roll back to the previous app version after an update. Every release is a regular one;
+there is no separate test channel from 1.4.8 on.
 
 ## Game compatibility
 

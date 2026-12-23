@@ -14,7 +14,7 @@ pobiera nowszą wersję, podmienia swój folder z kopią do wycofania i uruchami
 [RUNTIME_FETCH.md](RUNTIME_FETCH.md).
 
 W UI (opis ogólny; integracja jeszcze się zmienia): sprawdzenie przy starcie i na żądanie w Ustawieniach (wiersz
-„Aktualizacja aplikacji”: wersja, notatki, instalacja, przywrócenie poprzedniej wersji), przełącznik kanału testowego,
+„Aktualizacja aplikacji”: wersja, notatki, instalacja, przywrócenie poprzedniej wersji),
 po instalacji albo przywróceniu — ponowne uruchomienie aplikacji (`sceSystemServiceLoadExec("/app0/eboot.bin",
 "updated=1")`).
 
@@ -24,7 +24,7 @@ po instalacji albo przywróceniu — ponowne uruchomienie aplikacji (`sceSystemS
 | --- | --- |
 | Źródło | `GET https://api.github.com/repos/<owner>/<repo>/releases?per_page=10` (nigdy `latest`), bez logowania, odpowiedź do 2 MiB |
 | Wersje robocze | pomijane (`draft`) |
-| Prerelease | tylko na kanale testowym (`APP_UPDATE_CHANNEL_TEST`) |
+| Prerelease | pomijane. Od 1.4.8 aplikacja używa wyłącznie `APP_UPDATE_CHANNEL_STABLE`; kod wyboru z kanałem testowym został z 1.4.7 |
 | Tag | dokładnie `vX.Y.Z` (bez zer wiodących; MAJOR ≤ 99, MINOR/PATCH ≤ 999 — [VERSIONING.md](VERSIONING.md)); musi być wyższy od zainstalowanej wersji |
 | Zasób | wydanie zwykłe: tylko `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip` (pierwszy), a gdy go nie ma — `PPSA99587-X.Y.Z.zip` (wydania sprzed 1.4.0); uszkodzony zasób `-test` nie jest zastępowany drugim; stan `uploaded`, rozmiar do 512 MiB |
 | Suma | pole `digest` = `sha256:<hex>` z API; brak albo zły format → wydanie odrzucone (`APP_UPDATE_E_DIGEST`) |
@@ -163,6 +163,4 @@ Etapy (`APP_UPDATE_STAGE_*`): 1 sprawdzenie, 2 pobieranie, 3 rozpakowanie, 4 kon
 3. Wydanie GitHuba: tag `vX.Y.Z`, zasób `PPSA99587-X.Y.Z.zip` (prerelease: `PPSA99587-X.Y.Z-test.zip`; GitHub sam liczy `digest`), notatki po angielsku (aplikacja
    pokaże pierwsze 2 KiB czystego tekstu). Runtime przypięty w tym buildzie musi być już opublikowany
    ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §10).
-4. **Wersja testowa:** to samo z kolejną wersją (np. `1.4.1`) z `--prerelease`, oznaczoną jako **prerelease** — widzą ją tylko
-   konsole z włączonym kanałem testowym. Wydanie stabilne to zawsze nowa wersja MINOR (`X.(Y+1).0`) z nazwą bez `-test`
-   (kanał stabilny nie przyjmie zasobu `-test`, [VERSIONING.md](VERSIONING.md) §4).
+4. Wydanie jest zwykłe i oznaczone „Latest”. Wydań wstępnych od 1.4.8 nie robimy ([VERSIONING.md](VERSIONING.md) §4).

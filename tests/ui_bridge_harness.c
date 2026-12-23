@@ -1068,7 +1068,7 @@ static int app_language(void)
 }
 static int prefs(void)
 {
-    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
+    UiPrefs in = {STORAGE_ID_USB(1), UI_RENDERER_CPU, UI_TILES_AFTER_INSTALL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, out;
     perf_present = 0;
     unsigned char data[UI_PREFS_FILE_SIZE];
     CHECK(!ui_prefs_encode(&in, data) && !memcmp(data, UI_PREFS_MAGIC, 8), 200);
@@ -1143,16 +1143,14 @@ static int prefs(void)
         c = ~c; data[20] = (unsigned char)c; data[21] = (unsigned char)(c >> 8); data[22] = (unsigned char)(c >> 16); data[23] = (unsigned char)(c >> 24);
         CHECK(ui_prefs_decode(data, sizeof(data), &out) && errno == EINVAL, 2857);
     }
-    {   /* 2026-12-13: version 7 only with the app update's "Kanał testowy" on (byte 19 bit 4); older files: releases only */
-        UiPrefs test = in; test.update_test = 1;
-        CHECK(!ui_prefs_encode(&test, data) && get_u32(data + 8) == 7 && data[19] == 16, 2860);
-        CHECK(!ui_prefs_decode(data, sizeof(data), &out) && out.update_test == 1 && !out.sounds_off, 2861);
-        test.sounds_off = test.show_dlc_tab = 1;
-        CHECK(!ui_prefs_encode(&test, data) && get_u32(data + 8) == 7 && data[19] == 28 && !ui_prefs_decode(data, sizeof(data), &out) &&
-              out.update_test == 1 && out.sounds_off == 1 && out.show_dlc_tab == 1, 2862);
-        UiPrefs v6 = in; v6.sounds_off = 1;
-        CHECK(!ui_prefs_encode(&v6, data) && get_u32(data + 8) == 6 && !ui_prefs_decode(data, sizeof(data), &out) && !out.update_test, 2863);
-        test.update_test = 2; CHECK(ui_prefs_encode(&test, data) && errno == EINVAL, 2864);
+    {   /* 1.4.8: a file of 1.4.0-1.4.7 with "Kanał testowy" on (version 7, byte 19 bit 4) loads with its other settings; never written again */
+        UiPrefs old = in; old.sounds_off = old.show_dlc_tab = 1;
+        CHECK(!ui_prefs_encode(&old, data) && get_u32(data + 8) == 6 && data[19] == 12, 2860);
+        data[8] = 7; data[19] |= 16; uint32_t crc = 0xffffffffu;
+        for (int i = 0; i < 20; ++i) { crc ^= data[i]; for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u))); }
+        crc = ~crc; data[20] = (unsigned char)crc; data[21] = (unsigned char)(crc >> 8); data[22] = (unsigned char)(crc >> 16); data[23] = (unsigned char)(crc >> 24);
+        CHECK(!ui_prefs_decode(data, sizeof(data), &out) && out.sounds_off == 1 && out.show_dlc_tab == 1, 2861);
+        CHECK(!ui_prefs_encode(&out, data) && get_u32(data + 8) == 6 && data[19] == 12, 2862);
         /* bit 4 in a v6 file, or byte 19 above 31 in v7 (valid CRC): corrupt */
         for (int v = 6; v <= 7; ++v) {
             CHECK(!ui_prefs_encode(&in, data), 2865);
@@ -1169,9 +1167,9 @@ static int prefs(void)
         CHECK(!ui_prefs_decode(data, sizeof(data), &out) && !out.fps_limit && !out.hud_corner && !out.hud_small, 2871);
         CHECK(!ui_prefs_perf_encode(&perf, data) && !memcmp(data, UI_PREFS_PERF_MAGIC, 8) && get_u32(data + 8) == 1 && data[12] == UI_FPS_LIMIT_40 &&
               data[13] == UI_HUD_BOTTOM_RIGHT && data[14] == 1 && !data[15] && !data[19], 2872);
-        UiPrefs onto = in; onto.update_test = 1; onto.language = 3;
+        UiPrefs onto = in; onto.language = 3;
         CHECK(!ui_prefs_perf_decode(data, sizeof(data), &onto) && onto.fps_limit == UI_FPS_LIMIT_40 && onto.hud_corner == UI_HUD_BOTTOM_RIGHT &&
-              onto.hud_small == 1 && onto.update_test == 1 && onto.language == 3 && onto.renderer == UI_RENDERER_CPU, 2873);
+              onto.hud_small == 1 && onto.language == 3 && onto.renderer == UI_RENDERER_CPU, 2873);
         UiPrefs keep = in;
         unsigned char bad[UI_PREFS_FILE_SIZE];
         for (int k = 0; k < 7; ++k) {   /* corrupt, newer, short, foreign: refused, nothing set */
@@ -2511,12 +2509,6 @@ static int system_jobs(void)
     CHECK(m->notice == UI_NOTICE_NO_SPACE, 50167);
     clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(m->notice == UI_NOTICE_NONE, 50168);
-    /* "Kanał testowy" is saved with the other preferences (ui-prefs.bin v7) and later checks use channel 1. */
-    UiIntent test = {UI_INTENT_PREF_UPDATE_TEST, 0, 1};
-    CHECK(ui_bridge_intent(b, &test, clock_ms) == 0 && ui_bridge_model(b)->prefs.update_test == 1, 5017);
-    m = settle(b, 0, 12, 0);
-    CHECK(prefs_present && get_u32(prefs_data + 8) == 7 && (prefs_data[19] & 16u), 5018);
-    test.value = 2; CHECK(ui_bridge_intent(b, &test, clock_ms) == -1 && errno == EINVAL, 5019);
     /* A cancel: no notice for the request, one "cancelled" from the job's result; no "failed" notice beside it. */
     clock_ms += UI_NOTICE_MS + 1; m = frame_sync(b, 0, 12, 0, 0);
     CHECK(ui_bridge_intent(b, &rt, clock_ms) == 0, 5020);

@@ -987,7 +987,6 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         extra = i18n_text(m->system.rt_state == UI_RTF_OTHER ? I18N_RUNTIME_FETCH_EXTRA_OTHER : I18N_RUNTIME_FETCH_EXTRA_REPAIR);
     } else if (item == APP_ITEM_SET_UPDATE || (item >= APP_ITEM_UPD_CHECK && item <= APP_ITEM_UPD_RESTART)) {
         text = i18n_text(I18N_APP_UPDATE_HELP);
-        extra = i18n_text(m->prefs.update_test ? I18N_APP_UPDATE_EXTRA_TEST : I18N_APP_UPDATE_EXTRA_STABLE);
     }
 #ifdef APP_SHELL_LANGUAGE_ROW   /* app_shell.h with the "Język gier" row (wave 4 integration) */
     else if (item == APP_ITEM_SET_LANGUAGE) {
@@ -1027,7 +1026,7 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         return;
     }
     if (item == APP_ITEM_SET_GROUP || item == APP_ITEM_SET_GAME_UPDATES || item == APP_ITEM_OFFLINE ||
-        (item >= APP_ITEM_RT_DOWNLOAD && item <= APP_ITEM_UPD_RESTART && item != APP_ITEM_UPD_TEST)) {   /* opens a screen / runs an action */
+        (item >= APP_ITEM_RT_DOWNLOAD && item <= APP_ITEM_UPD_RESTART)) {   /* opens a screen / runs an action */
         UiHint act[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)},
                         {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, act, 3);

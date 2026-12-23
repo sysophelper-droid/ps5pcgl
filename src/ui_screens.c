@@ -1454,7 +1454,7 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
         snprintf(line, sizeof(line), "%s", title);
     } else if (install) {
         I18N_FORMAT(heading, sizeof(heading), I18N_APP_UPDATE_CONFIRM_INSTALL_TITLE, I18N_ARG_STR("version", s->confirm_version[0] ? s->confirm_version : y->up_version));
-        I18N_FORMAT(line, sizeof(line), y->up_prerelease ? I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT_TEST : I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,
+        I18N_FORMAT(line, sizeof(line), I18N_APP_UPDATE_CONFIRM_INSTALL_CURRENT,
                     I18N_ARG_STR("current", y->up_current[0] ? y->up_current : PS5PCGL_VERSION));
         yes = I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
     } else if (kind == APP_CONFIRM_UPDATE_ROLLBACK) {

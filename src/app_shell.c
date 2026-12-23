@@ -178,8 +178,8 @@ static void push_runtime_items(AppShell *s,const UiModel *m)
     }
     if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);
 }
-/* "Aktualizacja aplikacji": check, install the version found, roll back to the backup, the interruption of a running install, the
- * test channel (a preference), restart after an install / rollback. */
+/* "Aktualizacja aplikacji": check, install the version found, roll back to the backup, the interruption of a running install,
+ * restart after an install / rollback. */
 static void push_update_items(AppShell *s,const UiModel *m)
 {
     const UiSysUpdate *y=&m->system;int job=y->up_state==UI_UPD_INSTALLING||y->up_state==UI_UPD_ROLLING_BACK;
@@ -189,7 +189,6 @@ static void push_update_items(AppShell *s,const UiModel *m)
         if(y->up_state==UI_UPD_AVAILABLE&&y->up_version[0])push(s,APP_ITEM_UPD_INSTALL,!y->busy);
         if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy);
     }
-    push(s,APP_ITEM_UPD_TEST,m->prefs.state==UI_PREFS_LOADED);
     if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
 }
 /* 1.4.3 UX round: the rows of one group of Ustawienia (accounts are on Konta only; "Diagnostyka zapisu" left Ustawienia). */
@@ -455,7 +454,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         NO_TEXT /* APP_ITEM_PRESET_FILE: the file */,NO_TEXT /* APP_ITEM_PRESET_FILES_STATUS */,
         I18N_RUNTIME_FETCH_ROW,I18N_APP_UPDATE_ROW,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_RUNTIME_FETCH_ITEM_REPAIR,I18N_RUNTIME_FETCH_ITEM_CANCEL,
         I18N_APP_UPDATE_ITEM_CHECK,NO_TEXT /* APP_ITEM_UPD_INSTALL: "Zainstaluj X" */,NO_TEXT /* APP_ITEM_UPD_ROLLBACK: "Przywróć X" */,
-        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_TEST,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_CDN_TITLE,
+        I18N_APP_UPDATE_ITEM_CANCEL,I18N_APP_UPDATE_ITEM_RESTART,I18N_RUNTIME_FETCH_ITEM_DOWNLOAD,I18N_CDN_TITLE,
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
@@ -619,7 +618,6 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
         else if(it->item==APP_ITEM_PLAY&&m&&play_runtime(s,m,value,capacity)){}   /* 1.4.3: the runtime job a start waits for */
         else if(it->item==APP_ITEM_SET_UPDATE&&m)app_shell_update_text(m,value,capacity);
-        else if(it->item==APP_ITEM_UPD_TEST&&m&&m->prefs.state!=UI_PREFS_LOADING)put(value,capacity,m->prefs.update_test?I18N_COMMON_YES:I18N_COMMON_NO);
         else if((it->item==APP_ITEM_RT_DOWNLOAD||it->item==APP_ITEM_LAUNCH_RUNTIME)&&m&&m->system.rt_zip){
             char size[32];app_shell_size_text(m->system.rt_zip,size);snprintf(value,capacity,"%s",size);}
         else if(it->item==APP_ITEM_SET_LANGUAGE&&m&&m->prefs.state!=UI_PREFS_LOADING)
@@ -820,7 +818,7 @@ void app_shell_update_text(const UiModel *m,char *out,size_t capacity)
     case UI_UPD_UNAVAILABLE:put(out,capacity,I18N_APP_UPDATE_VALUE_UNAVAILABLE);break;
     case UI_UPD_CHECKING:put(out,capacity,I18N_APP_UPDATE_VALUE_CHECKING);break;
     case UI_UPD_CURRENT:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_CURRENT,I18N_ARG_STR("version",y->up_current[0]?y->up_current:PS5PCGL_VERSION));break;
-    case UI_UPD_AVAILABLE:I18N_FORMAT(out,capacity,y->up_prerelease?I18N_APP_UPDATE_VALUE_AVAILABLE_TEST:I18N_APP_UPDATE_VALUE_AVAILABLE,I18N_ARG_STR("version",y->up_version));break;
+    case UI_UPD_AVAILABLE:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_AVAILABLE,I18N_ARG_STR("version",y->up_version));break;
     case UI_UPD_FAILED:case UI_UPD_JOB_FAILED:app_shell_system_error(y->up_error_class,y->up_error,reason,sizeof(reason));
         I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_FAILED,I18N_ARG_STR("reason",reason));break;
     case UI_UPD_INSTALLING:   /* APP_UPDATE_STAGE_DOWNLOAD (2) / UNPACK (3) with bytes; backup and swap without */
@@ -1535,11 +1533,10 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_RT_DOWNLOAD:case APP_ITEM_RT_REPAIR:   /* the same question as before a game (size, then "Pobierz" / "Napraw") */
         s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=item==APP_ITEM_RT_REPAIR;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;
     case APP_ITEM_RT_CANCEL:case APP_ITEM_UPD_CANCEL:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));break;
-    case APP_ITEM_UPD_CHECK:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CHECK,m&&m->prefs.update_test?1u:0u));break;
+    case APP_ITEM_UPD_CHECK:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CHECK,0));break;
     case APP_ITEM_UPD_INSTALL:   /* the question is bound to the update it shows (its token goes with the command) */
         if(m)install_question(s,n,&m->system);break;
     case APP_ITEM_UPD_ROLLBACK:s->confirm_kind=APP_CONFIRM_UPDATE_ROLLBACK;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;
-    case APP_ITEM_UPD_TEST:if(m)add_intent(a,UI_INTENT_PREF_UPDATE_TEST,0,m->prefs.update_test?0u:1u);break;
     case APP_ITEM_UPD_RESTART:s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;   /* always asked */
     default:break;
     }
@@ -1588,7 +1585,6 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_SET_COVERS:if(!dir)add_intent(a,UI_INTENT_COVERS_ALL,0,m->cover_bulk.state==UI_BULK_RUNNING?0u:1u);break;
     case APP_ITEM_SET_CACHE:if(!dir){s->confirm_kind=APP_CONFIRM_CLEAR_CACHE;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);}break;
     /* 1.4.3 UX round: "Runtime" / "Aktualizacja aplikacji" are state rows of their groups, their actions the rows under them */
-    case APP_ITEM_UPD_TEST:add_intent(a,UI_INTENT_PREF_UPDATE_TEST,0,m->prefs.update_test?0u:1u);break;
     case APP_ITEM_SET_GROUP:if(!dir&&it_index_ok(s,n)){s->settings_group=s->items[n->exit_choice].index;nav_open(n,NAV_SETTINGS_GROUP);}break;
     case APP_ITEM_SET_GAME_UPDATES:if(!dir){nav_open(n,NAV_UPDATES);nav_focus(n,0);}break;
     case APP_ITEM_ACCOUNT_CDN:if(!dir&&it_index_ok(s,n)){s->cdn_provider=s->items[n->exit_choice].index%CDN_PROVIDER_COUNT;nav_open(n,NAV_CDN);nav_focus(n,0);}break;
@@ -1992,7 +1988,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(b->exit_choice<s->item_count){
                 AppMenuItem it=s->items[b->exit_choice];
                 /* "Runtime" / "Aplikacja": the actions of the former menus (asked first where they were; the group stays open) */
-                if(it.item>=APP_ITEM_RT_DOWNLOAD&&it.item<=APP_ITEM_UPD_RESTART&&it.item!=APP_ITEM_UPD_TEST){s->run_index=it.index;run_item(s,n,net,m,it.item,it.enabled,a);}
+                if(it.item>=APP_ITEM_RT_DOWNLOAD&&it.item<=APP_ITEM_UPD_RESTART){s->run_index=it.index;run_item(s,n,net,m,it.item,it.enabled,a);}
                 else settings_item(s,n,m,it.item,it.enabled,0,a);
             }
         }else if(b->view==NAV_DETAIL&&n->view==NAV_DETAIL){   /* Pomoc: the topic's page */

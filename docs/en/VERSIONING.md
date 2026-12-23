@@ -45,28 +45,21 @@ Keep app and runtime versions unchanged between local test builds until release.
 3. `packaging/sce_sys/param.json`: this version's `contentVersion` (`1.4.0` → `01.004.000`) — catalogues read it from the
    repository at the release tag ([RELEASE.md](RELEASE.md)); `tests.test_update` fails when it differs from `VERSION`. The
    build still writes `contentVersion` from `VERSION`.
-4. `python3 scripts/native_app.py release` — the archive `dist/release/PPSA99587-X.Y.Z.zip` (a prerelease: `--prerelease` →
-   `PPSA99587-X.Y.Z-test.zip`, §4) for the GitHub release (the `.pkg` package does not start, [PACKAGING.md](PACKAGING.md)); for your own console `update` as before.
+4. `python3 scripts/native_app.py release` — the archive `dist/release/PPSA99587-X.Y.Z.zip` for the GitHub release (the `.pkg` package does not start, [PACKAGING.md](PACKAGING.md)); for your own console `update` as before.
 
-## 4. Release channels on GitHub
+## 4. One release channel
 
-User decision of 2026-12-13 (since 1.3.0). The app picks an update as described in [APP_UPDATE.md](APP_UPDATE.md): the
-stable channel sees only regular releases, the test channel (Settings → Application → Test channel; up to 1.4.2 in the “App update” menu) also prereleases; the
-highest version above the installed one always wins.
+The user's decision of 2026-12-23 (from 1.4.8): every release is a regular GitHub release marked "Latest". There are no prereleases and no
+test channel. The app offers the highest version above the installed one ([APP_UPDATE.md](APP_UPDATE.md)).
 
-| Channel | GitHub release | Number | Example |
-| --- | --- | --- | --- |
-| Test (daily updates) | prerelease, not "Latest" | PATCH + 1 | 1.3.1, 1.3.2, 1.3.3 … |
-| Stable | regular release, "Latest" | MINOR + 1, PATCH = 0 | 1.4.0, then 1.5.0 |
+| Change | Number | Example |
+| --- | --- | --- |
+| Fixes and small changes | PATCH + 1 | 1.4.8, 1.4.9 |
+| New features | MINOR + 1, PATCH = 0 | 1.5.0 |
 
-- After a stable release `X.Y.0` the next prereleases are `X.Y.1`, `X.Y.2` … until the next stable `X.(Y+1).0`.
-- A console on the test channel also gets every stable release (it is higher than the last prerelease).
-- Tag `vX.Y.Z`, never `latest` in the name; every release has a new tag and a new file ([RELEASE.md](RELEASE.md)). Asset of a
-  stable release: `PPSA99587-X.Y.Z.zip` (`native_app.py release`); of a prerelease: `PPSA99587-X.Y.Z-test.zip`
-  (`native_app.py release --prerelease`, since 1.4.0; `v1.3.1` renamed). Reason: the ProsperoStore catalogue bot proposes
-  moving to the newest release **including prereleases** and looks for the asset named like the listed one with the version
-  changed (`PPSA99587-1.3.0.zip` → `PPSA99587-<new>.zip`) — a different name keeps test builds out of the catalogue.
-  The app on the test channel accepts both (`-test` first), a stable release only the name without `-test`
-  ([APP_UPDATE.md](APP_UPDATE.md) §2).
-- Publishing a prerelease: `gh release edit vX.Y.Z --draft=false --prerelease --latest=false`; a stable one:
-  `gh release edit vX.Y.0 --draft=false --latest`.
+- Tag `vX.Y.Z`, never `latest` in the name; every release has a new tag and a new file `PPSA99587-X.Y.Z.zip` (`native_app.py release`,
+  [RELEASE.md](RELEASE.md)).
+- Publishing: `gh release edit vX.Y.Z --draft=false --latest`. Runtime releases: regular, with `--latest=false`.
+- The runtime first, then the app: the app downloads the pinned runtime right after the start.
+- **Older versions:** 1.3.0–1.4.7 see a regular release on both channels, so they will offer 1.4.8. The releases 1.3.1–1.4.7 with a `-test` asset
+  stay on GitHub as prereleases. From 1.4.8 the app does not offer them and ignores a saved choice of the test channel.

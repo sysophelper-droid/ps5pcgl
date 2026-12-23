@@ -14,7 +14,7 @@ version, swaps its folder keeping a rollback copy and restarts. The runtime down
 [RUNTIME_FETCH.md](RUNTIME_FETCH.md).
 
 In the UI (generic description; the integration is still changing): a check at start and on demand in Settings (row
-"App update": version, notes, install, restore the previous version), a test-channel switch, and after an install or a
+"App update": version, notes, install, restore the previous version), and after an install or a
 restore — a restart of the app (`sceSystemServiceLoadExec("/app0/eboot.bin", "updated=1")`).
 
 ## 2. Release selection
@@ -23,7 +23,7 @@ restore — a restart of the app (`sceSystemServiceLoadExec("/app0/eboot.bin", "
 | --- | --- |
 | Source | `GET https://api.github.com/repos/<owner>/<repo>/releases?per_page=10` (never `latest`), unauthenticated, answer up to 2 MiB |
 | Drafts | skipped (`draft`) |
-| Prerelease | only on the test channel (`APP_UPDATE_CHANNEL_TEST`) |
+| Prerelease | skipped. Since 1.4.8 the app uses `APP_UPDATE_CHANNEL_STABLE` only; the selection code with the test channel remains from 1.4.7 |
 | Tag | exactly `vX.Y.Z` (no leading zeros; MAJOR ≤ 99, MINOR/PATCH ≤ 999 — [VERSIONING.md](VERSIONING.md)); must be above the installed version |
 | Asset | regular release: only `PPSA99587-X.Y.Z.zip`; prerelease: `PPSA99587-X.Y.Z-test.zip` (first), and when it is absent `PPSA99587-X.Y.Z.zip` (releases before 1.4.0); a broken `-test` asset is not replaced by the other one; state `uploaded`, size up to 512 MiB |
 | Digest | the API's `digest` field = `sha256:<hex>`; missing or malformed → release refused (`APP_UPDATE_E_DIGEST`) |
@@ -162,6 +162,4 @@ Stages (`APP_UPDATE_STAGE_*`): 1 check, 2 download, 3 unpack, 4 verify, 5 backup
 3. GitHub release: tag `vX.Y.Z`, asset `PPSA99587-X.Y.Z.zip` (prerelease: `PPSA99587-X.Y.Z-test.zip`; GitHub computes the `digest` itself), notes in English (the
    app shows the first 2 KiB of plain text). The runtime pinned in this build must already be published
    ([RUNTIME_FETCH.md](RUNTIME_FETCH.md) §10).
-4. **Test version:** the same with the next version (e.g. `1.4.1`) with `--prerelease`, marked as a **prerelease** — only
-   consoles with the test channel on see it. A stable release is always a new MINOR version (`X.(Y+1).0`) with the name
-   without `-test` (the stable channel does not take a `-test` asset, [VERSIONING.md](VERSIONING.md) §4).
+4. The release is a regular one marked "Latest". There are no prereleases from 1.4.8 on ([VERSIONING.md](VERSIONING.md) §4).

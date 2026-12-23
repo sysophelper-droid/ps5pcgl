@@ -145,7 +145,7 @@ diagnostics). Since 1.4.3 Settings (`NAV_SETTINGS`) is a list of groups; Cross o
 | Library and downloads | Default drive, Offline installers (when available), Game updates (opens the Updates screen), Game tile after install, Sync libraries at start, SteamGridDB key, SteamGridDB covers for GOG and Epic, Download all covers, Clear cache…, Clear data of uninstalled games… |
 | Game defaults | Game language, 120 Hz output (1.4.4), Frame limit (default), Performance overlay: corner, …: size, Keys after Create + Triangle, Cloud saves |
 | Runtime (only with the update service) | Runtime (state and version, information only), Download runtime / Repair (full check) / Stop the download, Restart now |
-| Application | App version, App update (state), Check now, Install X, Roll back to X, Stop the install, Test channel, Restart now |
+| Application | App version, App update (state), Check now, Install X, Roll back to X, Stop the install, Restart now |
 
 The runtime and update actions ask as before (the same question); the group stays open. Accounts have no rows in Settings
 any more, and "Storage diagnostics" left UI 2.0 (it stays only in the UI 1.0 fallback renderer).

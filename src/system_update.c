@@ -239,11 +239,11 @@ static void app_check(int command,int channel,int force)
     copy_text(state.up_current,sizeof(state.up_current),local.current);
     if(rc==0){
         found=local;found_valid=1;
-        state.up_state=UI_UPD_AVAILABLE;state.up_prerelease=(uint8_t)(local.prerelease!=0);
+        state.up_state=UI_UPD_AVAILABLE;
         copy_text(state.up_version,sizeof(state.up_version),local.version);copy_text(state.up_sha256,sizeof(state.up_sha256),local.sha256);
         copy_text(state.notes,sizeof(state.notes),local.notes);
         ++state.up_found_seq;
-    }else{found_valid=0;state.up_state=UI_UPD_CURRENT;state.up_version[0]=state.up_sha256[0]=0;state.notes[0]=0;state.up_prerelease=0;}
+    }else{found_valid=0;state.up_state=UI_UPD_CURRENT;state.up_version[0]=state.up_sha256[0]=0;state.notes[0]=0;}
     pthread_mutex_unlock(&lock);
 }
 static void up_progress(void *ctx,int stage,uint64_t done,uint64_t total)

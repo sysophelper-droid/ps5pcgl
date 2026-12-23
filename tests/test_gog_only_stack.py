@@ -33,7 +33,7 @@ COVER_READY = 2
 UI_UNKNOWN = 0xffffffff
 APP_ITEM_INSTALL, APP_ITEM_REFRESH, APP_ITEM_ACCOUNT_STEAM = 3, 20, 45
 APP_ITEM_SET_GOG = 56  # after the six local-game items (app_shell.h)
-APP_ITEM_ACCOUNT_CDN = 112  # 1.4.3: "Serwery pobierania" under each account on Konta
+APP_ITEM_ACCOUNT_CDN = 111  # 1.4.3: "Serwery pobierania" under each account on Konta
 APP_ITEM_GOG_LAN, APP_ITEM_GOG_LOGOUT = 57, 62
 
 

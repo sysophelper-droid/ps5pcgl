@@ -555,7 +555,7 @@ static void full_state(void)
     model.gog.feature = UI_FEATURE_READY; model.gog.state = UI_EPIC_SIGNED_IN; model.gog.sync = UI_GOG_SYNC_READY;
     snprintf(model.gog.display_name, sizeof(model.gog.display_name), "%s", "Gracz Łoś");
     model.offline.feature = model.updates_feature = model.data_feature = model.covers_feature = model.cache_feature = model.tile_feature = UI_FEATURE_READY;
-    model.prefs.state = UI_PREFS_LOADED; model.prefs.update_test = 1; model.prefs.fps_limit = UI_FPS_LIMIT_60; model.prefs.hud_corner = UI_HUD_TOP_RIGHT;
+    model.prefs.state = UI_PREFS_LOADED; model.prefs.fps_limit = UI_FPS_LIMIT_60; model.prefs.hud_corner = UI_HUD_TOP_RIGHT;
     model.prefs.default_target = 16; model.runtime_caps_known = 1; model.runtime_caps = 0xffffffffu;
     UiSysUpdate *y = &model.system; memset(y, 0, sizeof(*y));
     y->feature = UI_FEATURE_READY; y->rt_state = UI_RTF_OK; y->rt_zip = 374069675ull; y->rt_unpacked = 1098088376ull;
@@ -1188,12 +1188,12 @@ static int views(const char *dir)
             UiSysUpdate *y = &model.system; memset(y, 0, sizeof(*y));
             y->feature = UI_FEATURE_READY; y->rt_state = UI_RTF_MISSING; y->rt_zip = 374019138ull; y->rt_unpacked = 1098088376ull;
             snprintf(y->rt_version, sizeof(y->rt_version), "0.2.0-ps5steam.36"); snprintf(y->up_current, sizeof(y->up_current), "1.3.0");
-            y->up_state = UI_UPD_AVAILABLE; y->up_prerelease = 1; snprintf(y->up_version, sizeof(y->up_version), "1.3.1");
+            y->up_state = UI_UPD_AVAILABLE; snprintf(y->up_version, sizeof(y->up_version), "1.3.1");
             snprintf(y->up_prev, sizeof(y->up_prev), "1.2.21");
             snprintf(y->notes, sizeof(y->notes), "Pobieranie runtime'u z aplikacji (Ustawienia > Runtime).\nSamoaktualizacja z kopią poprzedniej wersji i "
                      "przywracaniem.\n\nPoprawki: kafelki Home znikają po usunięciu gry; dłuższe oczekiwanie na usunięcie kafelka.");
-            if (step == 155) { full_state(); y->up_state = UI_UPD_AVAILABLE; y->up_prerelease = 1; snprintf(y->up_version, sizeof(y->up_version), "1.4.4");
-                               open_group(APP_GROUP_APP); focus_item = APP_ITEM_UPD_TEST; }   /* 1.4.3: Aplikacja, the test channel on */
+            if (step == 155) { full_state(); y->up_state = UI_UPD_AVAILABLE; snprintf(y->up_version, sizeof(y->up_version), "1.4.4");
+                               open_group(APP_GROUP_APP); focus_item = APP_ITEM_UPD_INSTALL; }   /* 1.4.3: Aplikacja */
             else if (step == 156) {
                 y->rt_state = UI_RTF_RUNNING; y->busy = 1; y->job = UI_SYS_CMD_RUNTIME; y->can_cancel = 1; y->rt_stage = 3; y->rt_done = 157088037ull; y->rt_total = 374019138ull;
                 open_group(APP_GROUP_RUNTIME); focus_item = APP_ITEM_RT_CANCEL;

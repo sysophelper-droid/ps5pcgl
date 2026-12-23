@@ -1490,8 +1490,8 @@ static int sign_in_notice(int provider)
     return provider == PROVIDER_EPIC ? UI_NOTICE_SIGN_IN_EPIC : provider == PROVIDER_GOG ? UI_NOTICE_SIGN_IN_GOG :
            provider == PROVIDER_STEAM ? UI_NOTICE_SIGN_IN_STEAM : UI_NOTICE_UNAVAILABLE;
 }
-/* 2026-12-13 (system_update.c): the start-up check UI_SYSTEM_START_MS after the first sync once the preferences are known
- * (their "Kanał testowy"), retried UI_SYSTEM_RETRY_MS later up to UI_SYSTEM_TRIES times while it fails for the network
+/* 2026-12-13 (system_update.c): the start-up check UI_SYSTEM_START_MS after the first sync once the preferences are known,
+ * retried UI_SYSTEM_RETRY_MS later up to UI_SYSTEM_TRIES times while it fails for the network
  * (no connection yet at start); notices when a job ends. */
 #define UI_SYSTEM_START_MS 4000u
 #define UI_SYSTEM_RETRY_MS 60000u
@@ -1531,7 +1531,7 @@ static void system_poll(UiBridge *b)
         b->system_user_check = 0;
     }
     b->system_up_seen = y->up_state;
-    uint32_t channel = m->prefs.update_test ? 1u : 0u;
+    const uint32_t channel = 0;   /* 1.4.8: one channel - every version is a release (docs/VERSIONING.md §4) */
     /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
     int idle = !y->busy && !launch_running(m) && !y->restart_requested;
     if (!b->system_started && m->prefs.state != UI_PREFS_LOADING && b->now - b->system_first >= UI_SYSTEM_START_MS && idle) {
@@ -1604,14 +1604,15 @@ int ui_prefs_encode(const UiPrefs *p, unsigned char out[UI_PREFS_FILE_SIZE])
     if (!p || !out || p->renderer >= UI_RENDERER_PREF_COUNT || p->tiles >= UI_TILES_PREF_COUNT || p->language >= UI_LANGUAGE_CHOICES) {
         errno = EINVAL; return -1;
     }
-    if (p->sync_start > 1 || p->sgdb_covers > 1 || p->show_dlc_tab > 1 || p->sounds_off > 1 || p->update_test > 1) { errno = EINVAL; return -1; }
+    if (p->sync_start > 1 || p->sgdb_covers > 1 || p->show_dlc_tab > 1 || p->sounds_off > 1) { errno = EINVAL; return -1; }
     memset(out, 0, UI_PREFS_FILE_SIZE);
     /* The lowest version that holds the values: earlier builds keep reading a file without the newer settings. */
-    memcpy(out, UI_PREFS_MAGIC, 8); put32(out + 8, p->update_test ? 7 : p->sounds_off ? 6 : p->show_dlc_tab ? 5 : p->sgdb_covers ? 4 : p->sync_start ? 3 : p->language ? 2 : 1); put32(out + 12, p->default_target);
-    out[16] = p->renderer; out[17] = p->tiles; out[18] = p->language; out[19] = (unsigned char)(p->sync_start | p->sgdb_covers << 1 | p->show_dlc_tab << 2 | p->sounds_off << 3 | p->update_test << 4);
+    memcpy(out, UI_PREFS_MAGIC, 8); put32(out + 8, p->sounds_off ? 6 : p->show_dlc_tab ? 5 : p->sgdb_covers ? 4 : p->sync_start ? 3 : p->language ? 2 : 1); put32(out + 12, p->default_target);
+    out[16] = p->renderer; out[17] = p->tiles; out[18] = p->language; out[19] = (unsigned char)(p->sync_start | p->sgdb_covers << 1 | p->show_dlc_tab << 2 | p->sounds_off << 3);
     put32(out + 20, crc32(out, 20));
     return 0;
 }
+/* Bit 4 of byte 19 (v7, the test channel of 1.4.0-1.4.7) is accepted and ignored since 1.4.8. */
 int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
 {
     if (!d || !p || size != UI_PREFS_FILE_SIZE || memcmp(d, UI_PREFS_MAGIC, 8)) { errno = EINVAL; return -1; }
@@ -1625,7 +1626,7 @@ int ui_prefs_decode(const unsigned char *d, size_t size, UiPrefs *p)
         (version == 1 ? d[18] != 0 : d[18] >= UI_LANGUAGE_CHOICES) || (version < 3 ? d[19] != 0 : d[19] > (version < 4 ? 1 : version < 5 ? 3 : version < 6 ? 7 : version < 7 ? 15 : 31))) { errno = EINVAL; return -1; }
     memset(p, 0, sizeof(*p));
     p->default_target = get32(d + 12); p->renderer = d[16]; p->tiles = d[17]; p->language = d[18]; p->sync_start = d[19] & 1u; p->sgdb_covers = d[19] >> 1 & 1u;
-    p->show_dlc_tab = d[19] >> 2 & 1u; p->sounds_off = d[19] >> 3 & 1u; p->update_test = d[19] >> 4 & 1u;
+    p->show_dlc_tab = d[19] >> 2 & 1u; p->sounds_off = d[19] >> 3 & 1u;
     p->state = UI_PREFS_LOADED;
     return 0;
 }
@@ -1775,9 +1776,6 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_SOUNDS) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.sounds_off = (uint8_t)!in->value;  /* the frame loop reads model->prefs every frame */
-    } else if (in->kind == UI_INTENT_PREF_UPDATE_TEST) {
-        if (in->value > 1) { errno = EINVAL; return -1; }
-        next.update_test = (uint8_t)in->value;  /* the next check (Sprawdź teraz, next start) uses it */
     } else if (in->kind == UI_INTENT_PREF_FPS_LIMIT) {   /* runtime .37: the next launches use them (perf_poll) */
         if (in->value >= UI_FPS_LIMIT_PREF_COUNT) { errno = EINVAL; return -1; }
         next.fps_limit = (uint8_t)in->value;
@@ -3160,7 +3158,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
-    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS: case UI_INTENT_PREF_UPDATE_TEST:
+    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS:
     case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS:
     case UI_INTENT_PREF_HZ: case UI_INTENT_PREF_LIGHTBAR: {
         int rc = prefs_change(b, in);

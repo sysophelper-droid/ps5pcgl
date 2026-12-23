@@ -314,7 +314,6 @@ typedef struct {
     uint8_t sgdb_covers;     /* 1: "Okładki SteamGridDB dla GOG i Epic" (ui-prefs.bin v4, byte 19 bit 1; default 0) */
     uint8_t show_dlc_tab;    /* 1: "Pokaż zakładkę DLC i inne" (ui-prefs.bin v5, byte 19 bit 2; default 0 = tab hidden) */
     uint8_t sounds_off;      /* 1: "Dźwięki interfejsu" off (ui-prefs.bin v6, byte 19 bit 3; default 0 = sounds on; docs/UI_SOUNDS.md) */
-    uint8_t update_test;     /* 1: "Kanał testowy" of the app update (ui-prefs.bin v7, byte 19 bit 4; default 0 = releases only) */
     /* ui-perf.bin beside ui-prefs.bin (runtime .37, docs/PERF_OVERLAY.md; the previous app reads ui-prefs.bin as before) */
     uint8_t fps_limit;       /* "Limit klatek (domyślny)": UI_FPS_LIMIT_* (default off) */
     uint8_t hud_corner;      /* "Nakładka wydajności: róg": UI_HUD_* (default top left) */
@@ -397,7 +396,6 @@ typedef struct {
     uint8_t up_state;        /* UI_UPD_* */
     uint8_t up_stage;        /* APP_UPDATE_STAGE_* while INSTALLING / ROLLING_BACK / of a failure */
     uint8_t up_error_class;  /* UI_SYSERR_* of FAILED / JOB_FAILED */
-    uint8_t up_prerelease;   /* the update found is a test version */
     int16_t up_error;        /* APP_UPDATE_E_* of FAILED / JOB_FAILED */
     uint16_t up_http;        /* HTTP status of the failure, 0 none */
     uint64_t up_done, up_total;
@@ -897,7 +895,6 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PRESET,           /* value = UI_PRESET_VALUE(UI_PRESET_CMD_*, row, drive) for game appid */
        /* 2026-12-13 (system_update.c) */
        UI_INTENT_SYSTEM,           /* value = UI_SYS_CMD(UI_SYS_CMD_*, channel): runtime download / app update jobs */
-       UI_INTENT_PREF_UPDATE_TEST, /* value = 0/1: "Kanał testowy" of the app update (ui-prefs.bin v7) */
        UI_INTENT_UPDATES_CHECK, UI_INTENT_UPDATES_CANCEL, UI_INTENT_UPDATES_TOGGLE, UI_INTENT_UPDATES_ENQUEUE,
        UI_INTENT_CDN_SELECT, UI_INTENT_CDN_TEST,
        UI_INTENT_OFFLINE_SCAN, UI_INTENT_OFFLINE_INSTALL,

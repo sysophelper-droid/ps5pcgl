@@ -47,8 +47,8 @@ adresów piszemy `$PS5_HOST` i `$LOG_HOST`.
   `packaging/sce_sys/icon0.png` (512×512 PNG, bajty z `render_icon` w `scripts/native_app.py`); `tests.test_update` pilnuje
   obu, a `native_app.py release` zatrzymuje się, gdy się rozjadą.
 - Bot katalogu proponuje przejście na najnowsze wydanie, **także wstępne**, szukając zasobu o nazwie z katalogu ze zmienioną
-  wersją (`PPSA99587-1.3.0.zip` → `PPSA99587-<nowa>.zip`). Wydania wstępne mają więc zasób `PPSA99587-X.Y.Z-test.zip`
-  (`native_app.py release --prerelease`), stabilne `PPSA99587-X.Y.Z.zip` ([VERSIONING.md](VERSIONING.md) §4).
+  wersją (`PPSA99587-1.3.0.zip` → `PPSA99587-<nowa>.zip`). Od 1.4.8 każde wydanie jest zwykłe i ma zasób
+  `PPSA99587-X.Y.Z.zip`; do 1.4.7 wydania wstępne miały `PPSA99587-X.Y.Z-test.zip` ([VERSIONING.md](VERSIONING.md) §4).
 
 ## Przed pierwszym wydaniem
 
