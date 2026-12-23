@@ -68,6 +68,7 @@ The driver's code was also run over a model of memory in pieces with Wine's rese
 ## 5. To check on the console
 
 1. BeamNG: one Memory Guard warning when Snowy Mountain loads (0160).
-2. Other games on the new driver, one with videos among them. Delayed freeing of memory applies to every game.
-3. BeamNG from a USB drive.
-4. The intro of Spyro's third game.
+2. BeamNG from a USB drive.
+3. Dying Light and Control after restoring the defaults (app `a9448df3db60`).
+
+Confirmed by the player on 2026-12-23 (app `505a8e6d084d`, the same driver and Wine): several other games without regressions, two with videos among them, Spyro's third game, a game update.

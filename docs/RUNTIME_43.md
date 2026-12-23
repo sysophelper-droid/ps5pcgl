@@ -68,6 +68,7 @@ Kod sterownika sprawdzono też na modelu pociętej pamięci z rezerwacją Wine: 
 ## 5. Do sprawdzenia na konsoli
 
 1. BeamNG: jedno ostrzeżenie Memory Guarda na wczytanie Snowy Mountain (0160).
-2. Inne gry na nowym sterowniku, w tym jedna z filmami. Opóźnione zwalnianie pamięci działa we wszystkich grach.
-3. BeamNG z dysku USB.
-4. Intro trzeciej części Spyro.
+2. BeamNG z dysku USB.
+3. Dying Light i Control po „Przywróć domyślne” (aplikacja `a9448df3db60`).
+
+Potwierdzone przez gracza 2026-12-23 (aplikacja `505a8e6d084d`, ten sam sterownik i Wine): kilka innych gier bez regresji, w tym dwie z filmami, trzecia część Spyro, aktualizacja gry.
