@@ -51,9 +51,9 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "eade2dcf481d40fc4c60a59f49f1d7029fb0a8b3929b583668ba5f5f0bfe7621",
-    "eboot_build_id": "fe883f94bdca9d325332f3cd037af8f0d613359f",
-    "child_loader_sha256": "29b57dd4ebbd0aaddb1031c282eadf3049bf590c8ef081214bef8e9553d5e48c",
+    "eboot_sha256": "9d1586371f3a1c0c7184d70b61e3375636958e5b989e3a8a2c43e6f3a2c18e22",
+    "eboot_build_id": "261f0d6d74b8a6bb42c6b5c10defd94393777a8f",
+    "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -979,6 +979,96 @@
         "sha256": "bf41f0feec488f8783eaaf7cb2a1f45d4e831faa49b0c76d0ea35c24c0ed18d4",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: review fixes for the BeamNG .42 memory and scan patches",
         "capabilities": []
+      },
+      {
+        "file": "0145-ps5pcgl-lend-idle-BeamNG-reserve-under-pressure-and-.patch",
+        "sha256": "38b06ea8f9822770ffbe0a9f1647f3c86933369d411660d87023546f51d5be15",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: lend idle BeamNG reserve under pressure and sample live ranges",
+        "capabilities": []
+      },
+      {
+        "file": "0146-ps5pcgl-retry-large-BeamNG-anonymous-writes-with-fra.patch",
+        "sha256": "61614df6c958325c73fb42869bdc03700a48c43c2160f269fa65f2e36630071f",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: retry large BeamNG anonymous writes with fragmented direct backing",
+        "capabilities": []
+      },
+      {
+        "file": "0147-ps5pcgl-adapt-BeamNG-direct-memory-pieces-to-free-sp.patch",
+        "sha256": "32802ca2bfcd6f06824f522e89bc468c7aaad222b68ba919949a01112fd19c62",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: adapt BeamNG direct-memory pieces to free space on Italy",
+        "capabilities": []
+      },
+      {
+        "file": "0148-ps5pcgl-measure-BeamNG-pool-fragmentation-and-preser.patch",
+        "sha256": "5b13e88c705556b4f455db84068184c0bd98f98953189d4d885909297bd9846e",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: measure BeamNG pool fragmentation and preserve large RADV gaps",
+        "capabilities": []
+      },
+      {
+        "file": "0149-ps5pcgl-prefer-smaller-Wine-gaps-and-measure-Storage.patch",
+        "sha256": "24ab4dd2448c707b58ff2e517d6dfde3f418f550562e30fdf4da7c1dfa98cc37",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: prefer smaller Wine gaps and measure Storage DLL backing",
+        "capabilities": []
+      },
+      {
+        "file": "0150-ps5pcgl-guard-the-first-Storage-sample-and-count-Win.patch",
+        "sha256": "29902f7c1238c4f1f6c2845a8f9acd2cd1a9929e718a3ebfd125a8dbd99bb90e",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: guard the first Storage sample and count Wine gap skips",
+        "capabilities": []
+      },
+      {
+        "file": "0151-ps5pcgl-keep-the-largest-BeamNG-block-free-by-packin.patch",
+        "sha256": "ea3e0ce8cd1fe6f81c39ad4916f29ef880515fc5642860b0b7a35c3c81f8002d",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep the largest BeamNG block free by packing anonymous writes into spare ranges",
+        "capabilities": []
+      },
+      {
+        "file": "0152-ps5pcgl-preserve-a-continuous-block-on-Rally-restart.patch",
+        "sha256": "3dfa3592f924a327eadf2fdc3eaed1bcd0448ed11ba06999201d2d664b32bf8e",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: preserve a continuous block on Rally restarts and classify live Wine views",
+        "capabilities": []
+      },
+      {
+        "file": "0153-ps5pcgl-keep-resampledmo-timestamps-at-48-kHz-and-ab.patch",
+        "sha256": "8ecccca1782ee0ce4d22e66ce083286effdc8de92b2f459d878c16e13d8d6545",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep resampledmo timestamps at 48 kHz and above",
+        "capabilities": []
+      },
+      {
+        "file": "0154-ps5pcgl-derive-missing-PCM16-frame-size-when-convert.patch",
+        "sha256": "a516911b4764ab7902a9b36ec9b816b229b93f5880114a6a782ca12cb697a3e9",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: derive missing PCM16 frame size when converting Float audio in mf.dll",
+        "capabilities": []
+      },
+      {
+        "file": "0155-ps5pcgl-pin-and-verify-the-BeamNG-only-x64-DXVK-supp.patch",
+        "sha256": "ca56e67f0cde60771a14564dc939027b2948702702b31b23aa30f6c46144e90d",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: pin and verify the BeamNG-only x64 DXVK supplement",
+        "capabilities": []
+      },
+      {
+        "file": "0156-ps5pcgl-keep-the-last-good-CEF-samples-tell-refusals.patch",
+        "sha256": "e76249d8cad6c9951e7b97a4808249b4ce01b95055999e7621f0ab9716dfe9f4",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: keep the last good CEF samples, tell refusals apart and add DXVK 0009",
+        "capabilities": []
+      },
+      {
+        "file": "0157-ps5pcgl-read-the-code-of-large-images-when-it-is-fir.patch",
+        "sha256": "f4511d6e4c7b86e2bb37ddaa383576ee91c8db38a14ae52b0edbb15baaf44c65",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: read the code of large images when it is first used",
+        "capabilities": []
+      },
+      {
+        "file": "0158-ps5pcgl-the-guard-counts-the-2-MiB-pieces-RADV-can-n.patch",
+        "sha256": "9aa58522d67f7c887c7480488d116751686820e6adfc3849129b5e820c8260e4",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: the guard counts the 2 MiB pieces RADV can now fill a buffer with",
+        "capabilities": []
+      },
+      {
+        "file": "0159-ps5pcgl-sound-keeps-its-time-while-the-server-lists-.patch",
+        "sha256": "fe2cd7edab74ebcadf006bc76c082484d98e33c7b3b494ff14fb2a46bd9bcc0e",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: sound keeps its time while the server lists folders",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1468,8 +1558,8 @@
       }
     ],
     "wine_series": {
-      "patches": 299,
-      "sha256": "b5b50c6991d77fae73dfeca16f1edd69b6a60ceab0438b9507a26f5b4ccf9ac5",
+      "patches": 305,
+      "sha256": "5f42c09c52b982b49eb9b878f31308ee8a411a4ff3de4f74681ce96ae08dcc30",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1523,7 +1613,13 @@
         "1296-1297 (fork 0141: batch large BeamNG SSD directory scans and require graphics queues for scaled direct Vulkan presentation.)",
         "1298 (fork 0142: do not pin uncached descriptors to unnamed committed SHM views in the BeamNG profile.)",
         "1299 (fork 0143: count active Wine views for the title and helpers instead of subtracting syscall counters.)",
-        "the fork's 0144 (review fixes): Wine 1294/1295/1296/1298/1299 keep the helper page-table guard on mmap minus munmap for every game, clear COMMITTED after a failed decommit, clear write watch only after a successful repair, deduplicate sliced scans and gate section unpinning on the title's BeamNG marker"
+        "the fork's 0144 (review fixes): Wine 1294/1295/1296/1298/1299 keep the helper page-table guard on mmap minus munmap for every game, clear COMMITTED after a failed decommit, clear write watch only after a successful repair, deduplicate sliced scans and gate section unpinning on the title's BeamNG marker",
+        "1300 (fork 0149: count live views and the backing of DLLs in helpers)",
+        "1301 (fork 0152: classify live Wine views by backing)",
+        "1302 (fork 0153: resampledmo keeps time stamps at 48 kHz and above)",
+        "1303 (fork 0154: mf derives the PCM16 frame size when converting float audio)",
+        "1304 (fork 0157: ntdll reads the code of large images when it is first used)",
+        "1305 (fork 0159: the server lists small watched trees in turns within one tick's budget)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1850,10 +1946,12 @@
       "x86_64-windows/amstream.dll",
       "x86_64-windows/qasf.dll",
       "x86_64-windows/mfmediaengine.dll",
-      "x86_64-unix/ntdll.prx.elf"
+      "x86_64-unix/ntdll.prx.elf",
+      "x86_64-windows/resampledmo.dll",
+      "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "dbc71e845ba316e97da29d19d165672a6806c85573c7c3ff71e13449c5b0dd0c",
+      "x86_64-unix/ntdll.prx": "1a2a885faec7c48491e65d6fbd2dfd86abf58fe4ce04744f95b060822d526bda",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -1889,7 +1987,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "5137bafffd7672d515c6f10d5733628b1807f22cac1f52a64bb6301538deafd4",
+      "x86_64-unix/wineserver.prx": "b32a43facaaa5b40c159c72eb577f4874507ee12b30d11cdb03db32c36af1154",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -1933,8 +2031,8 @@
       "x86_64-windows/ucrtbase.dll": "a6316cc50553e621fca5c73343579776a101818002dc94e2a92398b4c5a58fee",
       "i386-windows/ucrtbase.dll": "367b44359ee1f744095f0ed3c04a56d2c328e2cafc37981fbb078454ace06e45",
       "x86_64-windows/wow64.dll": "2f8abf54f7652ecba216edde2989ca09a1f0845597e5a98049a5a163499b9d1c",
-      "x86_64-unix/wineps5.prx": "aca9c3399ebf031a35bb3920038015cb9362e6119274bd05a5d359d4f277737c",
-      "x86_64-unix/libvulkan.prx": "ce467d844d9c09f27c1e59991232030d6c7d17a64ae4bd060e03c6cfc629f846",
+      "x86_64-unix/wineps5.prx": "146839f9ad26307c483f6b382781f71f7538a3982149c28ccc93da5a0264ee76",
+      "x86_64-unix/libvulkan.prx": "a080bcb011b707807a796198c695ee8627d4685dcdbd4b3a9bf33ae0ef01099c",
       "x86_64-windows/dinput.dll": "471273df0bc6f872c93e6db17f6778a8bc1bbaed6a104f3a23da04682d2930fd",
       "i386-windows/dinput.dll": "3d24d96c721fa565bbfb965ed88315a80ab667a1ed4b52721df818654acfb879",
       "x86_64-windows/dinput8.dll": "1f546d0bd8eebfea206d7235809512d98abfaed0411e871dc89f3b2d75b6b12e",
@@ -2001,8 +2099,8 @@
       "i386-windows/mfplat.dll": "bce26cf85bc53c41b03488c1a81f011d177f9c759f2cd186a8842fe44a6b2556",
       "x86_64-windows/mfreadwrite.dll": "f8646cbbfd87b8c491cb401352539e85b15702bb078c8e5444983c219d824d6e",
       "i386-windows/mfreadwrite.dll": "07b926d54e593d6d3aba978bf7a014246ea4cf2ccfe852d27e955faf9f539d63",
-      "x86_64-windows/mf.dll": "4a7a6186f52d3231ff1a2d248fd19afdf71e1b2ac60ed035658ffcc2cdd97a25",
-      "i386-windows/mf.dll": "30c162ae4e5b9b01abd047430409b734c893ffb9ade93666544c191c1723776e",
+      "x86_64-windows/mf.dll": "ea40c70f56d758c92bb9320ab95298b350dcf2544aaa12d8e045186851efcf40",
+      "i386-windows/mf.dll": "cc3c7c3b70e778903f62a1663876e3ad9bd980ceb26d4c94f7e65bd2a70a3ad7",
       "x86_64-unix/wowprospero.prx": "0462acab3e9217988bfaf8db5b13e10160113998ed3c2ff5ae8a3aeb4303b33f",
       "i386-windows/amstream.dll": "cb02e767e1b496b4ce6cd74ab7d73f676f97b9bd8b5a0506d639da7b069c1f62",
       "i386-windows/qasf.dll": "28394b010ca00eb850d7c911495f635f16f7483178a336724f6ee3968a61f8b1",
@@ -2010,10 +2108,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "7f8db2ac19b4fe29dbb56e8fd401d72cc6c4f398909fcfe2ddc2a12e7c1c81fc"
+      "x86_64-unix/ntdll.prx.elf": "63f4297bb813330e277a1d94928778e795a555527c5a5988c452132c64a923f7",
+      "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
+      "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 903042,
+      "x86_64-unix/ntdll.prx": 919090,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2049,7 +2149,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 804475,
+      "x86_64-unix/wineserver.prx": 805083,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2093,8 +2193,8 @@
       "x86_64-windows/ucrtbase.dll": 5071362,
       "i386-windows/ucrtbase.dll": 3951276,
       "x86_64-windows/wow64.dll": 1588722,
-      "x86_64-unix/wineps5.prx": 47667,
-      "x86_64-unix/libvulkan.prx": 24724700,
+      "x86_64-unix/wineps5.prx": 49299,
+      "x86_64-unix/libvulkan.prx": 24730172,
       "x86_64-windows/dinput.dll": 1792176,
       "i386-windows/dinput.dll": 1506822,
       "x86_64-windows/dinput8.dll": 1787532,
@@ -2170,7 +2270,9 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1022404
+      "x86_64-unix/ntdll.prx.elf": 1046716,
+      "x86_64-windows/resampledmo.dll": 2672013,
+      "i386-windows/resampledmo.dll": 2230314
     },
     "control": {
       "note": "runtime_build.py wine-ps5 --control (v0.2.0, 88 Wine patches) in the same container, with the same SOURCE_DATE_EPOCH: ntdll.prx, dwrite, opengl32, wineps5, wineserver, winevulkan, wowprospero, ws2_32 and xinput1_3.prx are byte for byte the release's; win32u (1198 B), libfreetype (124 B) and crypt32 (no GnuTLS build) differ and are not shipped. Every PE module build_wine_ps5.sh makes (ntdll, win32u, xinput1_1/1_2/1_3/1_4/uap, quartz, winevulkan, wow64; i386 and x86_64) is the release's but for the link stamp and checksum; wow64win.dll, which the release takes from its host Wine stripped and file-aligned to 512, has the release's sections at the same addresses with the same contents (build id aside)",
@@ -2430,9 +2532,10 @@
         "wine_series": "299 patches, d60ff5cb63c7629044ef1ebcca0efb0d77639a5f2a8026667ac842c9744fb470"
       },
       "runtime_0.2.0-ps5pcgl.43": {
-        "date": "2026-12-20",
-        "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning)",
-        "wine_series": "299 patches, b5b50c6991d77fae73dfeca16f1edd69b6a60ceab0438b9507a26f5b4ccf9ac5"
+        "date": "2026-12-23",
+        "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning); fork 0145-0152: BeamNG direct memory made of pieces; 0153-0154: Spyro videos (resampledmo, mf); 0155-0156: BeamNG x64 DXVK, CEF refusals; 0157: image code on first use; 0158 with RADV 0017-0021: buffers made of several ranges; 0159: sound queue, small folder scans in turns",
+        "wine_series": "305 patches, 5f42c09c52b982b49eb9b878f31308ee8a411a4ff3de4f74681ce96ae08dcc30",
+        "repinned": "2026-12-23: the title and module pins moved with fork 0145-0159 under the same number (the user's decision for app 1.4.8); .43 was only ever on the developer's console, never published"
       }
     },
     "previous_modules_sha256": {
@@ -3371,7 +3474,13 @@
       "0.2.0-ps5pcgl.42": {
         "x86_64-unix/ntdll.prx": "098e09fa3945eaf22528f7f020650550ffe81c113dc13a4b0c005ebb2abe3705",
         "x86_64-unix/wineserver.prx": "28f366344c8bb2f1cf2d6132869fa2b3f165633534ab483d8595e4230e4eb77d",
-        "x86_64-unix/ntdll.prx.elf": "cfa5e171d1001ef836228c683a0e482ea0cf0f602e52ad205fce93a4199d50e6"
+        "x86_64-unix/ntdll.prx.elf": "cfa5e171d1001ef836228c683a0e482ea0cf0f602e52ad205fce93a4199d50e6",
+        "x86_64-unix/wineps5.prx": "aca9c3399ebf031a35bb3920038015cb9362e6119274bd05a5d359d4f277737c",
+        "x86_64-unix/libvulkan.prx": "ce467d844d9c09f27c1e59991232030d6c7d17a64ae4bd060e03c6cfc629f846",
+        "x86_64-windows/mf.dll": "4a7a6186f52d3231ff1a2d248fd19afdf71e1b2ac60ed035658ffcc2cdd97a25",
+        "i386-windows/mf.dll": "30c162ae4e5b9b01abd047430409b734c893ffb9ade93666544c191c1723776e",
+        "x86_64-windows/resampledmo.dll": null,
+        "i386-windows/resampledmo.dll": null
       }
     },
     "not_shipped_changed": {
@@ -3415,7 +3524,7 @@
       "ps5_mesa": {
         "repository": "https://github.com/mpereiraesaa/PS5_Mesa.git",
         "revision": "01d70579b8d410d6a482e36c6f184798ae4c83ad",
-        "patched_revision": "970a04786009dc7dc786d9adcab5b0561d905ed3",
+        "patched_revision": "a66dc308dd042d8857604099f11cac41cd88da84",
         "license": "MIT (Mesa)"
       },
       "payload_sdk": {
@@ -3486,10 +3595,30 @@
         {
           "file": "radv/0016-wsi-videoout-A-game-s-frames-held-to-PW_FPS_LIMIT-a-.patch",
           "sha256": "0c52001113de8c242ba1e36369c1ba5497942190f17188a12057202dbf76b80c"
+        },
+        {
+          "file": "radv/0017-radv-ps5-back-a-large-buffer-with-several-direct-mem.patch",
+          "sha256": "8150dcb31565b8b1dd1da7064f93457ca1874e639ebf4e86b11b24b5971714c8"
+        },
+        {
+          "file": "radv/0018-radv-ps5-a-buffer-piece-is-mapped-only-where-nothing.patch",
+          "sha256": "528022fe7638478b90b3166f9e236e5cef7af268f94a2ab88594d519a9974e4f"
+        },
+        {
+          "file": "radv/0019-radv-ps5-a-freed-buffer-keeps-its-memory-until-the-G.patch",
+          "sha256": "af305e93dc8b03bde2992c7e1eb6d6c5f93efcb0da4ae0fd6ef291b0d53b66cc"
+        },
+        {
+          "file": "radv/0020-radv-ps5-memory-the-GPU-gave-back-meanwhile.patch",
+          "sha256": "7a8ef2044647420d5f5a1a5a05c12d557991922aeac8da4596c5d1a3cc37d030"
+        },
+        {
+          "file": "radv/0021-radv-ps5-a-buffer-made-of-pieces-goes-where-the-ker.patch",
+          "sha256": "9a0970b5da346dc97cf84ed80d821ecfc341b7035496a450b5dded7379919dda"
         }
       ],
-      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours; 0.2.0-ps5pcgl.37: 0016 of PS5 PC Game Launcher (PW_FPS_LIMIT: a game's flips held to that many a second, every N-th vblank where the rate divides the refresh, MIT as Mesa)",
-      "archive_sha256": "93decb3216ef97a6a9be36f51fcd2ef5a487b70754bd1286279a21e18449486b",
+      "origin": "bornaradusin/PC5 v2.2.2 patches/radv 0001-0008, byte for byte (MIT), and 0009 of PS5 PC Game Launcher (wsi_videoout_stats for the title's stall watch); 0.2.0-ps5steam.21: 0011 = leolobato/PS5_Mesa 15f78ec35243 (pixel shaders in wave32 unless RADV_PS5_PS_WAVE64 is true; Stray's GPU hangs, Leonardo Lobato) and 0012 = PC5 fb458e5 patches/radv/0011 (PCI ID 1002:73DF, after MihawkOS 2408; bornaradusin), both MIT, authors kept; applied as one commit of fixed names and dates (docker/radv-title/build-radv-title.sh); 0.2.0-ps5steam.23 (PEERS B25/B26): 0013 = PC5 3a2decc patches/radv/0009 (copies, clears, resets and barriers split a long stream too; RADV_PS5_SPLIT_TRANSFERS=0 is the way back), 0014 = PC5 patches/radv/0010 (a newer, smaller window gets a swapchain that is never shown, its presents paced at the refresh; RADV_PS5_HIDDEN_SWAPCHAIN=0), 0015 = PC5 patches/radv/0012 (a movie's window takes the display while the owner stopped presenting for 0.5 s, the owner takes it back; RADV_PS5_MOVIE_TAKEOVER=0), all bornaradusin, MIT, authors kept, switches and pacing ours; 0.2.0-ps5pcgl.37: 0016 of PS5 PC Game Launcher (PW_FPS_LIMIT: a game's flips held to that many a second, every N-th vblank where the rate divides the refresh, MIT as Mesa); 0.2.0-ps5pcgl.43: 0017 = mihawk-99/PS5_Mesa 53cc83f (a large buffer backed by several ranges when no single one is free), 0018 = 249fe49 (a piece is mapped only where nothing else is), 0019 = f5610fe (a freed buffer keeps its memory until the GPU has run what was submitted before), all Mihawk, MIT, authors kept; 0020 and 0021 ours (a retry when the GPU gave memory back meanwhile; pieces go where the kernel has room, as Wine reserves the region; reserving first is the idea of PS5_Mesa pull request 12, JorgeHSantana), MIT",
+      "archive_sha256": "f19dd9c2f65f35a010e424d64a405b222c0f87ec641153cf5f09bc4025ea9da5",
       "volume": "ps5steam-pc5-radv",
       "built_by": "scripts/runtime_build.py radv: the ps5steam-radv image (docker/radv/Dockerfile), PS5_Vulkan's tools/setup-native-dependencies.sh and tools/build-radv.sh release",
       "previous": {
@@ -3516,6 +3645,11 @@
           "patched_revision": "4c20a72f082a48d82351f227ae9f3a0c2a094ca1",
           "archive_sha256": "546a024309ca241e2dab727b6a8f38dc688c346099fda5696c5ba75a39edac54",
           "patches": 15
+        },
+        "0.2.0-ps5pcgl.42": {
+          "patched_revision": "970a04786009dc7dc786d9adcab5b0561d905ed3",
+          "archive_sha256": "93decb3216ef97a6a9be36f51fcd2ef5a487b70754bd1286279a21e18449486b",
+          "patches": 16
         }
       }
     }
@@ -4182,6 +4316,44 @@
           "path": "docker/runtime/prefix-wgi.reg",
           "sha256": "7d37aa825aba5f04616836236aa38c4045c4f9db87cd2d60cf20dd54b2790817",
           "to": "prefix-wgi.reg"
+        }
+      ]
+    },
+    "beamng_dxvk": {
+      "version": "2.6.2-prospero3",
+      "build": "2.6.2-prospero3-ps5pcgl.1",
+      "repository": "https://github.com/mpereiraesaa/dxvk.git",
+      "commit": "4228f2e06b410df7ea3f552f07c2fd7c9d368df6",
+      "license": "Zlib",
+      "patches": [
+        {
+          "file": "beamng-dxvk/0008-beamng-texture.patch",
+          "sha256": "f4dc6ef057a15fd19ac18a9385a38831b61a13783867e1c71efd0fc1d82d2b0b",
+          "origin": "PS5 PC Game Launcher (sysophelper), Zlib"
+        },
+        {
+          "file": "beamng-dxvk/0009-beamng-review.patch",
+          "sha256": "a005fed7eedb5162386761813af144697fbcac61040ed9a1267082d6db0c1611",
+          "origin": "PS5 PC Game Launcher (sysophelper), Zlib"
+        }
+      ],
+      "built_by": "the fork's tools/build_beamng_dxvk.sh on the DXVK 2.6.2-prospero3-ps5steam.2 tree (0001-0007): MinGW GCC 13.2 posix; two builds byte for byte the same",
+      "from": "dlls/beamng-dxvk-2.6.2-prospero3-ps5pcgl.1",
+      "to": "beamng-dxvk",
+      "dlls": {
+        "x64/d3d11.dll": "7dbaf33109a81cbde29870202d5b126a30d1b26ec4e93440d7e2463bf5a7165a"
+      },
+      "note": "BeamNG.drive cooks its terrain textures through D3D11 while it renders with Vulkan: textures above 8 MiB are uploaded in bands of staging memory and a refused allocation is answered with E_OUTOFMEMORY. x64 d3d11.dll only, copied by the launcher into that game's own prefix (src/dxvk_select.c); not in the template",
+      "files_in_repo": [
+        {
+          "path": "third_party/prospero-win/patches/beamng-dxvk/0008-beamng-texture.patch",
+          "sha256": "f4dc6ef057a15fd19ac18a9385a38831b61a13783867e1c71efd0fc1d82d2b0b",
+          "to": "ps5steam-source/dxvk/0008-beamng-texture.patch"
+        },
+        {
+          "path": "third_party/prospero-win/patches/beamng-dxvk/0009-beamng-review.patch",
+          "sha256": "a005fed7eedb5162386761813af144697fbcac61040ed9a1267082d6db0c1611",
+          "to": "ps5steam-source/dxvk/0009-beamng-review.patch"
         }
       ]
     }

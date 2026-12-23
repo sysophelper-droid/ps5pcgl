@@ -1,0 +1,525 @@
+From f7df4ac6775bd15353ef76ee22f1955e138b4ce1 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 16:59:58 +0100
+Subject: [PATCH] ps5pcgl: lend idle BeamNG reserve under pressure and sample
+ live ranges
+
+Limit the trial to BeamNG. Keep the 6144 admission threshold, use current Wine views and backing runs and defer starts on missing reports. Recheck the largest direct block after giving back an unmapped slice, with hysteresis before refilling.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/child/pw_child.c                |  8 +++-
+ native/pw_children_ps5.c               | 59 +++++++++++++++++++++++++-
+ native/pw_children_ps5.h               |  4 ++
+ native/pw_children_run.c               | 25 ++++++++---
+ native/wine64_main.c                   | 12 ++++++
+ tests/test_pw_children_budget.c        | 36 ++++++++++++++++
+ tests/test_pw_children_dmem.c          | 16 +++++++
+ tests/test_pw_children_run.c           |  7 ++-
+ wine/ps5/children/pw_children_budget.h | 39 +++++++++++++++--
+ wine/ps5/children/pw_children_dmem.h   | 24 +++++++++++
+ wine/ps5/children/pw_children_wire.h   |  2 +-
+ 11 files changed, 219 insertions(+), 13 deletions(-)
+
+diff --git a/native/child/pw_child.c b/native/child/pw_child.c
+index 3347fd5..cb69903 100644
+--- a/native/child/pw_child.c
++++ b/native/child/pw_child.c
+@@ -504,6 +504,8 @@ static void spawn_fail_all(int error)
+ 
+ /* ---- P3: this process's memory, for the title's guard ---- */
+ 
++static pw_children_stats_fn try_memory_stats;
++
+ static void report_memory(void)
+ {
+     static int (*resident_of)(int, uint64_t *, uint64_t *);
+@@ -534,7 +536,8 @@ static void report_memory(void)
+         memory.dmem = m[0];
+         memory.heap = m[4];
+     }
+-    memory.mappings = pw_children_mapping_estimate(start.virtual_stats);
++    memory.mappings = cef_budget ? pw_children_live_mappings(start.virtual_stats, try_memory_stats)
++                                 : pw_children_mapping_estimate(start.virtual_stats);
+     pthread_mutex_lock(&threads_lock);
+     memory.threads = thread_count;
+     if (renderer) memory.reserved = pw_children_rr_counts(rr_ok, rr_fifo, rr_other, rr_failed);
+@@ -734,6 +737,9 @@ int main(void)
+             (void (*)(uintptr_t))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_helper_syscall");   /* .32 */
+         fallback_stats = (unsigned int (*)(uint64_t *, unsigned int))(uintptr_t)pw_prx_lookup(
+             start.descriptor, "__wine_ps5_fallback_stats");   /* runtime .30 */
++        if (cef_budget)
++            try_memory_stats = (pw_children_stats_fn)(uintptr_t)pw_prx_lookup(
++                start.descriptor, "__wine_ps5_try_memory_stats");
+         AT(8, "hook lookups done");
+         if (set_sink) set_sink(wine_output);
+         if (set_registry) set_registry(thread_register, thread_unregister);
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 7a3a13d..3b429bb 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -217,6 +217,8 @@ static uint32_t shm_objects(void)
+     return count;
+ }
+ 
++static int dmem_paused(uint32_t largest);
++
+ static void title_state(void *ctx, struct pw_children_start_state *state)
+ {
+     PwFileCensus census;
+@@ -226,6 +228,9 @@ static void title_state(void *ctx, struct pw_children_start_state *state)
+     state->files = census.files;
+     state->shm = shm_objects();
+     state->direct_free_mib = ps5.direct_free_mib ? ps5.direct_free_mib() : PW_CHILDREN_UNKNOWN;
++    /* The common start path also covers descendants. No slice is
++     * available to a new helper while the reserve is lent to the game. */
++    if (ps5.cef_budget && dmem_paused(state->direct_free_mib)) state->direct_free_mib = 0;
+     maps = ps5.title_mappings ? ps5.title_mappings() : UINT64_MAX;
+     state->pt_estimate = maps == UINT64_MAX ? PW_CHILDREN_UNKNOWN : pw_children_pt_estimate(maps, NULL, 0);
+ }
+@@ -244,6 +249,9 @@ static void log_op(void *ctx, const char *line)
+ enum { DMEM_ALIGN = 2u << 20, DMEM_TYPE = 3 /* as pw_videoout_ps5.c's */ };
+ static pthread_mutex_t dmem_lock = PTHREAD_MUTEX_INITIALIZER;
+ static struct {
++    PwReservePressure pressure;
++    int adaptive;
++    uint32_t warn_mib;
+     uint32_t reserve_mib, slice_mib;
+     unsigned int slices, held, given, taken, short_takes;
+     int last_status;
+@@ -251,6 +259,15 @@ static struct {
+     uint8_t holds[PW_CHILDREN_RUNNING_HARD];
+ } dmem;
+ 
++static int dmem_paused(uint32_t largest)
++{
++    pthread_mutex_lock(&dmem_lock);
++    int paused = dmem.adaptive && (dmem.pressure.low || largest == PW_CHILDREN_UNKNOWN ||
++        (uint64_t)largest < (uint64_t)dmem.warn_mib + pw_child_role_limit_mib(NULL, 1));
++    pthread_mutex_unlock(&dmem_lock);
++    return paused;
++}
++
+ static int dmem_take_locked(void)
+ {
+     const size_t bytes = (size_t)dmem.slice_mib << 20;
+@@ -283,10 +300,42 @@ static int dmem_give_locked(void)
+     return -1;
+ }
+ 
++/* No allocator queries or waiting in the guard. Give back at most one
++ * untouched reservation per tick. The game's and helpers' mappings never
++ * enter holds[]. A failed release keeps its offset and ownership. */
++unsigned int pw_children_ps5_relieve(uint32_t largest_mib, uint32_t warn_mib)
++{
++    if (!started || pthread_mutex_trylock(&dmem_lock)) return 0;
++    unsigned int released = 0, prior = dmem.pressure.low;
++    int status = 0;
++    if (dmem.adaptive) {
++        dmem.warn_mib = warn_mib;
++        int low = pw_reserve_pressure(&dmem.pressure, largest_mib, warn_mib,
++                                      dmem.slice_mib, dmem.reserve_mib);
++        if (low && dmem.held) {
++            status = dmem_give_locked();
++            if (!status) released = dmem.slice_mib;
++        }
++    }
++    unsigned int paused = dmem.pressure.low, held = dmem.held;
++    pthread_mutex_unlock(&dmem_lock);
++    if (prior != paused || released || status)
++        PS5LOG_LOG("PW_CEF reserve paused=%u largest_mib=%u released_mib=%u held=%u status=0x%x",
++                   paused, largest_mib, released, held, (unsigned)status);
++    return released;
++}
++
+ /* Up to one slice per program not running; a refused take stops it (logged, tried again next time). */
+ static void dmem_balance_locked(unsigned int running, const char *why)
+ {
+     const unsigned int target = pw_children_dmem_target(dmem.slices, running), before = dmem.held;
++    if (dmem.pressure.low) return;
++    if (dmem.adaptive && dmem.held < target) {
++        /* Do not refill into the warning band between two guard samples. */
++        const uint32_t free_mib = ps5.direct_free_mib ? ps5.direct_free_mib() : PW_CHILDREN_UNKNOWN;
++        if (free_mib == PW_CHILDREN_UNKNOWN ||
++            free_mib <= (uint64_t)dmem.warn_mib + (target - dmem.held + 1u) * dmem.slice_mib) return;
++    }
+     while (dmem.held < target && !dmem_take_locked()) dmem.taken++;
+     if (dmem.held != before || dmem.held < target)
+         PS5LOG_LOG("PW_WINE64 children direct reserve %s: held %u of %u slices of %u MiB, running %u, status 0x%x", why,
+@@ -296,6 +345,11 @@ static void dmem_balance_locked(unsigned int running, const char *why)
+ static void dmem_start(unsigned int max_running)
+ {
+     pthread_mutex_lock(&dmem_lock);
++    PwGuardMarks defaults;
++    pw_guard_marks_default(PW_GUARD_MODEL_AUTO, &defaults);
++    dmem.warn_mib = defaults.direct_warn;
++    dmem.adaptive = ps5.cef_budget > 0 && max_running == PW_CHILDREN_RUNNING_DEFAULT &&
++                    !getenv(PW_CHILDREN_DMEM_ENV) && !getenv(PW_CHILD_DMEM_LIMIT_ENV);
+     dmem.reserve_mib = pw_children_dmem_reserve_mib(getenv(PW_CHILDREN_DMEM_ENV));
+     dmem.slice_mib = pw_children_dmem_slice_mib(dmem.reserve_mib, max_running);
+     dmem.slices = pw_children_dmem_slices(dmem.reserve_mib, max_running);
+@@ -314,7 +368,7 @@ int pw_children_ps5_spawn(const struct pw_children_spawn *spawn)
+     pw_children_run_stats(&stats);
+     pthread_mutex_lock(&dmem_lock);
+     dmem_balance_locked(stats.running, "before a start");
+-    if (dmem.held && !dmem_give_locked()) { gave = 1; dmem.given++; }
++    if (!dmem.pressure.low && dmem.held && !dmem_give_locked()) { gave = 1; dmem.given++; }
+     pthread_mutex_unlock(&dmem_lock);
+     pid = pw_children_run_spawn(spawn);
+     saved = errno;
+@@ -464,7 +518,8 @@ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), cons
+     n = pw_children_run_memory(resident, mappings, PW_CHILDREN_RUNNING_HARD);
+     if (n) sum = pw_children_resident_mib(0, resident, n, &unknown);
+     title_maps = ps5.title_mappings ? ps5.title_mappings() : UINT64_MAX;
+-    pt = pw_children_pt_estimate(title_maps, mappings, n);
++    pt = ps5.cef_budget ? pw_children_live_total(title_maps, mappings, n)
++                        : pw_children_pt_estimate(title_maps, mappings, n);
+     PS5LOG_LOG("PW_WINE64 children census why=%s running=%u starts=%u refused=%u failed=%u ended=%u killed=%u "
+                "descendants=%u signals=%u/%u server=%d processes=%u threads=%u fds=%u sections=%u uncached=%u "
+                "files=%u shm=%d children_resident_mib=%u unreported=%u pt=%u/%u",
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index a4fb694..d54d47f 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -37,6 +37,10 @@ int pw_children_ps5_started(void);
+  * goes back to the pool, then pw_children_run_spawn (the pid, or -1 with errno); a failed start takes it again. */
+ int pw_children_ps5_spawn(const struct pw_children_spawn *spawn);
+ 
++/* Guard thread: return the number of unmapped reserve MiB actually given
++ * back. The caller must measure the largest free block again on success. */
++unsigned int pw_children_ps5_relieve(uint32_t largest_mib, uint32_t warn_mib);
++
+ /* The guard's resident figure with the started programs' (MiB, src/pw_memory_guard.h). */
+ uint32_t pw_children_ps5_guard_resident(uint32_t title_mib);
+ 
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index fab9b6a..8c98edb 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -51,7 +51,7 @@ typedef struct Child {
+     int cef_reserve;  /* -1 not reported, 0 short, 1 full */
+     uint64_t received;   /* output bytes read, for drain_output */
+     int output_closed;
+-    uint64_t resident, mappings;
++    uint64_t resident, mappings, mappings_ms;
+     uint32_t wine_threads;
+     struct {
+         unsigned reports, polls, state, rr, pressure;
+@@ -328,6 +328,7 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     pthread_mutex_lock(&lock);
+     child->resident = memory.resident;
+     child->mappings = memory.mappings;
++    if (config.cef_budget) child->mappings_ms = pw_children_io_now_ms();
+     child->wine_threads = memory.threads;
+     if (child->cef_role && !child->cef_dmem_refused && (frame->value & PW_CHILDREN_MEMORY_REFUSED)) {
+         child->cef_dmem_refused = 1;
+@@ -675,6 +676,7 @@ static Child *take_slot(void)
+         slot->received = 0;
+         slot->output_closed = 0;
+         slot->resident = slot->mappings = UINT64_MAX;
++        slot->mappings_ms = 0;
+         slot->wine_threads = 0;
+         memset(&slot->out, 0, sizeof(slot->out));
+         pw_children_log_init(&slot->log);
+@@ -828,6 +830,13 @@ static int accept_loader(int listener, const uint8_t token[PW_CHILDREN_TOKEN], u
+     }
+ }
+ 
++/* Same measure for admission and census, including a missing first report. */
++static uint64_t mapping_sample(const Child *child, uint64_t now)
++{
++    return config.cef_budget ? pw_children_recent_mappings(child->mappings, child->mappings_ms, now)
++                             : child->mappings;
++}
++
+ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+ {
+     static uint8_t boot[sizeof(struct pw_children_boot_header) + PW_CHILDREN_MAX_BOOT];
+@@ -869,12 +878,17 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+     if (state.pt_estimate != PW_CHILDREN_UNKNOWN) {
+         uint64_t maps[PW_CHILDREN_RUNNING_HARD];
+         unsigned int n = 0;
++        const uint64_t now = config.cef_budget ? pw_children_io_now_ms() : 0;
+         for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD; i++)
+-            if (children[i].used && !children[i].ended) maps[n++] = children[i].mappings;
+-        state.pt_estimate = pw_children_pt_estimate(state.pt_estimate, maps, n);
++            if (children[i].used && !children[i].ended) maps[n++] = mapping_sample(&children[i], now);
++        state.pt_estimate = config.cef_budget ? pw_children_live_total(state.pt_estimate, maps, n)
++                                              : pw_children_pt_estimate(state.pt_estimate, maps, n);
+     }
+     pthread_mutex_unlock(&lock);
+-    if ((verdict = pw_children_start_verdict(&state)) != PW_CHILDREN_START_OK) {
++    verdict = pw_children_start_verdict(&state);
++    if (config.cef_budget && verdict == PW_CHILDREN_START_OK && state.pt_estimate == PW_CHILDREN_UNKNOWN)
++        verdict = PW_CHILDREN_START_PAGES;
++    if (verdict != PW_CHILDREN_START_OK) {
+         pthread_mutex_lock(&lock);
+         stats.refused++;
+         if (role) {
+@@ -1161,10 +1175,11 @@ unsigned int pw_children_run_memory(uint64_t *resident, uint64_t *mappings, unsi
+ {
+     unsigned int n = 0;
+     pthread_mutex_lock(&lock);
++    const uint64_t now = mappings && config.cef_budget ? pw_children_io_now_ms() : 0;
+     for (unsigned int i = 0; i < PW_CHILDREN_RUNNING_HARD && n < max; i++) {
+         if (!children[i].used || children[i].ended) continue;
+         if (resident) resident[n] = children[i].resident;
+-        if (mappings) mappings[n] = children[i].mappings;
++        if (mappings) mappings[n] = mapping_sample(&children[i], now);
+         n++;
+     }
+     pthread_mutex_unlock(&lock);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 8a7f8b2..e6aa0f6 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1510,6 +1510,8 @@ static uint32_t children_direct_free_mib(void)
+ 
+ static uint64_t children_title_mappings(void)
+ {
++    if (cef_budget > 0 && children_start)
++        return pw_children_live_mappings(children_start->virtual_stats, children_start->memory_stats);
+     return children_start ? pw_children_mapping_estimate(children_start->virtual_stats) : UINT64_MAX;
+ }
+ 
+@@ -1654,6 +1656,15 @@ static void guard_tick(uint64_t now, uint64_t frames)
+     sample.resident_mib = pw_children_ps5_guard_resident(sample.resident_mib);
+     sample.direct_free_mib = guard_direct && total > 0 && guard_direct(0, total, 0x4000, &at, &largest) == 0 ?
+                              (uint32_t)(largest >> 20) : PW_GUARD_UNKNOWN;
++    if (cef_budget > 0 && !guard_close_pending &&
++        pw_children_ps5_relieve(sample.direct_free_mib, guard.marks.direct_warn)) {
++        /* Do not credit a release until the same kernel query confirms it.
++         * On a failed recheck retain the original low reading. */
++        const uint32_t before = sample.direct_free_mib;
++        if (guard_direct && total > 0 && !guard_direct(0, total, 0x4000, &at, &largest))
++            sample.direct_free_mib = (uint32_t)(largest >> 20);
++        PS5LOG_LOG("PW_CEF reserve before_mib=%u after_mib=%u", before, sample.direct_free_mib);
++    }
+     sample.flexible_free_mib = sceKernelAvailableFlexibleMemorySize(&flexible) == 0 ? (uint32_t)(flexible >> 20) :
+                                PW_GUARD_UNKNOWN;
+     sample.frames = frames;
+@@ -2915,6 +2926,7 @@ int main(int argc, char **argv)
+             if (children.enabled && children_status == 0 && !strcmp(library_root, PW_WINE64_ROOT_DATA)) {
+                 static char child_loader[PW_TITLE_SANDBOX_PATH_SIZE + 32], child_ntdll[PW_TITLE_SANDBOX_PATH_SIZE + 96];
+                 children_start = &start;
++                if (cef_budget > 0) (void)children_direct_free_mib();
+                 snprintf(child_loader, sizeof(child_loader), "%s/pw_child.elf", sandbox_app0);
+                 snprintf(child_ntdll, sizeof(child_ntdll), "%s" PW_WINE64_RUNTIME "/ntdll.prx", sandbox_app0);
+                 PwChildrenPs5 children_ps5 = {
+diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
+index 427f96f..0042517 100644
+--- a/tests/test_pw_children_budget.c
++++ b/tests/test_pw_children_budget.c
+@@ -104,6 +104,41 @@ static void test_pages(void)
+     assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
+ }
+ 
++static uint64_t runs;
++static unsigned backing(uint64_t *v, unsigned n)
++{
++    assert(n == 3);
++    v[2] = runs;
++    return 8;
++}
++
++static void test_live(void)
++{
++    struct pw_children_start_state s = fine();
++    uint64_t child[] = {1000, 100};
++    assert(pw_children_live_mappings(NULL, backing) == UINT64_MAX);
++    assert(pw_children_live_mappings(old_stats, backing) == UINT64_MAX);
++    assert(pw_children_live_mappings(live_stats, NULL) == UINT64_MAX);
++    runs = 800;
++    assert(pw_children_live_mappings(live_stats, backing) == 1073);
++    runs = 5043;
++    uint64_t title = pw_children_live_mappings(live_stats, backing);
++    assert(title == runs);
++    s.pt_estimate = pw_children_live_total(title, child, 2);
++    assert(s.pt_estimate == 6143 && pw_children_start_verdict(&s) == PW_CHILDREN_START_OK);
++    child[1]++;
++    s.pt_estimate = pw_children_live_total(title, child, 2);
++    assert(s.pt_estimate == 6144 && pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
++    assert(pw_children_recent_mappings(101, 100, 6100) == 101);
++    assert(pw_children_recent_mappings(101, 0, 100) == UINT64_MAX);
++    assert(pw_children_recent_mappings(101, 100, 99) == UINT64_MAX);
++    child[1] = pw_children_recent_mappings(101, 100, 6101);
++    assert(pw_children_live_total(title, child, 2) == PW_CHILDREN_UNKNOWN);
++    assert(pw_children_live_total(UINT64_MAX, child, 1) == PW_CHILDREN_UNKNOWN);
++    runs = UINT64_MAX;
++    assert(pw_children_live_mappings(live_stats, backing) == UINT64_MAX);
++}
++
+ static void test_census(void)
+ {
+     struct pw_children_census c;
+@@ -171,6 +206,7 @@ int main(void)
+     test_verdict();
+     test_guard_sum();
+     test_pages();
++    test_live();
+     test_census();
+     test_census_v2();
+     puts("pw_children_budget: ok");
+diff --git a/tests/test_pw_children_dmem.c b/tests/test_pw_children_dmem.c
+index b68a41f..6631baf 100644
+--- a/tests/test_pw_children_dmem.c
++++ b/tests/test_pw_children_dmem.c
+@@ -108,9 +108,25 @@ static void test_limit(void)
+     assert(!pw_child_dmem_claim(&b, pw_child_dmem_left(&b)) && !pw_child_dmem_left(&b));
+ }
+ 
++static void test_pressure(void)
++{
++    PwReservePressure p = {0};
++    assert(!pw_reserve_pressure(&p, 992, 512, 384, 1536) && !p.low);
++    assert(pw_reserve_pressure(&p, 896, 512, 384, 1536) && p.low);
++    assert(pw_reserve_pressure(&p, 483, 512, 384, 1536) && p.low);
++    assert(!pw_reserve_pressure(&p, 2431, 512, 384, 1536) && p.low);
++    assert(!pw_reserve_pressure(&p, 2432, 512, 384, 1536) && p.low);
++    assert(!pw_reserve_pressure(&p, UINT32_MAX, 512, 384, 1536) && p.low && !p.recovered);
++    for (unsigned i = 1; i <= 3; i++) {
++        assert(!pw_reserve_pressure(&p, 4354, 512, 384, 1536));
++        assert(p.low == (i < 3));
++    }
++}
++
+ int main(void)
+ {
+     test_reserve();
++    test_pressure();
+     test_slices();
+     test_cap();
+     test_limit();
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index 4c343b0..7b2950e 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -845,6 +845,11 @@ static void test_cef(void)
+     server.process[0].pid++;
+     assert(!pw_children_run_cef_active(&server));
+     server.process[0].pid--;
++    title.pt_estimate = PW_CHILDREN_UNKNOWN;
++    assert(spawn_one("b.exe", PW_CHILDREN_CLASS_CEF, MODE_DEAF, NULL) == -1 && errno == EAGAIN);
++    title.pt_estimate = 6144 - 1234;
++    assert(spawn_one("b.exe", PW_CHILDREN_CLASS_CEF, MODE_DEAF, NULL) == -1 && errno == EAGAIN);
++    title.pt_estimate--;
+     int deaf = spawn_one("b.exe", PW_CHILDREN_CLASS_CEF, MODE_DEAF, NULL);
+     assert(deaf > 0);
+     /* The deaf helper refuses the write. Only that one should need SIGKILL. */
+@@ -861,7 +866,7 @@ static void test_cef(void)
+     assert(logged("PW_CEF role=4 id=1 reserve=0") && logged("PW_CEF role=4 id=1 exit=2 code=17 reserve=0"));
+     assert(logged("PW_CEF role=4 id=2 reserve=1") && logged("PW_CEF role=4 id=2 exit=0 reserve=1"));
+     assert(logged("PW_CEF role=4 id=2 shutdown=1") && logged("PW_CEF shutdown=1 readers=0 killed=1 left=0 stop_drops=1"));
+-    assert(logged("PW_CEF role=4 refused=10 file_refusals=10"));
++    assert(logged("PW_CEF role=4 refused=12 file_refusals=10"));
+     assert(logged("PW_CEF suppressed=0"));
+     assert(spawn_one("a.exe", PW_CHILDREN_CLASS_CEF, MODE_NORMAL, NULL) < 0 && errno == ECANCELED);
+     assert(none_running() && all_exited());
+diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
+index 92757a9..2854101 100644
+--- a/wine/ps5/children/pw_children_budget.h
++++ b/wine/ps5/children/pw_children_budget.h
+@@ -169,9 +169,7 @@ static inline uint32_t pw_children_pt_estimate( uint64_t title_mappings, const u
+     return sum >= PW_CHILDREN_UNKNOWN ? PW_CHILDREN_UNKNOWN - 1 : (uint32_t)sum;
+ }
+ 
+-/* Keep the admission threshold in its original units. Failed calls and
+- * fixed replacements can inflate this conservative proxy. Wine 1299's
+- * live view count is a separate BeamNG diagnostic only. */
++/* Legacy proxy for profiles without both nonblocking Wine counters. */
+ enum { PW_CHILDREN_LIVE_VIEW_INDEX = 12 };
+ static inline uint64_t pw_children_mapping_estimate( unsigned int (*read_stats)(uint64_t *, unsigned int) )
+ {
+@@ -180,6 +178,41 @@ static inline uint64_t pw_children_mapping_estimate( unsigned int (*read_stats)(
+     return v[0] - v[1];
+ }
+ 
++/* BeamNG .43 has two overlapping measures of live address space. The
++ * view tree sees file views and reservations. The backing allocator sees
++ * splits inside a view. Keep the larger count per process, then sum across
++ * processes. This is a pressure estimate, not a physical page-table count.
++ * Neither failed calls nor replacements accumulate. Never call the blocking
++ * memory_stats export here (in particular, not on the STOP reader). */
++typedef unsigned int (*pw_children_stats_fn)(uint64_t *, unsigned int);
++static inline uint64_t pw_children_live_mappings(pw_children_stats_fn views, pw_children_stats_fn try_memory)
++{
++    uint64_t v[PW_CHILDREN_LIVE_VIEW_INDEX + 1] = {0}, backing[3] = {0};
++    if (!views || !try_memory || views(v, PW_CHILDREN_LIVE_VIEW_INDEX + 1) <= PW_CHILDREN_LIVE_VIEW_INDEX ||
++        try_memory(backing, 3) < 3)
++        return UINT64_MAX; /* unavailable or busy: defer new starts */
++    uint64_t live = v[PW_CHILDREN_LIVE_VIEW_INDEX], runs = backing[2];
++    if (live > UINT32_MAX || runs > UINT32_MAX) return UINT64_MAX;
++    return live > runs ? live : runs;
++}
++
++/* Two missed 2 s reports plus one interval of scheduling slack. */
++static inline uint64_t pw_children_recent_mappings(uint64_t count, uint64_t stamp, uint64_t now)
++{
++    if (!stamp || now < stamp || now - stamp > 6000) return UINT64_MAX;
++    return count;
++}
++
++/* Never turn a missing BeamNG report into zero mappings or a synthetic
++ * count. Leave it unknown in the census and defer admission explicitly. */
++static inline uint32_t pw_children_live_total(uint64_t title, const uint64_t *maps, unsigned int n)
++{
++    if (title == UINT64_MAX || title == PW_CHILDREN_UNKNOWN) return PW_CHILDREN_UNKNOWN;
++    for (unsigned int i = 0; i < n; ++i)
++        if (maps[i] == UINT64_MAX) return PW_CHILDREN_UNKNOWN;
++    return pw_children_pt_estimate(title, maps, n);
++}
++
+ /* ---- the server's census (Wine patch 1162, pw_wineserver_children_census) ---- */
+ 
+ /* Runtime .31 (Wine patch 1232): version 2 adds how the started programs use the
+diff --git a/wine/ps5/children/pw_children_dmem.h b/wine/ps5/children/pw_children_dmem.h
+index 13e4385..d065d84 100644
+--- a/wine/ps5/children/pw_children_dmem.h
++++ b/wine/ps5/children/pw_children_dmem.h
+@@ -105,6 +105,30 @@ static inline unsigned int pw_children_dmem_target( unsigned int slices, unsigne
+     return running >= slices ? 0 : slices - running;
+ }
+ 
++/* BeamNG only, default reserve. Latch low headroom across censuses and
++ * failed starts. A free block is not the sum of the released slices. Only
++ * resume normal balancing after three samples with room for even a full
++ * refill plus the warning margin and one spare slice. */
++typedef struct PwReservePressure {
++    unsigned int low, recovered;
++} PwReservePressure;
++
++static inline int pw_reserve_pressure(PwReservePressure *p, uint32_t largest, uint32_t warning,
++                                      uint32_t slice, uint32_t reserve)
++{
++    if (largest == PW_CHILDREN_UNKNOWN) { p->recovered = 0; return 0; }
++    uint64_t margin = (uint64_t)warning + slice;
++    if (largest <= margin) {
++        p->low = 1;
++        p->recovered = 0;
++        return 1;
++    }
++    if (p->low && largest >= margin + reserve) {
++        if (++p->recovered == 3) p->low = p->recovered = 0;
++    } else p->recovered = 0;
++    return 0;
++}
++
+ /* ---- a program's own books (native/child/pw_child_dmem_ps5.c) ---- */
+ 
+ typedef struct PwChildDmem
+diff --git a/wine/ps5/children/pw_children_wire.h b/wine/ps5/children/pw_children_wire.h
+index 36c16b6..7fc9e67 100644
+--- a/wine/ps5/children/pw_children_wire.h
++++ b/wine/ps5/children/pw_children_wire.h
+@@ -128,7 +128,7 @@ struct pw_children_memory
+     uint64_t resident;      /* bytes of the process's resident flexible memory */
+     uint64_t dmem;          /* direct bytes in use (renderer: loader ledger, including heap) */
+     uint64_t heap;          /* bytes of ntdll's heap */
+-    uint64_t mappings;      /* mmap minus munmap for the page-table guard */
++    uint64_t mappings;      /* per-process page-table estimate, including live BeamNG ranges */
+     uint32_t threads;       /* Wine threads in the loader's table */
+     uint32_t reserved;
+ };
+-- 
+2.55.0
+

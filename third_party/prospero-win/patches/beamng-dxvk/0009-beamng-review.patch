@@ -1,0 +1,614 @@
+From c67244ba0868330aef2555cc2aa779fff2e3305f Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 23 Dec 2026 00:33:24 +0100
+Subject: [PATCH] =?UTF-8?q?d3d11:=20ogranicz=20bloki=20BeamNG,=20sprawdzaj?=
+ =?UTF-8?q?=20odst=C4=99py=20wierszy=20i=20zg=C5=82aszaj=20brak=20pami?=
+ =?UTF-8?q?=C4=99ci?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ src/d3d11/d3d11_device.cpp      | 70 ++++++++++++++++++++---
+ src/d3d11/d3d11_initializer.cpp | 11 +++-
+ src/d3d11/d3d11_interop.cpp     |  5 ++
+ src/d3d11/d3d11_on_12.cpp       |  8 ++-
+ src/d3d11/d3d11_shader.cpp      |  5 ++
+ src/d3d11/d3d11_view_uav.cpp    |  4 +-
+ src/dxvk/dxvk_memory.cpp        | 99 ++++++++++++++++++++++-----------
+ src/dxvk/dxvk_memory.h          |  6 +-
+ src/dxvk/dxvk_sampler.cpp       |  6 +-
+ 9 files changed, 167 insertions(+), 47 deletions(-)
+
+diff --git a/src/d3d11/d3d11_device.cpp b/src/d3d11/d3d11_device.cpp
+index 0a3fd058..4973efd9 100644
+--- a/src/d3d11/d3d11_device.cpp
++++ b/src/d3d11/d3d11_device.cpp
+@@ -113,6 +113,11 @@ namespace dxvk {
+ 
+       *ppBuffer = buffer.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -159,6 +164,11 @@ namespace dxvk {
+       m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
+       *ppTexture1D = texture.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -248,9 +258,10 @@ namespace dxvk {
+       *ppTexture2D = texture.ref();
+       return S_OK;
+     } catch (const DxvkOutOfMemory& e) {
+-      *ppTexture2D = nullptr;
+       Logger::err(e.message());
+       return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -338,6 +349,11 @@ namespace dxvk {
+       m_initializer->InitTexture(texture->GetCommonTexture(), pInitialData);
+       *ppTexture3D = texture.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -426,6 +442,11 @@ namespace dxvk {
+     try {
+       *ppSRView = ref(new D3D11ShaderResourceView(this, pResource, &desc));
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -512,10 +533,15 @@ namespace dxvk {
+       return S_FALSE;
+     
+     try {
+-      auto uav = new D3D11UnorderedAccessView(this, pResource, &desc);
+-      m_initializer->InitUavCounter(uav);
+-      *ppUAView = ref(uav);
++      Com<D3D11UnorderedAccessView> uav = new D3D11UnorderedAccessView(this, pResource, &desc);
++      m_initializer->InitUavCounter(uav.ptr());
++      *ppUAView = uav.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -610,6 +636,11 @@ namespace dxvk {
+     try {
+       *ppRTView = ref(new D3D11RenderTargetView(this, pResource, &desc));
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -658,6 +689,11 @@ namespace dxvk {
+     try {
+       *ppDepthStencilView = ref(new D3D11DepthStencilView(this, pResource, &desc));
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -941,7 +977,7 @@ namespace dxvk {
+       &moduleInfo);
+ 
+     if (FAILED(hr))
+-      return E_INVALIDARG;
++      return hr;
+     
+     if (!ppGeometryShader)
+       return S_FALSE;
+@@ -1241,6 +1277,11 @@ namespace dxvk {
+     try {
+       *ppSamplerState = m_samplerObjects.Create(this, desc);
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+@@ -2374,7 +2415,12 @@ namespace dxvk {
+         texture->QueryInterface(ReturnedInterface, ppResource);
+         return S_OK;
+       }
+-      catch (const DxvkError& e) {
++      catch (const DxvkOutOfMemory& e) {
++        Logger::err(e.message());
++        return E_OUTOFMEMORY;
++      } catch (const std::bad_alloc&) {
++        return E_OUTOFMEMORY;
++      } catch (const DxvkError& e) {
+         Logger::err(e.message());
+         return E_INVALIDARG;
+       }
+@@ -2407,7 +2453,12 @@ namespace dxvk {
+       texture->QueryInterface(ReturnedInterface, ppResource);
+       return S_OK;
+     }
+-    catch (const DxvkError& e) {
++    catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
++    } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+     }
+@@ -3332,6 +3383,11 @@ namespace dxvk {
+       
+       *ppSwapChain = presenter.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_FAIL;
+diff --git a/src/d3d11/d3d11_initializer.cpp b/src/d3d11/d3d11_initializer.cpp
+index 0531e9ff..d5dfe967 100644
+--- a/src/d3d11/d3d11_initializer.cpp
++++ b/src/d3d11/d3d11_initializer.cpp
+@@ -195,6 +195,15 @@ namespace dxvk {
+           for (uint32_t mip = 0; fits && mip < image->info().mipLevels; ++mip) {
+             auto blocks = util::computeBlockCount(image->mipLevelExtent(mip), formatInfo->blockSize);
+             VkDeviceSize rowBytes = blocks.width * formatInfo->elementSize;
++            // Only a second block row needs a stride. Fall back for
++            // short strides before allocating any of the bands.
++            for (uint32_t layer = 0; layer < image->info().numLayers; ++layer) {
++              const auto& data = pInitialData[D3D11CalcSubresource(mip, layer, desc->MipLevels)];
++              if (!data.pSysMem || !rowBytes)
++                throw DxvkError("DXVK: Invalid texture upload data");
++              if (blocks.height > 1 && rowBytes > data.SysMemPitch)
++                fits = false;
++            }
+             for (uint32_t left = blocks.height; fits && left; ) {
+               uint32_t rows = upload_rows::count(rowBytes, left, granule.height);
+               count += image->info().numLayers;
+@@ -211,8 +220,6 @@ namespace dxvk {
+               VkDeviceSize rowBytes = blocks.width * formatInfo->elementSize;
+               for (uint32_t layer = 0; layer < image->info().numLayers; ++layer) {
+                 const auto& src = pInitialData[D3D11CalcSubresource(mip, layer, desc->MipLevels)];
+-                if (!src.pSysMem || !rowBytes || rowBytes > src.SysMemPitch)
+-                  throw DxvkError("DXVK: Invalid texture upload pitch");
+ 
+                 for (uint32_t y = 0; y < blocks.height; ) {
+                   uint32_t rows = upload_rows::count(rowBytes, blocks.height - y, granule.height);
+diff --git a/src/d3d11/d3d11_interop.cpp b/src/d3d11/d3d11_interop.cpp
+index 04fef383..cc0b2c4b 100644
+--- a/src/d3d11/d3d11_interop.cpp
++++ b/src/d3d11/d3d11_interop.cpp
+@@ -152,6 +152,11 @@ namespace dxvk {
+       Com<D3D11Texture2D> texture = new D3D11Texture2D(m_device, &desc, 0, vkImage);
+       *ppTexture2D = texture.ref();
+       return S_OK;
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_on_12.cpp b/src/d3d11/d3d11_on_12.cpp
+index 268bd759..0638388e 100644
+--- a/src/d3d11/d3d11_on_12.cpp
++++ b/src/d3d11/d3d11_on_12.cpp
+@@ -45,7 +45,8 @@ namespace dxvk {
+           D3D12_RESOURCE_STATES   InputState,
+           D3D12_RESOURCE_STATES   OutputState,
+           REFIID                  riid,
+-          void**                  ppResource11) {
++          void**                  ppResource11) try {
++    InitReturnPtr(ppResource11);
+     Com<ID3D12DXVKInteropDevice> interopDevice;
+     m_d3d12Device->QueryInterface(__uuidof(ID3D12DXVKInteropDevice), reinterpret_cast<void**>(&interopDevice));
+ 
+@@ -103,6 +104,11 @@ namespace dxvk {
+     }
+ 
+     return resource->QueryInterface(riid, ppResource11);
++  } catch (const DxvkOutOfMemory& e) {
++    Logger::err(e.message());
++    return E_OUTOFMEMORY;
++  } catch (const std::bad_alloc&) {
++    return E_OUTOFMEMORY;
+   }
+ 
+ 
+diff --git a/src/d3d11/d3d11_shader.cpp b/src/d3d11/d3d11_shader.cpp
+index e401593b..b509ea63 100644
+--- a/src/d3d11/d3d11_shader.cpp
++++ b/src/d3d11/d3d11_shader.cpp
+@@ -117,6 +117,11 @@ namespace dxvk {
+     try {
+       module = D3D11CommonShader(pDevice, pShaderKey,
+         pDxbcModuleInfo, pShaderBytecode, BytecodeLength);
++    } catch (const DxvkOutOfMemory& e) {
++      Logger::err(e.message());
++      return E_OUTOFMEMORY;
++    } catch (const std::bad_alloc&) {
++      return E_OUTOFMEMORY;
+     } catch (const DxvkError& e) {
+       Logger::err(e.message());
+       return E_INVALIDARG;
+diff --git a/src/d3d11/d3d11_view_uav.cpp b/src/d3d11/d3d11_view_uav.cpp
+index f3643dbc..cdbc5ae2 100644
+--- a/src/d3d11/d3d11_view_uav.cpp
++++ b/src/d3d11/d3d11_view_uav.cpp
+@@ -12,8 +12,6 @@ namespace dxvk {
+     const D3D11_UNORDERED_ACCESS_VIEW_DESC1* pDesc)
+   : D3D11DeviceChild<ID3D11UnorderedAccessView1>(pDevice),
+     m_resource(pResource), m_desc(*pDesc) {
+-    ResourceAddRefPrivate(m_resource);
+-
+     D3D11_COMMON_RESOURCE_DESC resourceDesc;
+     GetCommonResourceDesc(pResource, &resourceDesc);
+     
+@@ -123,6 +121,8 @@ namespace dxvk {
+ 
+       m_imageView = GetCommonTexture(pResource)->GetImage()->createView(viewInfo);
+     }
++
++    ResourceAddRefPrivate(m_resource);
+   }
+   
+   
+diff --git a/src/dxvk/dxvk_memory.cpp b/src/dxvk/dxvk_memory.cpp
+index b9474948..a04e523e 100644
+--- a/src/dxvk/dxvk_memory.cpp
++++ b/src/dxvk/dxvk_memory.cpp
+@@ -11,6 +11,13 @@
+ 
+ namespace dxvk {
+ 
++  [[noreturn]] static void throwMemoryError(VkResult vr, std::string message) {
++    if (vr == VK_ERROR_OUT_OF_DEVICE_MEMORY || vr == VK_ERROR_OUT_OF_HOST_MEMORY)
++      throw DxvkOutOfMemory(std::move(message));
++    throw DxvkError(std::move(message));
++  }
++
++
+   void DxvkMemoryChunk::addAllocation(DxvkResourceAllocation* allocation) {
+     allocation->m_nextInChunk = allocationList;
+ 
+@@ -80,7 +87,7 @@ namespace dxvk {
+       m_vkd->device(), &info, nullptr, &view);
+ 
+     if (vr != VK_SUCCESS) {
+-      throw DxvkError(str::format("Failed to create Vulkan buffer view: ", vr,
++      throwMemoryError(vr, str::format("Failed to create Vulkan buffer view: ", vr,
+         "\n   usage:  0x", std::hex, key.usage,
+         "\n   format: ", key.format,
+         "\n   offset: ", std::dec, key.offset,
+@@ -137,7 +144,7 @@ namespace dxvk {
+       m_vkd->device(), &info, nullptr, &view);
+ 
+     if (vr != VK_SUCCESS)
+-      throw DxvkError(str::format("Failed to create Vulkan image view: ", vr));
++      throwMemoryError(vr, str::format("Failed to create Vulkan image view: ", vr));
+ 
+     m_views.insert({ key, view });
+     return view;
+@@ -645,6 +652,11 @@ namespace dxvk {
+           size, selectedPool.maxChunkSize);
+ 
+         if (freeChunkIndex >= 0) {
++          // Map before transferring ownership. A failed map must not
++          // leave an unmapped chunk in the mapped pool.
++          if (!mapDeviceMemory(oppositePool.chunks[freeChunkIndex].memory, allocationInfo.properties))
++            continue;
++
+           uint32_t poolChunkIndex = selectedPool.pageAllocator.addChunk(oppositePool.chunks[freeChunkIndex].memory.size);
+           selectedPool.chunks.resize(std::max<size_t>(selectedPool.chunks.size(), poolChunkIndex + 1u));
+           selectedPool.chunks[poolChunkIndex] = oppositePool.chunks[freeChunkIndex];
+@@ -652,8 +664,6 @@ namespace dxvk {
+           oppositePool.pageAllocator.removeChunk(freeChunkIndex);
+           oppositePool.chunks[freeChunkIndex] = DxvkMemoryChunk();
+ 
+-          mapDeviceMemory(selectedPool.chunks[poolChunkIndex].memory, allocationInfo.properties);
+-
+           address = selectedPool.alloc(size, requirements.alignment);
+ 
+           if (likely(address >= 0))
+@@ -666,6 +676,8 @@ namespace dxvk {
+       // especially when a multiple such resources are created at once.
+       VkDeviceSize maxChunkSize = selectedPool.maxChunkSize;
+       uint32_t minResourcesPerChunk = 4u;
++      static const bool beam = env::getExeName() == "BeamNG.drive.x64.exe";
++      const bool compact = beam && (allocationInfo.properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+ 
+       if (allocationInfo.properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+         if (allocationInfo.properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+@@ -688,33 +700,44 @@ namespace dxvk {
+         }
+       }
+ 
++      if (compact) {
++        // The HVV heap share need not contain a whole number of pages.
++        maxChunkSize = alignDown(maxChunkSize, DxvkPageAllocator::PageSize);
++        minResourcesPerChunk = 1u;
++      }
++
+       if (size * minResourcesPerChunk > maxChunkSize) {
+         DxvkDeviceMemory memory = allocateDeviceMemory(type, requirements.size, nullptr);
+ 
+         if (!memory.memory)
+           continue;
+ 
+-        mapDeviceMemory(memory, allocationInfo.properties);
+-        return createAllocation(type, memory, allocationInfo);
++        if (mapDeviceMemory(memory, allocationInfo.properties))
++          return createAllocation(type, memory, allocationInfo);
++
++        freeDeviceMemory(type, memory);
++        continue;
+       }
+ 
+-      // Try to allocate a new chunk that is large enough to hold
+-      // multiple resources of the type we're tying to allocate.
+       VkDeviceSize desiredSize = selectedPool.nextChunkSize;
+ 
+-      while (desiredSize < size * minResourcesPerChunk)
+-        desiredSize *= 2u;
++      if (compact) {
++        // The texture cooker runs alongside the Vulkan renderer. Keep small
++        // resources pooled, but don't multiply large requests or inherit
++        // past pool growth. addChunk truncates partial pages.
++        const VkDeviceSize floor = std::min(selectedPool.maxChunkSize, upload_rows::Limit);
++        desiredSize = std::max(floor, align(size, DxvkPageAllocator::PageSize));
++      } else {
++        while (desiredSize < size * minResourcesPerChunk)
++          desiredSize *= 2u;
+ 
+-      // Do not turn a bounded staging request back into a 64 MiB pool
+-      // growth on the same host-coherent heap.
+-      if (allocationInfo.properties == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+-       && size <= upload_rows::Limit && desiredSize > upload_rows::Limit) {
+-        static const bool beam = env::getExeName() == "BeamNG.drive.x64.exe";
+-        if (beam)
+-          desiredSize = upload_rows::Limit;
++        // Keep bounded staging requests on the host-coherent heap.
++        if (beam && allocationInfo.properties == (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
++         && size <= upload_rows::Limit)
++          desiredSize = std::min(desiredSize, upload_rows::Limit);
+       }
+ 
+-      if (allocateChunkInPool(type, selectedPool, allocationInfo.properties, size, desiredSize)) {
++      if (allocateChunkInPool(type, selectedPool, allocationInfo.properties, size, desiredSize, compact)) {
+         address = selectedPool.alloc(size, requirements.alignment);
+         return createAllocation(type, selectedPool, address, size, allocationInfo);
+       }
+@@ -737,8 +760,10 @@ namespace dxvk {
+       memory = allocateDeviceMemory(type, requirements.size, next);
+ 
+       if (likely(memory.memory != VK_NULL_HANDLE)) {
+-        mapDeviceMemory(memory, allocationInfo.properties);
+-        return createAllocation(type, memory, allocationInfo);
++        if (mapDeviceMemory(memory, allocationInfo.properties))
++          return createAllocation(type, memory, allocationInfo);
++
++        freeDeviceMemory(type, memory);
+       }
+     }
+ 
+@@ -838,7 +863,7 @@ namespace dxvk {
+       &createInfo, nullptr, &buffer);
+ 
+     if (vr != VK_SUCCESS) {
+-      throw DxvkError(str::format("Failed to create buffer: ", vr,
++      throwMemoryError(vr, str::format("Failed to create buffer: ", vr,
+         "\n  size:    ", createInfo.size,
+         "\n  usage:   ", std::hex, createInfo.usage,
+         "\n  flags:   ", createInfo.flags));
+@@ -893,7 +918,7 @@ namespace dxvk {
+         allocation->m_memory, allocation->m_address & DxvkPageAllocator::ChunkAddressMask);
+ 
+       if (vr != VK_SUCCESS) {
+-        throw DxvkError(str::format("Failed to bind buffer memory: ", vr,
++        throwMemoryError(vr, str::format("Failed to bind buffer memory: ", vr,
+           "\n  size:    ", createInfo.size,
+           "\n  usage:   ", std::hex, createInfo.usage,
+           "\n  flags:   ", createInfo.flags));
+@@ -918,7 +943,7 @@ namespace dxvk {
+     VkResult vr = vk->vkCreateImage(vk->device(), &createInfo, nullptr, &image);
+ 
+     if (vr != VK_SUCCESS) {
+-      throw DxvkError(str::format("Failed to create image: ", vr,
++      throwMemoryError(vr, str::format("Failed to create image: ", vr,
+         "\n  type:    ", createInfo.imageType,
+         "\n  format:  ", createInfo.format,
+         "\n  extent:  ", createInfo.extent.width, "x", createInfo.extent.height, "x", createInfo.extent.depth,
+@@ -1039,7 +1064,7 @@ namespace dxvk {
+         allocation->m_address & DxvkPageAllocator::ChunkAddressMask);
+ 
+       if (vr != VK_SUCCESS) {
+-        throw DxvkError(str::format("Failed to bind image memory: ", vr,
++        throwMemoryError(vr, str::format("Failed to bind image memory: ", vr,
+           "\n  type:    ", createInfo.imageType,
+           "\n  format:  ", createInfo.format,
+           "\n  extent:  ", createInfo.extent.width, "x", createInfo.extent.height, "x", createInfo.extent.depth,
+@@ -1284,7 +1309,8 @@ namespace dxvk {
+           DxvkMemoryPool&       pool,
+           VkMemoryPropertyFlags properties,
+           VkDeviceSize          requiredSize,
+-          VkDeviceSize          desiredSize) {
++          VkDeviceSize          desiredSize,
++          bool                  compact) {
+     // Try to allocate device memory. If the allocation fails, retry with
+     // a smaller size until we reach a point where we cannot service the
+     // allocation.
+@@ -1298,7 +1324,10 @@ namespace dxvk {
+     if (!chunk.memory)
+       return false;
+ 
+-    mapDeviceMemory(chunk, properties);
++    if (!mapDeviceMemory(chunk, properties)) {
++      freeDeviceMemory(type, chunk);
++      return false;
++    }
+ 
+     // If we expect the application to require more memory in the
+     // future, increase the chunk size for subsequent allocations.
+@@ -1313,6 +1342,8 @@ namespace dxvk {
+     pool.chunks[chunkIndex].memory = chunk;
+     pool.chunks[chunkIndex].unusedTime = high_resolution_clock::time_point();
+     pool.chunks[chunkIndex].canMove = true;
++    // Return exact-sized large chunks as soon as the last user is gone.
++    pool.chunks[chunkIndex].releaseOnEmpty = compact && chunk.size > upload_rows::Limit;
+     return true;
+   }
+ 
+@@ -1554,7 +1585,7 @@ namespace dxvk {
+       // Free the chunk if it is smaller than the current chunk size of
+       // the pool, since it is unlikely to be useful for future allocations.
+       // Also free if the pending allocation would exceed the heap budget.
+-      bool shouldFree = chunk.memory.size < pool.nextChunkSize
++      bool shouldFree = chunk.releaseOnEmpty || chunk.memory.size < pool.nextChunkSize
+         || allocationSize + heapAllocated > heapBudget
+         || allocationSize > heapBudget;
+ 
+@@ -1606,23 +1637,28 @@ namespace dxvk {
+   }
+ 
+ 
+-  void DxvkMemoryAllocator::mapDeviceMemory(
++  bool DxvkMemoryAllocator::mapDeviceMemory(
+           DxvkDeviceMemory&     memory,
+           VkMemoryPropertyFlags properties) {
+     if (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+       if (memory.mapPtr)
+-        return;
++        return true;
+ 
+       auto vk = m_device->vkd();
+ 
++      void* ptr = nullptr;
+       VkResult vr = vk->vkMapMemory(vk->device(),
+-        memory.memory, 0, memory.size, 0, &memory.mapPtr);
++        memory.memory, 0, memory.size, 0, &ptr);
++
++      if (vr == VK_ERROR_OUT_OF_DEVICE_MEMORY || vr == VK_ERROR_OUT_OF_HOST_MEMORY)
++        return false;
+ 
+       if (vr != VK_SUCCESS) {
+         throw DxvkError(str::format("Failed to map Vulkan memory: ", vr,
+           "\n  size: ", memory.size, " bytes"));
+       }
+ 
++      memory.mapPtr = ptr;
+       if (m_device->config().zeroMappedMemory)
+         bit::bclear(memory.mapPtr, memory.size);
+ 
+@@ -1631,7 +1667,7 @@ namespace dxvk {
+         reinterpret_cast<uintptr_t>(memory.mapPtr) + memory.size - 1u));
+     } else {
+       if (!memory.mapPtr)
+-        return;
++        return true;
+ 
+       auto vk = m_device->vkd();
+       vk->vkUnmapMemory(vk->device(), memory.memory);
+@@ -1642,6 +1678,7 @@ namespace dxvk {
+ 
+       memory.mapPtr = nullptr;
+     }
++    return true;
+   }
+ 
+ 
+diff --git a/src/dxvk/dxvk_memory.h b/src/dxvk/dxvk_memory.h
+index c432df0f..0a5d65ae 100644
+--- a/src/dxvk/dxvk_memory.h
++++ b/src/dxvk/dxvk_memory.h
+@@ -87,6 +87,7 @@ namespace dxvk {
+     /// Whether defragmentation can be performed on this chunk.
+     /// Only relevant for chunks in non-mappable device memory.
+     VkBool32 canMove = true;
++    bool releaseOnEmpty = false;
+ 
+     void addAllocation(DxvkResourceAllocation* allocation);
+     void removeAllocation(DxvkResourceAllocation* allocation);
+@@ -1348,7 +1349,8 @@ namespace dxvk {
+             DxvkMemoryPool&       pool,
+             VkMemoryPropertyFlags properties,
+             VkDeviceSize          requiredSize,
+-            VkDeviceSize          desiredSize);
++            VkDeviceSize          desiredSize,
++            bool                  compact);
+ 
+     void freeDeviceMemory(
+             DxvkMemoryType&       type,
+@@ -1385,7 +1387,7 @@ namespace dxvk {
+             VkDeviceSize          minSize,
+             VkDeviceSize          maxSize) const;
+ 
+-    void mapDeviceMemory(
++    bool mapDeviceMemory(
+             DxvkDeviceMemory&     memory,
+             VkMemoryPropertyFlags properties);
+ 
+diff --git a/src/dxvk/dxvk_sampler.cpp b/src/dxvk/dxvk_sampler.cpp
+index f2ae525f..d00950d6 100644
+--- a/src/dxvk/dxvk_sampler.cpp
++++ b/src/dxvk/dxvk_sampler.cpp
+@@ -48,8 +48,10 @@ namespace dxvk {
+     if (reductionInfo.reductionMode != VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE)
+       reductionInfo.pNext = std::exchange(samplerInfo.pNext, &reductionInfo);
+ 
+-    if (vk->vkCreateSampler(vk->device(),
+-        &samplerInfo, nullptr, &m_sampler) != VK_SUCCESS)
++    VkResult vr = vk->vkCreateSampler(vk->device(), &samplerInfo, nullptr, &m_sampler);
++    if (vr == VK_ERROR_OUT_OF_DEVICE_MEMORY || vr == VK_ERROR_OUT_OF_HOST_MEMORY)
++      throw DxvkOutOfMemory("DxvkSampler: Not enough memory for sampler");
++    if (vr != VK_SUCCESS)
+       throw DxvkError("DxvkSampler::DxvkSampler: Failed to create sampler");
+   }
+ 
+-- 
+2.55.0
+

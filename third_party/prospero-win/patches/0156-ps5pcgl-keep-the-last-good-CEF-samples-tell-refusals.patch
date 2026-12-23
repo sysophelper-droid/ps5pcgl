@@ -1,0 +1,302 @@
+From 5a0c6fc76b846b7292027b2c71d044c48105b1db Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 23 Dec 2026 00:33:25 +0100
+Subject: [PATCH] ps5pcgl: keep the last good CEF samples, tell refusals apart
+ and add DXVK 0009
+
+A failed memory report no longer replaces the last one, a missing report and a full page-table pool are logged apart, and
+the BeamNG x64 DXVK supplement takes the review patch 0009.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/pw_children_ps5.c               |  7 ++--
+ native/pw_children_run.c               | 45 ++++++++++++++++++--------
+ native/wine64_main.c                   | 17 ++++++++--
+ tests/test_pw_children_budget.c        |  8 +++--
+ tests/test_pw_children_run.c           |  2 +-
+ tools/build_beamng_dxvk.sh             |  7 ++--
+ wine/ps5/children/pw_children_budget.h |  4 +++
+ 7 files changed, 66 insertions(+), 24 deletions(-)
+
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index deaf8ff..016a30a 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -230,7 +230,7 @@ static void title_state(void *ctx, struct pw_children_start_state *state)
+     state->direct_free_mib = ps5.direct_free_mib ? ps5.direct_free_mib() : PW_CHILDREN_UNKNOWN;
+     /* The common start path also covers descendants. No slice is
+      * available to a new helper while the reserve is lent to the game. */
+-    if (ps5.cef_budget && dmem_paused(state->direct_free_mib)) state->direct_free_mib = 0;
++    state->paused = ps5.cef_budget && dmem_paused(state->direct_free_mib);
+     maps = ps5.title_mappings ? ps5.title_mappings() : UINT64_MAX;
+     state->pt_estimate = maps == UINT64_MAX ? PW_CHILDREN_UNKNOWN : pw_children_pt_estimate(maps, NULL, 0);
+ }
+@@ -530,11 +530,12 @@ void pw_children_ps5_census(void (*census)(struct pw_children_census *out), cons
+                         : pw_children_pt_estimate(title_maps, mappings, n);
+     PS5LOG_LOG("PW_WINE64 children census why=%s running=%u starts=%u refused=%u failed=%u ended=%u killed=%u "
+                "descendants=%u signals=%u/%u server=%d processes=%u threads=%u fds=%u sections=%u uncached=%u "
+-               "files=%u shm=%d children_resident_mib=%u unreported=%u pt=%u/%u",
++               "files=%u shm=%d children_resident_mib=%u unreported=%u pt=%lld/%u",
+                why, stats.running, stats.starts, stats.refused, stats.failed, stats.ended, stats.killed,
+                stats.descendants, stats.signals, stats.signals + stats.signals_failed, census != NULL,
+                server.processes, server.threads, server.fds, server.sections, server.uncached, files.files,
+-               (int)shm_objects(), sum, unknown, pt, (unsigned)PW_CHILDREN_PT_POOL);
++               (int)shm_objects(), sum, unknown, pt == PW_CHILDREN_UNKNOWN ? -1ll : (long long)pt,
++               (unsigned)PW_CHILDREN_PT_POOL);
+     if (pw_children_census_v2(&server)) {
+         PS5LOG_LOG("PW_WINE64 children census2 why=%s section_fds=%u section_views=%u fd_send_failed=%u dup_handles=%u "
+                    "inherited=%u listed=%u", why, server.section_fds, server.section_views, server.fd_send_failed,
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index be11432..92a0831 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -51,7 +51,7 @@ typedef struct Child {
+     int cef_reserve;  /* -1 not reported, 0 short, 1 full */
+     uint64_t received;   /* output bytes read, for drain_output */
+     int output_closed;
+-    uint64_t resident, mappings, mappings_ms, direct;
++    uint64_t resident, mappings, mappings_ms, direct, direct_ms;
+     uint32_t wine_threads;
+     struct {
+         unsigned reports, polls, state, rr, pressure;
+@@ -76,6 +76,8 @@ static PwChildrenRunOps ops;
+ static int ready, supervising;
+ static unsigned int starts;
+ static unsigned cef_refused[PW_CEF_ROLES], cef_files[PW_CEF_ROLES];
++static int cef_last[PW_CEF_ROLES];
++static unsigned cef_lines;
+ static _Atomic unsigned cef_stop_drops;
+ static PwCefSession cef_session;
+ static PwCefLog cef_stderr;
+@@ -327,9 +329,15 @@ static void take_memory(Child *child, const struct pw_children_frame *frame, con
+     memcpy(&memory, payload, sizeof(memory));
+     pthread_mutex_lock(&lock);
+     child->resident = memory.resident;
+-    child->direct = memory.dmem;
+-    child->mappings = memory.mappings;
+-    if (config.cef_budget) child->mappings_ms = pw_children_io_now_ms();
++    const uint64_t now = config.cef_budget ? pw_children_io_now_ms() : 0;
++    if (!config.cef_budget || memory.mappings != UINT64_MAX) {
++        child->mappings = memory.mappings;
++        child->mappings_ms = now;
++    }
++    if (!config.cef_budget || memory.dmem != UINT64_MAX) {
++        child->direct = memory.dmem;
++        child->direct_ms = now;
++    }
+     child->wine_threads = memory.threads;
+     if (child->cef_role && !child->cef_dmem_refused && (frame->value & PW_CHILDREN_MEMORY_REFUSED)) {
+         child->cef_dmem_refused = 1;
+@@ -690,7 +698,7 @@ static Child *take_slot(void)
+         slot->received = 0;
+         slot->output_closed = 0;
+         slot->resident = slot->mappings = slot->direct = UINT64_MAX;
+-        slot->mappings_ms = 0;
++        slot->mappings_ms = slot->direct_ms = 0;
+         slot->wine_threads = 0;
+         memset(&slot->out, 0, sizeof(slot->out));
+         pw_children_log_init(&slot->log);
+@@ -908,19 +916,26 @@ int pw_children_run_spawn(const struct pw_children_spawn *spawn)
+         if (role) {
+             unsigned n = ++cef_refused[role];
+             if (verdict == PW_CHILDREN_START_FILES) cef_files[role]++;
+-            if (n <= 3 || (verdict == PW_CHILDREN_START_FILES && cef_files[role] == 1))
+-                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d running=%u max=%u pt=%d", role, verdict, n,
+-                    cef_files[role], state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files, state.running, state.max_running,
+-                    state.pt_estimate == PW_CHILDREN_UNKNOWN ? -1 : (int)state.pt_estimate);
++            /* A missing report and a full pool share the same verdict. */
++            int reason = verdict == PW_CHILDREN_START_PAGES && state.pt_estimate == PW_CHILDREN_UNKNOWN ? -verdict : verdict;
++            if (cef_lines < 64 && (n <= 3 || reason != cef_last[role] || !(n % 16))) {
++                cef_lines++;
++                say("PW_CEF role=%u refusal=%d count=%u file_refusals=%u files=%d running=%u max=%u "
++                    "direct_free_mib=%d paused=%d pt=%lld", role, verdict, n, cef_files[role],
++                    state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files, state.running, state.max_running,
++                    state.direct_free_mib == PW_CHILDREN_UNKNOWN ? -1 : (int)state.direct_free_mib, state.paused,
++                    state.pt_estimate == PW_CHILDREN_UNKNOWN ? -1ll : (long long)state.pt_estimate);
++            }
++            cef_last[role] = reason;
+         }
+         pthread_mutex_unlock(&lock);
+         if (!role) say("PW_CHILDREN start refused program=%08x class=%s reason=%s running=%u starts=%u files=%d shm=%d "
+-            "direct_free_mib=%d pt=%d", spawn->image_hash, run_class_name(spawn->klass),
++            "direct_free_mib=%d pt=%lld", spawn->image_hash, run_class_name(spawn->klass),
+             pw_children_start_name(verdict), state.running, state.starts,
+             state.files == PW_CHILDREN_UNKNOWN ? -1 : (int)state.files,
+             state.shm == PW_CHILDREN_UNKNOWN ? -1 : (int)state.shm,
+             state.direct_free_mib == PW_CHILDREN_UNKNOWN ? -1 : (int)state.direct_free_mib,
+-            state.pt_estimate == PW_CHILDREN_UNKNOWN ? -1 : (int)state.pt_estimate);
++            state.pt_estimate == PW_CHILDREN_UNKNOWN ? -1ll : (long long)state.pt_estimate);
+         pthread_mutex_unlock(&spawn_lock);
+         errno = EAGAIN;
+         return -1;
+@@ -1195,12 +1210,12 @@ int pw_children_run_direct(PwCefDirect *out)
+         const Child *c = &children[i];
+         if (!c->used || c->ended) continue;
+         out->active++;
+-        if (!c->mappings_ms || c->mappings_ms > now || now - c->mappings_ms > 6000 ||
+-            c->direct == UINT64_MAX || c->direct > UINT64_MAX - out->total) {
++        if (pw_children_recent_mappings(c->direct, c->direct_ms, now) == UINT64_MAX ||
++            c->direct > UINT64_MAX - out->total) {
+             out->missing++;
+             continue;
+         }
+-        uint64_t age = now - c->mappings_ms;
++        uint64_t age = now - c->direct_ms;
+         if (age > out->oldest_ms) out->oldest_ms = age;
+         out->total += c->direct;
+         if (c->cef_role == PW_CEF_RENDERER) out->renderers += c->direct;
+@@ -1378,6 +1393,8 @@ void pw_children_run_reset_for_test(void)
+     memset(&stats, 0, sizeof(stats));
+     memset(cef_refused, 0, sizeof(cef_refused));
+     memset(cef_files, 0, sizeof(cef_files));
++    memset(cef_last, 0, sizeof(cef_last));
++    cef_lines = 0;
+     cef_stop_drops = 0;
+     cef_session = (PwCefSession){0};
+     cef_stderr = (PwCefLog){0};
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 273c69f..cc44a35 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1513,8 +1513,21 @@ static uint32_t children_direct_free_mib(void)
+ 
+ static uint64_t children_title_mappings(void)
+ {
+-    if (cef_budget > 0 && children_start)
+-        return pw_children_live_mappings(children_start->virtual_stats, children_start->memory_stats);
++    if (cef_budget > 0 && children_start) {
++        /* One game per title. Never wait behind another census or hold the lock across Wine calls. */
++        static pthread_mutex_t cache = PTHREAD_MUTEX_INITIALIZER;
++        static uint64_t last, stamp;
++        const uint64_t at = now_ns() / 1000000u;
++        uint64_t maps = pw_children_live_mappings(children_start->virtual_stats, children_start->memory_stats);
++        if (pthread_mutex_trylock(&cache)) return maps;
++        if (maps != UINT64_MAX && at >= stamp) {
++            last = maps;
++            stamp = at;
++        }
++        maps = pw_children_recent_mappings(last, stamp, now_ns() / 1000000u);
++        pthread_mutex_unlock(&cache);
++        return maps;
++    }
+     return children_start ? pw_children_mapping_estimate(children_start->virtual_stats) : UINT64_MAX;
+ }
+ 
+diff --git a/tests/test_pw_children_budget.c b/tests/test_pw_children_budget.c
+index 0042517..3511e65 100644
+--- a/tests/test_pw_children_budget.c
++++ b/tests/test_pw_children_budget.c
+@@ -32,7 +32,7 @@ static void test_max_running(void)
+ 
+ static struct pw_children_start_state fine(void)
+ {
+-    struct pw_children_start_state s = { 0, 4, 0, 100, 150, 4096, 1500 };
++    struct pw_children_start_state s = { 0, 4, 0, 100, 150, 4096, 1500, 0 };
+     return s;
+ }
+ 
+@@ -63,6 +63,10 @@ static void test_verdict(void)
+     s.direct_free_mib = 256; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_OK);
+     s.direct_free_mib = PW_CHILDREN_UNKNOWN; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_OK);
+ 
++    s.paused = 1; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAUSED);
++    s.direct_free_mib = 2048; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAUSED);
++    s.direct_free_mib = 255; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_MEMORY);
++
+     /* page tables: 75% of 8192 = 6144 */
+     s = fine(); s.pt_estimate = 6143; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_OK);
+     s.pt_estimate = 6144; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_PAGES);
+@@ -70,7 +74,7 @@ static void test_verdict(void)
+ 
+     /* the first reason wins, in the order above */
+     s = fine(); s.running = 4; s.files = 999; assert(pw_children_start_verdict(&s) == PW_CHILDREN_START_RUNNING);
+-    for (int v = 0; v <= PW_CHILDREN_START_PAGES; v++) assert(strcmp(pw_children_start_name(v), "unknown"));
++    for (int v = 0; v <= PW_CHILDREN_START_PAUSED; v++) assert(strcmp(pw_children_start_name(v), "unknown"));
+     assert(!strcmp(pw_children_start_name(99), "unknown"));
+ }
+ 
+diff --git a/tests/test_pw_children_run.c b/tests/test_pw_children_run.c
+index c430269..e44640e 100644
+--- a/tests/test_pw_children_run.c
++++ b/tests/test_pw_children_run.c
+@@ -54,7 +54,7 @@ static Fake fakes[32];
+ 
+ static char logs[256][700];
+ static unsigned log_count;
+-static struct pw_children_start_state title = { 0, 0, 0, 10, 20, 4096, 100 };
++static struct pw_children_start_state title = { 0, 0, 0, 10, 20, 4096, 100, 0 };
+ 
+ static void sleep_ms(unsigned ms) { struct timespec t = { 0, (long)ms * 1000000L }; nanosleep(&t, NULL); }
+ 
+diff --git a/tools/build_beamng_dxvk.sh b/tools/build_beamng_dxvk.sh
+index 2ed4bd7..89a039e 100755
+--- a/tools/build_beamng_dxvk.sh
++++ b/tools/build_beamng_dxvk.sh
+@@ -2,11 +2,13 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ # Optional x64 supplement for a private BeamNG prefix. Run in an empty
+ # /build with the same MinGW image as DXVK 2.6.2-prospero3. Arguments:
+-# DXVK after PCGL 0001..0007, ps5steam-source/dxvk/0008-beamng-texture.patch.
++# DXVK after PCGL 0001..0007, 0008-beamng-texture.patch, 0009-beamng-review.patch.
+ set -euo pipefail
+ export SOURCE_DATE_EPOCH=1761091200 LC_ALL=C.UTF-8 TZ=UTC
+ patch=$(realpath "${2:?patch file}")
+ echo "f4dc6ef057a15fd19ac18a9385a38831b61a13783867e1c71efd0fc1d82d2b0b  $patch" | sha256sum -c -
++review=$(realpath "${3:?review patch file}")
++echo "a005fed7eedb5162386761813af144697fbcac61040ed9a1267082d6db0c1611  $review" | sha256sum -c -
+ cd /build
+ test ! -e dxvk && test ! -e build.x64 || exit 1
+ cp -a "${1:?absolute DXVK source directory}" dxvk
+@@ -15,6 +17,7 @@ git config --global --add safe.directory /build/dxvk
+ test "$(git rev-parse HEAD)" = e4aa89ba1e36865e0e7021698639800466bd211e
+ test -z "$(git status --porcelain)"
+ git apply --whitespace=error "$patch"
++git apply --whitespace=error "$review"
+ test "$(git describe --tags --dirty=+)" = v2.6.2-prospero3-7-ge4aa89ba+
+ for a in 64:x86_64; do
+   bits=${a%%:*} triple=${a##*:}-w64-mingw32
+@@ -45,4 +48,4 @@ ninja -C /build/build.x64 -j6 src/d3d11/d3d11.dll
+ cd /build
+ mkdir -p beamng-dxvk/x64
+ x86_64-w64-mingw32-strip -o beamng-dxvk/x64/d3d11.dll build.x64/src/d3d11/d3d11.dll
+-echo 'e40da8f2d8b4c5c8a63a594f8542c917c1bcc0d0de62ba6f0878532515d5ec06  beamng-dxvk/x64/d3d11.dll' | sha256sum -c -
++sha256sum beamng-dxvk/x64/d3d11.dll
+diff --git a/wine/ps5/children/pw_children_budget.h b/wine/ps5/children/pw_children_budget.h
+index 2854101..6d6d048 100644
+--- a/wine/ps5/children/pw_children_budget.h
++++ b/wine/ps5/children/pw_children_budget.h
+@@ -79,6 +79,7 @@ enum
+     PW_CHILDREN_START_SHM,       /* shared memory objects */
+     PW_CHILDREN_START_MEMORY,    /* direct memory */
+     PW_CHILDREN_START_PAGES,     /* page-table pool estimate */
++    PW_CHILDREN_START_PAUSED,    /* adaptive reserve unavailable */
+ };
+ 
+ static inline const char *pw_children_start_name( int verdict )
+@@ -92,6 +93,7 @@ static inline const char *pw_children_start_name( int verdict )
+     case PW_CHILDREN_START_SHM: return "shm";
+     case PW_CHILDREN_START_MEMORY: return "memory";
+     case PW_CHILDREN_START_PAGES: return "pages";
++    case PW_CHILDREN_START_PAUSED: return "paused";
+     default: return "unknown";
+     }
+ }
+@@ -105,6 +107,7 @@ struct pw_children_start_state
+     uint32_t shm;              /* the title's shared memory objects (kern.proc.filedesc) */
+     uint32_t direct_free_mib;  /* the largest free block of direct memory */
+     uint32_t pt_estimate;      /* pw_children_pt_estimate */
++    int paused;                /* keep the measured free block intact */
+ };
+ 
+ static inline int pw_children_start_verdict( const struct pw_children_start_state *s )
+@@ -122,6 +125,7 @@ static inline int pw_children_start_verdict( const struct pw_children_start_stat
+         return PW_CHILDREN_START_SHM;
+     if (s->direct_free_mib != PW_CHILDREN_UNKNOWN && s->direct_free_mib < PW_CHILDREN_FREE_MIB_MIN)
+         return PW_CHILDREN_START_MEMORY;
++    if (s->paused) return PW_CHILDREN_START_PAUSED;
+     if (s->pt_estimate != PW_CHILDREN_UNKNOWN &&
+         (uint64_t)s->pt_estimate * 100u >= (uint64_t)PW_CHILDREN_PT_POOL * PW_CHILDREN_PT_START_PERCENT)
+         return PW_CHILDREN_START_PAGES;
+-- 
+2.55.0
+

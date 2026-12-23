@@ -1,0 +1,261 @@
+From 28e0c97cfed2bf371cc7fc4b84cc42ff79a9675b Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 17:57:30 +0100
+Subject: [PATCH] ps5pcgl: retry large BeamNG anonymous writes with fragmented
+ direct backing
+
+Retry a refused contiguous read/write allocation only in the BeamNG title. Keep one virtual range with at most sixteen 16 MiB physical pieces, preflight the ledger and unwind partial maps. Report counters to the nonblocking host sampler.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/wine64_main.c        | 14 +++++++--
+ tests/test_pw_wine_dmem.c   | 47 +++++++++++++++++++++++++++
+ wine/ps5/pw_wine_dmem.c     | 63 ++++++++++++++++++++++++++++++++++++-
+ wine/ps5/pw_wine_dmem.h     |  4 +++
+ wine/ps5/pw_wine_dmem_ps5.c | 16 ++++++++--
+ 5 files changed, 139 insertions(+), 5 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index e6aa0f6..859745f 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -3940,8 +3940,18 @@ int main(int argc, char **argv)
+          * in reservation ownership and a low-rate baseline, with no VAs. */
+         if (cef_budget > 0 && start.memory_stats && tick % 60 == 0) {
+             static uint64_t refused, missing, last_bytes;
+-            uint64_t counters[12];
+-            if (start.memory_stats(counters, 12) == 12) {
++            static uint64_t unit = UINT64_MAX, split_ok, split_failed;
++            uint64_t counters[16];
++            unsigned count = start.memory_stats(counters, 16);
++            if (count >= 16 && (unit != counters[12] || split_ok != counters[13] || split_failed != counters[14])) {
++                unit = counters[12];
++                split_ok = counters[13];
++                split_failed = counters[14];
++                PS5LOG_LOG("PW_CEF split unit_kib=%llu ok=%llu failed=%llu total_kib=%llu",
++                           (unsigned long long)(unit >> 10), (unsigned long long)split_ok,
++                           (unsigned long long)split_failed, (unsigned long long)(counters[15] >> 10));
++            }
++            if (count >= 12) {
+                 if (tick % 300 == 0 || refused != counters[10] || missing != counters[11] ||
+                     (last_bytes > counters[0] && last_bytes - counters[0] >= (128ull << 20)))
+                     PS5LOG_LOG("PW_CEF vm_mib=%llu decommits=%llu discards=%llu reserve_failures=%llu missing=%llu",
+diff --git a/tests/test_pw_wine_dmem.c b/tests/test_pw_wine_dmem.c
+index 91e8d47..e9f05fc 100644
+--- a/tests/test_pw_wine_dmem.c
++++ b/tests/test_pw_wine_dmem.c
+@@ -242,6 +242,52 @@ static void test_basics(void)
+     check_consistent();
+ }
+ 
++static int limited_allocate(void *context, size_t bytes, int64_t *offset)
++{
++    if (bytes > 4 * PAGE) return PW_WINE_DMEM_NO_BLOCK;
++    return model_allocate(context, bytes, offset);
++}
++
++static void test_parts(void)
++{
++    const uintptr_t base = at(16);
++    const size_t span = 9 * PAGE;
++    dmem.ops.allocate = limited_allocate;
++    assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !dmem.stats.split_ok);
++    dmem.split_unit = 4 * PAGE;
++    assert(pw_wine_dmem_protect(&dmem, base, span, 5) < 0 && !dmem.stats.split_failed);
++    /* Refuse before any new mapping if there is no room in the ledger. */
++    dmem.run_capacity = 2;
++    assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !allocated_pages());
++    dmem.run_capacity = RUNS;
++    assert(pw_wine_dmem_protect(&dmem, base, 65 * PAGE, 3) < 0 && !allocated_pages());
++    for (unsigned i = 1; i <= 3; i++) {
++        fail_allocate = i;
++        assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !allocated_pages());
++        fail_map = i;
++        assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && !allocated_pages());
++        for (unsigned q = 16; q < 25; q++) assert(state[q] == RESERVED);
++        check_consistent();
++    }
++    fail_map = 3;
++    fail_unmap = 1;
++    assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && allocated_pages() == 8);
++    assert(pw_wine_dmem_backed(&dmem, base, span) == 8 * PAGE);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, span, 0) && !allocated_pages());
++    fail_map = 2;
++    fail_reserve = 1;
++    assert(pw_wine_dmem_protect(&dmem, base, span, 3) < 0 && dmem.missing_count == 1);
++    assert(!allocated_pages() && !pw_wine_dmem_reclaim(&dmem, base, span));
++    assert(!pw_wine_dmem_replace(&dmem, base, span, 3));
++    assert(dmem.stats.split_ok == 1 && dmem.stats.split_bytes == span);
++    for (size_t i = 0; i < span; i++) assert(!((uint8_t *)base)[i]);
++    check_consistent();
++    assert(!pw_wine_dmem_replace(&dmem, base, span, 0) && !allocated_pages());
++    dmem.ops.allocate = model_allocate;
++    dmem.split_unit = 0;
++}
++
+ static void test_merge_and_failures(void)
+ {
+     PwWineDmemStats stats;
+@@ -487,6 +533,7 @@ int main(void)
+     test_basics();
+     test_merge_and_failures();
+     test_lost_reservation();
++    test_parts();
+     test_random();
+     test_remove_regions();
+     test_fallback();
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 31e8245..e865364 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -189,6 +189,63 @@ static void add_run(PwWineDmem *d, PwWineDmemRun run)
+     }
+ }
+ 
++/* Only for anonymous, read/write Wine pages after a contiguous allocation
++ * failed. No heap, recursion, spill, or new virtual address. Claim the entire
++ * backing before mapping any part. The caller holds the allocator lock. */
++static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
++{
++    const PwWineDmemOps *ops = &d->ops;
++    PwWineDmemRun parts[PW_WINE_DMEM_PARTS];
++    unsigned count = 0, mapped = 0;
++    size_t unit = d->split_unit, done = 0;
++    size_t needed = 1 + (bytes - 1) / unit;
++    if (unit % ops->page || needed > PW_WINE_DMEM_PARTS ||
++        d->missing_count >= PW_WINE_DMEM_MAX_REGIONS ||
++        needed > d->run_capacity - d->run_count) goto fail;
++
++    while (done < bytes) {
++        size_t piece = bytes - done < unit ? bytes - done : unit;
++        int64_t offset;
++        if (ops->allocate(ops->context, piece, &offset)) goto fail;
++        d->stats.allocations++;
++        parts[count++] = (PwWineDmemRun){ address + done, piece, offset };
++        done += piece;
++    }
++    for (; mapped < count; ++mapped) {
++        PwWineDmemRun p = parts[mapped];
++        if (ops->map(ops->context, p.address, p.bytes, p.offset)) goto fail;
++        d->stats.maps++;
++        if (d->zero_fill) memset((void *)p.address, 0, p.bytes);
++    }
++    for (unsigned i = 0; i < count; ++i) add_run(d, parts[i]);
++    note_backed(d, address, bytes, 1);
++    d->stats.split_ok++;
++    d->stats.split_bytes += bytes;
++    return 0;
++
++fail:
++    if (mapped) {
++        /* Only the mapped prefix belongs to this transaction. Never
++         * touch the remaining reservation or release a live offset. */
++        const size_t span = parts[mapped - 1].address - address + parts[mapped - 1].bytes;
++        if (ops->unmap(ops->context, address, span)) {
++            for (unsigned i = 0; i < mapped; ++i) add_run(d, parts[i]);
++            note_backed(d, address, span, 1);
++        } else {
++            (void)restore_reservation(d, address, span);
++            mapped = 0;
++        }
++    }
++    while (count > mapped) {
++        PwWineDmemRun p = parts[--count];
++        if (ops->release(ops->context, p.offset, p.bytes)) d->stats.failures++;
++        else d->stats.releases++;
++    }
++    d->stats.split_failed++;
++    d->stats.failures++;
++    return -1;
++}
++
+ /* Back a reserved range that no run touches, with one table entry free. */
+ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protection)
+ {
+@@ -196,7 +253,11 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     int64_t offset;
+ 
+     if (protection != READ_WRITE && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) goto failed;
+-    if (ops->allocate(ops->context, bytes, &offset)) {
++    int rc = ops->allocate(ops->context, bytes, &offset);
++    if (rc) {
++        if (rc == PW_WINE_DMEM_NO_BLOCK && d->split_unit && bytes > d->split_unit &&
++            protection == READ_WRITE)
++            return back_parts(d, address, bytes);
+         /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
+         if (!ops->fallback) goto failed;
+         if (ops->fallback(ops->context, address, bytes, protection, d->stats.flexible_bytes)) {
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index ef4ccb5..cb20404 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -27,6 +27,8 @@ enum {
+     PW_WINE_DMEM_WRITE = 2,
+     PW_WINE_DMEM_EXEC = 4,
+     PW_WINE_DMEM_MAX_REGIONS = 64,
++    PW_WINE_DMEM_NO_BLOCK = 2, /* allocation failed with the console's 0x80020023 */
++    PW_WINE_DMEM_PARTS = 16,
+ };
+ 
+ /* What the module asks of the kernel. Addresses and sizes are multiples of
+@@ -75,6 +77,7 @@ typedef struct PwWineDmemStats {
+     uint32_t runs, peak_runs;
+     uint64_t decommits, discards, reserve_failures;
+     uint32_t missing;
++    uint64_t split_ok, split_failed, split_bytes;
+     /* runtime .30: flexible memory the fallback holds now and at most, its maps and its refusals */
+     uint64_t flexible_bytes, peak_flexible_bytes, flexible_maps, flexible_refused;
+ } PwWineDmemStats;
+@@ -91,6 +94,7 @@ typedef struct PwWineDmem {
+     PwWineDmemRun *runs;       /* sorted by address, never overlapping */
+     uint32_t run_count, run_capacity;
+     unsigned zero_fill;
++    size_t split_unit; /* zero by default, set only before publishing the first region */
+     PwWineDmemStats stats;
+ } PwWineDmem;
+ 
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 3644168..e819a05 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -114,6 +114,7 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset);
+     slow_end(t0, "allocate", bytes);
+     if (rc) log_refusal("allocate", 0, bytes, 0, rc);
++    if ((uint32_t)rc == 0x80020023u) return PW_WINE_DMEM_NO_BLOCK;
+     return rc != 0;
+ }
+ static int map(void *context, uintptr_t address, size_t bytes, int64_t offset)
+@@ -434,7 +435,13 @@ static int self_check(uintptr_t address)
+  * Such a region is dropped again when it is unmapped. */
+ void __wine_ps5_dmem_region(void *base, size_t size)
+ {
+-    if (!state && pw_wine_dmem_init(&dmem, &ops, runs, RUNS, 1)) state = -1;
++    if (!state) {
++        if (pw_wine_dmem_init(&dmem, &ops, runs, RUNS, 1)) state = -1;
++        else if (pw_children_role(getenv(PW_CHILDREN_ENV), getenv(PW_CHILDREN_SERVER_FD_ENV)) == PW_CHILDREN_TITLE &&
++                 pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV)) &&
++                 pw_children_switch_on(getenv("PS5PCGL_BEAMNG_SECTIONS")))
++            dmem.split_unit = 16u << 20;
++    }
+     if (state < 0) return;
+     if (pw_wine_dmem_add_region(&dmem, (uintptr_t)base, size, 1)) {
+         fprintf(stderr, "wine-ps5: no direct memory region for %p, %zu bytes\n", base, size);
+@@ -547,7 +554,12 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     out[9] = ds.discards;
+     out[10] = ds.reserve_failures;
+     out[11] = ds.missing;
+-    return 12;
++    if (count < 16) return 12;
++    out[12] = state > 0 ? dmem.split_unit : 0;
++    out[13] = ds.split_ok;
++    out[14] = ds.split_failed;
++    out[15] = ds.split_bytes;
++    return 16;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

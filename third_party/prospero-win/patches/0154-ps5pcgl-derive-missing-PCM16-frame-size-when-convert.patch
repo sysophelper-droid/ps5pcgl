@@ -1,0 +1,71 @@
+From 7f8c450f85f50a354f2906fee4ab7f466fbbce58 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 22:03:46 +0100
+Subject: [PATCH] ps5pcgl: derive missing PCM16 frame size when converting
+ Float audio in mf.dll
+
+Avoid propagating a Float32 stride and byte rate into partial PCM16 output types during topology resolution. Preserve explicit output settings and the existing resampler timebase fix.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ ...3-mf-derive-pcm16-stride-after-float.patch | 48 +++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+ create mode 100644 wine/patches/1303-mf-derive-pcm16-stride-after-float.patch
+
+diff --git a/wine/patches/1303-mf-derive-pcm16-stride-after-float.patch b/wine/patches/1303-mf-derive-pcm16-stride-after-float.patch
+new file mode 100644
+index 0000000..98efeb8
+--- /dev/null
++++ b/wine/patches/1303-mf-derive-pcm16-stride-after-float.patch
+@@ -0,0 +1,48 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 22 Dec 2026 21:03:00 +0000
++Subject: [PATCH] mf: derive missing PCM16 stride and byte rate after Float input
++
++When the destination supplies a new bit depth but no alignment, copying
++the Float stride gives the resampler twice the actual PCM buffer length.
++Keep explicit destination attributes and other formats unchanged.
++---
++diff --git a/dlls/mf/topology_loader.c b/dlls/mf/topology_loader.c
++--- a/dlls/mf/topology_loader.c
+++++ b/dlls/mf/topology_loader.c
++@@ -341,9 +341,34 @@
++
++     /* propagate common audio attributes */
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_NUM_CHANNELS, &hr);
++-    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &hr);
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &hr);
+++
+++    /* A request for packed PCM may specify the new bit depth without
+++     * specifying its stride. Do not copy the wider Float input stride. */
+++    if (SUCCEEDED(hr))
+++    {
+++        GUID subtype, input;
+++        UINT32 channels, bits, rate, stride;
+++
+++        if (SUCCEEDED(IMFMediaType_GetGUID(media_type, &MF_MT_SUBTYPE, &subtype)) &&
+++            IsEqualGUID(&subtype, &MFAudioFormat_PCM) &&
+++            SUCCEEDED(IMFMediaType_GetGUID(upstream_type, &MF_MT_SUBTYPE, &input)) &&
+++            IsEqualGUID(&input, &MFAudioFormat_Float) &&
+++            SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BITS_PER_SAMPLE, &bits)) && bits == 16 &&
+++            SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_NUM_CHANNELS, &channels)) &&
+++            channels && channels <= 0x7fff &&
+++            SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate)) &&
+++            rate && rate <= 0xffffffffu / (channels * 2))
+++        {
+++            if (FAILED(IMFMediaType_GetItem(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, NULL)))
+++                hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, channels * 2);
+++            if (SUCCEEDED(hr) && SUCCEEDED(IMFMediaType_GetUINT32(media_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &stride)) &&
+++                stride == channels * 2 && FAILED(IMFMediaType_GetItem(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, NULL)))
+++                hr = IMFMediaType_SetUINT32(media_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * stride);
+++        }
+++    }
+++    media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_BLOCK_ALIGNMENT, &hr);
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, &hr);
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_CHANNEL_MASK, &hr);
++     media_type_try_copy_attr(media_type, upstream_type, &MF_MT_AUDIO_SAMPLES_PER_BLOCK, &hr);
+-- 
+2.55.0
+

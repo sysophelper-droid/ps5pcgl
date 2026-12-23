@@ -1,0 +1,970 @@
+From b80cc1de7768b71e6f51556b6bb1b0109de85884 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 23 Dec 2026 03:56:51 +0100
+Subject: [PATCH] ps5pcgl: sound keeps its time while the server lists folders
+
+BeamNG lost 7 % of its sound in every session after its first full load of Snowy Mountain: 174 to 176 grains a second in
+place of 187.5, whatever the load, and never in another game. The cache the game then has on its disk makes trees of some
+hundred entries, which the server listed in one go and again after eight times as long, with every request waiting.
+
+Wine 1305 lists them in turns within one tick's budget. The mixer no longer has to be on time to the grain: a thread of
+the title feeds the port from four grains (PW_AUDIO_QUEUE, 21 ms), and the mixer runs at Windows' time-critical level
+instead of sharing the lowest one with all of the game's threads. The log counts late grains, a dry queue, the port's own
+time, streams with nothing ready and the server's longest tick. On with the bounded CEF profile; other games as before.
+
+The analysis of 13 sessions that led to the file cache is Codex's.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ Makefile                                      |   4 +-
+ native/pw_audio_queue.h                       | 169 +++++++
+ native/wine64_main.c                          |  54 ++-
+ tests/test_pw_audio_queue.c                   |  90 ++++
+ ...ist-small-watched-trees-in-turns-too.patch | 413 ++++++++++++++++++
+ wine/wineps5/unix.c                           |  67 ++-
+ 6 files changed, 791 insertions(+), 6 deletions(-)
+ create mode 100644 native/pw_audio_queue.h
+ create mode 100644 tests/test_pw_audio_queue.c
+ create mode 100644 wine/patches/1305-server-ps5-list-small-watched-trees-in-turns-too.patch
+
+diff --git a/Makefile b/Makefile
+index c4a9837..0101c56 100644
+--- a/Makefile
++++ b/Makefile
+@@ -170,6 +170,8 @@ $(eval $(call test_rule,test_pw_guest_fp,tests/test_pw_guest_fp.c src/pw_guest_f
+ $(eval $(call test_rule,test_pw_x87,tests/test_pw_x87.c src/pw_x87.c src/pw_guest_fp.c,))
+ $(eval $(call test_rule,test_pw_x87_native,tests/test_pw_x87_native.c src/pw_x87.c src/pw_guest_fp.c,))
+ $(eval $(call test_rule,test_pw_audio_ps5,tests/test_pw_audio_ps5.c native/pw_audio_ps5.c,-DPW_AUDIO_PS5_HOST_TEST))
++$(eval $(call test_rule,test_pw_audio_queue,tests/test_pw_audio_queue.c,-std=gnu11 -pthread))
++$(BUILD)/test_pw_audio_queue: native/pw_audio_queue.h
+ $(eval $(call test_rule,test_pw_audio_mix,tests/test_pw_audio_mix.c src/pw_audio_mix.c,-lm))
+ $(eval $(call test_rule,test_pw_agc_submit_lifecycle,tests/test_pw_agc_submit_lifecycle.c native/pw_agc_submit_lifecycle.c,))
+ $(eval $(call test_rule,test_pw_videoout_layout,tests/test_pw_videoout_layout.c,))
+@@ -224,7 +226,7 @@ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+ 	test_pw_x86_engine test_pw_x86_chaining test_pw_x86_residency test_pw_x86_global_residency test_pw_x86_reencode test_pw_x86_smc test_pw_x86_fault_markers test_pw_x86_lazyflags \
+-	test_pw_guest_call test_pw_x87 test_pw_x87_native test_pw_audio_ps5 test_pw_audio_mix test_pw_agc_submit_lifecycle \
++	test_pw_guest_call test_pw_x87 test_pw_x87_native test_pw_audio_ps5 test_pw_audio_mix test_pw_audio_queue test_pw_agc_submit_lifecycle \
+ 	test_pw_videoout_layout test_pw_videoout_tile test_pw_pad_ps5 test_pw_data_mount \
+ 	test_pw_data_mount_native test_pw_lapy_elevation test_pw_file_limits \
+ 	test_vk_present_interval test_vk_radv_profile
+diff --git a/native/pw_audio_queue.h b/native/pw_audio_queue.h
+new file mode 100644
+index 0000000..aea5640
+--- /dev/null
++++ b/native/pw_audio_queue.h
+@@ -0,0 +1,169 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_AUDIO_QUEUE_H
++#define PW_AUDIO_QUEUE_H
++/* PS5 PC Game Launcher 0159: a few grains between Wine's mixer and the console's port.
++ *
++ * sceAudioOutOutput returns once the port took a grain, so without this the mixer has 5.33 ms, whatever else runs, to mix
++ * the next one: a wake-up later than that is a gap. BeamNG lost about 13 grains a second that way. Here a thread of the
++ * title, above every Windows thread, feeds the port from a queue the mixer keeps full; the port still clocks the mixer,
++ * through the full queue. A queue that ran dry is filled to its depth before it plays on: one gap, not a row of them.
++ *
++ * No console calls: the port is an operation, so tests/test_pw_audio_queue.c runs it on the host. */
++#include <errno.h>
++#include <pthread.h>
++#include <stdint.h>
++#include <string.h>
++#include <time.h>
++
++enum { PW_AUDIO_QUEUE_MAX = 8, PW_AUDIO_QUEUE_SAMPLES = 256 * 8, PW_AUDIO_QUEUE_GRAIN_US = 5333 };
++
++typedef struct PwAudioQueueStats {
++    uint64_t played, dry;                    /* grains the port took; times the queue ran empty while sound played */
++    uint64_t refused;
++    uint64_t late, late_max_us;              /* grains that came more than a grain's time after the last was asked for */
++    uint64_t port_max_us, port_us;           /* time inside the port's call */
++} PwAudioQueueStats;
++
++typedef struct PwAudioQueue {
++    pthread_mutex_t lock;
++    pthread_cond_t filled, taken;
++    int (*output)(void *context, const int16_t *frames);
++    void *context;
++    size_t samples;                          /* a grain's, all channels */
++    unsigned depth, head, count;
++    int priming, failed, stop, started;
++    uint64_t asked_us;
++    PwAudioQueueStats stats;
++    pthread_t thread;
++    int16_t grain[PW_AUDIO_QUEUE_MAX][PW_AUDIO_QUEUE_SAMPLES];
++    int16_t out[2][PW_AUDIO_QUEUE_SAMPLES];  /* the port still reads the last one after its call returned */
++} PwAudioQueue;
++
++static inline uint64_t pw_audio_queue_us(void)
++{
++    struct timespec t;
++    clock_gettime(CLOCK_MONOTONIC, &t);
++    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
++}
++
++static inline void *pw_audio_queue_thread(void *argument)
++{
++    PwAudioQueue *q = argument;
++    int playing = 0, turn = 0;
++
++    pthread_mutex_lock(&q->lock);
++    for (;;) {
++        /* after a gap, or at the start: the whole depth first */
++        while (!q->stop && (!q->count || (q->priming && q->count < q->depth))) {
++            if (playing && !q->count) {
++                q->stats.dry++;
++                q->priming = 1;
++                playing = 0;
++            }
++            pthread_cond_wait(&q->filled, &q->lock);
++        }
++        if (q->stop) break;
++        q->priming = 0;
++        playing = 1;
++        memcpy(q->out[turn], q->grain[q->head], q->samples * sizeof(int16_t));
++        q->head = (q->head + 1) % q->depth;
++        q->count--;
++        pthread_cond_signal(&q->taken);
++        pthread_mutex_unlock(&q->lock);
++
++        const uint64_t from = pw_audio_queue_us();
++        const int bad = q->output(q->context, q->out[turn]);
++        const uint64_t us = pw_audio_queue_us() - from;
++        turn = !turn;
++
++        pthread_mutex_lock(&q->lock);
++        q->stats.port_us += us;
++        if (us > q->stats.port_max_us) q->stats.port_max_us = us;
++        if (bad) q->stats.refused++;
++        else q->stats.played++;
++        q->failed = bad;
++    }
++    pthread_mutex_unlock(&q->lock);
++    return NULL;
++}
++
++/* depth grains of samples each; 0, or -1: play without a queue, as before. */
++static inline int pw_audio_queue_start(PwAudioQueue *q, unsigned depth, size_t samples,
++                                       int (*output)(void *, const int16_t *), void *context)
++{
++    pthread_attr_t attr;
++    int rc;
++
++    if (!q || !output || depth < 2 || depth > PW_AUDIO_QUEUE_MAX || !samples || samples > PW_AUDIO_QUEUE_SAMPLES) return -1;
++    memset(q, 0, sizeof(*q));
++    if (pthread_mutex_init(&q->lock, NULL)) return -1;
++    if (pthread_cond_init(&q->filled, NULL)) { pthread_mutex_destroy(&q->lock); return -1; }
++    if (pthread_cond_init(&q->taken, NULL)) goto no_taken;
++    q->depth = depth;
++    q->samples = samples;
++    q->output = output;
++    q->context = context;
++    q->priming = 1;
++    /* the title's own scheduling: above every Windows thread of a game under the priority ceiling (Wine 1134) */
++    rc = pthread_attr_init(&attr);
++    if (!rc) {
++        rc = pthread_create(&q->thread, &attr, pw_audio_queue_thread, q);
++        pthread_attr_destroy(&attr);
++    }
++    if (!rc) { q->started = 1; return 0; }
++    pthread_cond_destroy(&q->taken);
++no_taken:
++    pthread_cond_destroy(&q->filled);
++    pthread_mutex_destroy(&q->lock);
++    return -1;
++}
++
++/* The mixer's grain: waits for room, as it waited for the port. 0, or -1 when the port refused the last one (the mixer
++ * then keeps the time itself). */
++static inline int pw_audio_queue_put(PwAudioQueue *q, const int16_t *frames)
++{
++    const uint64_t now = pw_audio_queue_us();
++    int failed;
++
++    pthread_mutex_lock(&q->lock);
++    if (q->asked_us && now > q->asked_us + PW_AUDIO_QUEUE_GRAIN_US) {
++        const uint64_t late = now - q->asked_us - PW_AUDIO_QUEUE_GRAIN_US;
++        /* a pause of the game's own streams is no lateness */
++        if (late < 1000000u) {
++            q->stats.late++;
++            if (late > q->stats.late_max_us) q->stats.late_max_us = late;
++        }
++    }
++    while (q->count == q->depth && !q->stop) pthread_cond_wait(&q->taken, &q->lock);
++    if (!q->stop) {
++        memcpy(q->grain[(q->head + q->count) % q->depth], frames, q->samples * sizeof(*frames));
++        q->count++;
++        pthread_cond_signal(&q->filled);
++    }
++    failed = q->failed || q->stop;
++    q->asked_us = pw_audio_queue_us();
++    pthread_mutex_unlock(&q->lock);
++    return failed ? -1 : 0;
++}
++
++static inline void pw_audio_queue_read(PwAudioQueue *q, PwAudioQueueStats *out)
++{
++    pthread_mutex_lock(&q->lock);
++    *out = q->stats;
++    q->stats.port_max_us = q->stats.late_max_us = 0;     /* the extremes since the last reading */
++    pthread_mutex_unlock(&q->lock);
++}
++
++/* For the test; the title's lives as long as the process. */
++static inline void pw_audio_queue_stop(PwAudioQueue *q)
++{
++    if (!q->started) return;
++    pthread_mutex_lock(&q->lock);
++    q->stop = 1;
++    pthread_cond_broadcast(&q->filled);
++    pthread_cond_broadcast(&q->taken);
++    pthread_mutex_unlock(&q->lock);
++    pthread_join(q->thread, NULL);
++    q->started = 0;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 31d8ede..a211bdc 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -44,6 +44,7 @@
+ #include "pw_children_helper.h"
+ #include "pw_log_redact.h"
+ #include "pw_audio_ps5.h"
++#include "pw_audio_queue.h"
+ #include "pw_pad_ps5.h"
+ #include "pw_hid_ps5.h"
+ #include "pw_videoout_ps5.h"
+@@ -581,13 +582,57 @@ static unsigned audio_channels = PW_AUDIO_PS5_CHANNELS;
+ /* Grains played, and those with any sound in them. */
+ static volatile unsigned long audio_grains, audio_audible;
+ 
++static int audio_port_output(void *context, const int16_t *frames)
++{
++    (void)context;
++    return audio_ops.output(audio_port, frames) < 0 ? -1 : 0;
++}
++
++/* 0159: a few grains in front of the port (pw_audio_queue.h). PW_AUDIO_QUEUE=2..8 grains, 0 off; unset: 4, 21 ms, with the
++ * bounded CEF profile (BeamNG). Wine's driver reads the variable too and raises its mixer. */
++enum { AUDIO_QUEUE_CEF = 4 };
++static int cef_budget;     /* the bounded CEF profile, set with the children's switches below */
++static PwAudioQueue audio_queue;
++static void audio_queue_begin(void)
++{
++    const char *asked = getenv("PW_AUDIO_QUEUE");
++    const unsigned depth = asked && *asked ? (unsigned)atoi(asked) : cef_budget > 0 ? AUDIO_QUEUE_CEF : 0;
++    char text[4];
++
++    if (depth < 2 || depth > PW_AUDIO_QUEUE_MAX) return;
++    const int rc = pw_audio_queue_start(&audio_queue, depth, (size_t)audio_channels * PW_WINE_AUDIO_GRAIN, audio_port_output, NULL);
++    snprintf(text, sizeof(text), "%u", rc ? 0u : depth);
++    setenv("PW_AUDIO_QUEUE", text, 1);
++    PS5LOG_LOG("PW_WINE64 audio queue grains=%u status=%d", depth, rc);
++}
++/* About every 10 s while sound plays, and at the exit. port_*: the console's call itself; late_*: Wine's mixer. */
++static void audio_queue_say(uint64_t now, int last)
++{
++    static uint64_t next;
++    static PwAudioQueueStats before;
++    PwAudioQueueStats s;
++
++    if (!audio_queue.started || (!last && now < next)) return;
++    next = now + 10000000000ull;
++    pw_audio_queue_read(&audio_queue, &s);
++    if (!last && s.played == before.played) return;
++    const uint64_t played = s.played - before.played;
++    PS5LOG_LOG("PW_WINE64 audio_queue played=%llu dry=%llu refused=%llu late=%llu late_max_us=%llu port_avg_us=%llu port_max_us=%llu%s",
++               (unsigned long long)s.played, (unsigned long long)s.dry, (unsigned long long)s.refused,
++               (unsigned long long)s.late, (unsigned long long)s.late_max_us,
++               (unsigned long long)(played ? (s.port_us - before.port_us) / played : 0), (unsigned long long)s.port_max_us,
++               last ? " end" : "");
++    before = s;
++}
++
+ static int wine_audio(void *context, const int16_t *frames)
+ {
+     (void)context;
+     audio_grains++;
+     for (size_t i = 0; i < (size_t)audio_channels * PW_WINE_AUDIO_GRAIN; i++)
+         if (frames[i]) { audio_audible++; break; }
+-    return audio_ops.output(audio_port, frames) < 0 ? -1 : 0;
++    if (audio_queue.started) return pw_audio_queue_put(&audio_queue, frames);
++    return audio_port_output(NULL, frames);
+ }
+ 
+ /* Scale a frame onto the whole screen as the profile asks (fit keeps the
+@@ -1719,6 +1764,7 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+     size_t largest = 0, flexible = 0;
+     const int64_t total = (int64_t)sceKernelGetDirectMemorySize();
+ 
++    audio_queue_say(now, 0);
+     if (!guard_on || now < next) return;
+     next = now + 1000000000ull;
+     guard_frames = frames;
+@@ -1940,6 +1986,7 @@ static void *cef_watchdog(void *unused)
+  * the caller, the home screen or the launcher (leave_game). */
+ static void on_exit_report(void)
+ {
++    audio_queue_say(0, 1);
+     if (cef_budget > 0) beam_pieces("exit");
+     PS5LOG_LOG("PW_WINE64 exit sink_calls=%lu", sink_calls);
+     leave_game("wine-exit");
+@@ -3004,7 +3051,10 @@ int main(int argc, char **argv)
+                 audio_status = pw_audio_ps5_open_port_channels(&audio_ops, audio_channels, &audio_port);
+             }
+             setenv("WINE_PS5_SPEAKERS", audio_channels == PW_AUDIO_PS5_CHANNELS ? "2" : wanted == 6 ? "6" : "8", 1);
+-            if (audio_status == PW_OK) set_audio(wine_audio, NULL);
++            if (audio_status == PW_OK) {
++                audio_queue_begin();
++                set_audio(wine_audio, NULL);
++            }
+             PS5LOG_LOG("PW_WINE64 audio sink=%d port=%d status=%s speakers=%u channels=%u", set_audio != NULL, audio_port,
+                        pw_result_name(audio_status), audio_channels == PW_AUDIO_PS5_CHANNELS ? 2u : wanted, audio_channels);
+         }
+diff --git a/tests/test_pw_audio_queue.c b/tests/test_pw_audio_queue.c
+new file mode 100644
+index 0000000..a5ed1da
+--- /dev/null
++++ b/tests/test_pw_audio_queue.c
+@@ -0,0 +1,90 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* The audio queue (0159) against a port that plays in real time: the mixer comes late 13 times a second, as in BeamNG. */
++#include "../native/pw_audio_queue.h"
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <unistd.h>
++
++enum { FRAMES = 256, GRAIN_US = 5333 };
++typedef struct Port { uint64_t busy_until; unsigned grains, gaps; int expect, refuse; uint64_t slow_us; } Port;
++/* As sceAudioOutOutput: one grain plays, one may wait; the call returns when the waiting one starts. */
++static int port_output(void *context, const int16_t *frames)
++{
++    Port *p = context;
++    uint64_t now = pw_audio_queue_us();
++    if (p->refuse) { usleep(100); return -1; }
++    if (p->grains && now > p->busy_until) { p->gaps++; p->busy_until = now; }
++    if (!p->grains) p->busy_until = now;
++    while ((now = pw_audio_queue_us()) + 200 < p->busy_until) usleep((useconds_t)(p->busy_until - now - 100));
++    assert(frames[0] == (int16_t)p->expect && frames[2 * FRAMES - 1] == (int16_t)p->expect);
++    p->expect++;
++    p->grains++;
++    p->busy_until += GRAIN_US;
++    return 0;
++}
++static void grain(int16_t *f, int n) { for (int i = 0; i < 2 * FRAMES; i++) f[i] = (int16_t)n; }
++/* seconds of sound; every 14th grain is late by late_us */
++static void run(Port *p, PwAudioQueue *q, int count, unsigned late_us)
++{
++    int16_t f[2 * FRAMES];
++    for (int i = 0; i < count; i++) {
++        grain(f, i);
++        if (late_us && i % 14 == 13) usleep(late_us);
++        assert(!(q ? pw_audio_queue_put(q, f) : port_output(p, f)));
++    }
++}
++static PwAudioQueue q;
++/* What the queue must do whatever the host's load; how it sounded: 1 as expected, 0 the host was late itself. */
++static int late_mixer(unsigned *before, unsigned *after)
++{
++    PwAudioQueueStats s;
++    Port direct = { 0 }, queued = { 0 };
++
++    run(&direct, NULL, 280, 9000);                      /* as it was: a gap for every late grain */
++    assert(direct.gaps >= 18);
++    assert(!pw_audio_queue_start(&q, 4, 2 * FRAMES, port_output, &queued));
++    run(&queued, &q, 280, 9000);
++    pw_audio_queue_read(&q, &s);
++    assert(s.late >= 18 && s.late_max_us > 1000 && !s.refused);
++    const uint64_t dry = s.dry;
++    for (int i = 0; i < 400 && s.played < 280; i++) { usleep(5000); pw_audio_queue_read(&q, &s); }
++    assert(s.played == 280 && queued.grains == 280 && queued.expect == 280);   /* every grain, once, in order */
++    pw_audio_queue_stop(&q);
++    *before = direct.gaps;
++    *after = queued.gaps;
++    return queued.gaps <= 1 && !dry;
++}
++static int long_pauses(unsigned *gaps)                  /* longer than the queue: one gap each, not a row */
++{
++    PwAudioQueueStats s;
++    Port starved = { 0 };
++
++    assert(!pw_audio_queue_start(&q, 3, 2 * FRAMES, port_output, &starved));
++    run(&starved, &q, 100, 40000);
++    pw_audio_queue_read(&q, &s);
++    for (int i = 0; i < 400 && s.played < 100; i++) { usleep(5000); pw_audio_queue_read(&q, &s); }
++    assert(s.played == 100 && starved.expect == 100);
++    pw_audio_queue_stop(&q);
++    *gaps = starved.gaps;
++    return s.dry >= 6 && s.dry <= 9 && starved.gaps <= 9;
++}
++int main(void)
++{
++    int16_t f[2 * FRAMES] = { 0 };
++    Port refusing = { .refuse = 1 };
++    unsigned before = 0, after = 0, gaps = 0;
++    int tries = 0, refused = 0;
++
++    assert(pw_audio_queue_start(&q, 1, 512, port_output, &refusing) == -1);
++    assert(pw_audio_queue_start(&q, PW_AUDIO_QUEUE_MAX + 1, 512, port_output, &refusing) == -1);
++    assert(pw_audio_queue_start(&q, 3, PW_AUDIO_QUEUE_SAMPLES + 1, port_output, &refusing) == -1);
++    while (!late_mixer(&before, &after)) assert(++tries < 5);
++    while (!long_pauses(&gaps)) assert(++tries < 8);
++    assert(!pw_audio_queue_start(&q, 2, 2 * FRAMES, port_output, &refusing));  /* a dead port never blocks the mixer for good */
++    for (int i = 0; i < 20; i++) refused += pw_audio_queue_put(&q, f) != 0;
++    assert(refused >= 15);
++    pw_audio_queue_stop(&q);
++    printf("audio queue: direct %u gaps, queued %u, long pauses %u, host late %d times OK\n", before, after, gaps, tries);
++    return 0;
++}
+diff --git a/wine/patches/1305-server-ps5-list-small-watched-trees-in-turns-too.patch b/wine/patches/1305-server-ps5-list-small-watched-trees-in-turns-too.patch
+new file mode 100644
+index 0000000..6abdd86
+--- /dev/null
++++ b/wine/patches/1305-server-ps5-list-small-watched-trees-in-turns-too.patch
+@@ -0,0 +1,413 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 23 Dec 2026 04:00:00 +0100
++Subject: [PATCH] server: list small watched trees in turns too, within one
++ tick's budget.
++
++A tree under 4096 entries was still listed in one go on the server's
++thread and again after eight times as long. Some hundred entries take
++about 10 ms on the console, so every request waited up to a ninth of the
++time. BeamNG's sound lost 7 % of its grains in every session after its
++first full load of Snowy Mountain, which leaves a large cache on the disk.
++In the bounded CEF profile a listing of 64 entries or more is now made in
++turns, the turns of several trees share the 2 ms of a tick, and the log of
++a finished listing says how long a tick held the server at most and how
++many listings in one go took longer than a grain of sound.
++
++Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
++Co-Authored-By: Codex <noreply@openai.com>
++---
++diff --git a/server/change.c b/server/change.c
++--- a/server/change.c
+++++ b/server/change.c
++@@ -1408,357 +1408,382 @@
++         for (b = 0; b < new_count; b++)
++         {
++             if (!new_added[b] || old[a].dev != new[b].dev || old[a].ino != new[b].ino) continue;
++             if (dir->filter & poll_name_filter( &new[b] ))
++             {
++                 unsigned int cookie = ++watch->cookie;
++                 poll_report( dir, FILE_ACTION_RENAMED_OLD_NAME, cookie, old[a].path );
++                 poll_report( dir, FILE_ACTION_RENAMED_NEW_NAME, cookie, new[b].path );
++             }
++             old_gone[a] = 0;
++             new_added[b] = 0;
++             break;
++         }
++     }
++     for (a = 0; a < old_count; a++)
++         if (old_gone[a] && (dir->filter & poll_name_filter( &old[a] )))
++             poll_report( dir, FILE_ACTION_REMOVED, 0, old[a].path );
++     for (b = 0; b < new_count; b++)
++         if (new_added[b] && (dir->filter & poll_name_filter( &new[b] )))
++             poll_report( dir, FILE_ACTION_ADDED, 0, new[b].path );
++ done:
++     free( old_gone );
++     free( new_added );
++ }
++ 
++ /* the directory's entries, sorted by path; -1 when they could not all be listed */
++ static int poll_list( struct dir *dir, struct poll_item **items, unsigned int *count )
++ {
++     const char *base = get_fd_unix_name( dir->fd );
++     unsigned int size = 0;
++ 
++     *items = NULL;
++     *count = 0;
++     if (!base || poll_scan( base, "", dir->subtree, 0, items, count, &size ) == -1)
++     {
++         poll_free_items( *items, *count );
++         *items = NULL;
++         *count = 0;
++         return -1;
++     }
++     if (*items) qsort( *items, *count, sizeof(**items), poll_compare );
++     return 0;
++ }
++ 
++ static long long poll_elapsed_us( const struct timespec *since )
++ {
++     struct timespec now;
++ 
++     clock_gettime( CLOCK_MONOTONIC, &now );
++     return ((long long)(now.tv_sec - since->tv_sec) * 1000000000 + (now.tv_nsec - since->tv_nsec)) / 1000;
++ }
++ 
++ /* Wine 1294. A single whole scan of the USB game tree used to run on
++  * the server thread for hundreds of milliseconds. Poll breadth first,
++  * opening just one directory at a time. A partial scan is never published. */
++ #define PS5_SLICE_ENTRIES 128
++ #define PS5_SLICE_US 2000
++ #define PS5_SLICE_PAUSE (PW_DIR_POLL_TICKS_PER_SEC / 100)
+++/* Wine 1305. A tree of a few hundred entries takes 10 ms in one go and is listed again after eight times that: every
+++ * request waited a ninth of the time, Wine's audio mixer among them, which has 5 ms a grain. From this many entries on a
+++ * listing is made in turns too; only trees of PS5_SLICE_LARGE take turns with each other as well. */
+++#define PS5_SLICE_SMALL 64
+++#define PS5_SLICE_LARGE 4096
+++static int poll_sliced(void)
+++{
+++    static int on = -1;
+++    if (on < 0) on = getenv( "PW_CEF_BUDGET" ) && !strcmp( getenv( "PW_CEF_BUDGET" ), "1" );
+++    return on;
+++}
+++/* the longest the timer held the server, and listings made in one go that took more than a grain */
+++static long long poll_tick_peak_us;
+++static unsigned int poll_long_lists;
++ 
++ static void poll_slice_close( struct poll_slice *s )
++ {
++     if (s->stream) closedir( s->stream );
++     s->stream = NULL;
++     free( s->directory );
++     s->directory = NULL;
++ }
++ 
++ static void poll_slice_drop( struct poll_watch *watch )
++ {
++     struct poll_slice *s = watch->slice;
++     if (!s) return;
++     poll_slice_close( s );
++     poll_free_items( s->items, s->count );
++     free( s->base );
++     free( s );
++     watch->slice = NULL;
++-    poll_owner = NULL;
+++    if (poll_owner == watch) poll_owner = NULL;
++ }
++ 
++ /* Return 1 when complete, 0 to yield and -1 to discard and retry later. */
++ static int poll_slice_step( struct poll_watch *watch, const struct timespec *start )
++ {
++     struct poll_slice *s = watch->slice;
++     unsigned int turns = 0;
++     do
++     {
++         struct dirent *entry;
++         struct stat st;
++         char *child, *full;
++         size_t len;
++         int ret;
++ 
++         if (s->count >= POLL_MAX_ITEMS) return 1;
++         if (!s->stream)
++         {
++             if (s->relative)
++             {
++                 if (s->cursor == s->count || !watch->dir->subtree) return 1;
++                 if (!S_ISDIR(s->items[s->cursor].mode)) { ++s->cursor; continue; }
++                 s->relative = s->items[s->cursor++].path;
++                 s->depth = 1;
++                 for (const char *q = s->relative; *q; ++q) if (*q == '/') ++s->depth;
++                 if (s->depth > POLL_MAX_DEPTH) continue;
++             }
++             else s->relative = "";
++             len = strlen( s->base ) + strlen( s->relative ) + 2;
++             if (!(s->directory = malloc( len ))) return -1;
++             snprintf( s->directory, len, "%s%s%s", s->base, *s->relative ? "/" : "", s->relative );
++             if (!(s->stream = opendir( s->directory )))
++             {
++                 int err = errno;
++                 poll_slice_close( s );
++                 if (pw_dir_poll_incomplete( err )) return -1;
++             }
++             continue;
++         }
++         errno = 0;
++         if (!(entry = readdir( s->stream )))
++         {
++             if (errno) return -1;
++             poll_slice_close( s );
++             continue;
++         }
++         if (!strcmp( entry->d_name, "." ) || !strcmp( entry->d_name, ".." )) continue;
++         len = strlen( s->directory ) + strlen( entry->d_name ) + 2;
++         if (!(full = malloc( len ))) return -1;
++         snprintf( full, len, "%s/%s", s->directory, entry->d_name );
++         child = full + strlen( s->base ) + 1;
++         if (!lstat( full, &st ))
++             ret = poll_add_item( &s->items, &s->count, &s->capacity, child, &st ) ? 0 : -1;
++         else ret = 0; /* skip inaccessible and vanished entries as in poll_scan */
++         free( full );
++         if (ret) return ret;
++     } while (++turns < PS5_SLICE_ENTRIES && poll_elapsed_us( start ) < PS5_SLICE_US);
++     return 0;
++ }
++ 
++ /* Directory changes between turns can return a path twice. Compare
++  * each path once, freeing only the duplicate path allocations. */
++ static void poll_slice_sort( struct poll_slice *s )
++ {
++     unsigned int i, kept = 0;
++     if (!s->count) return;
++     qsort( s->items, s->count, sizeof(*s->items), poll_compare );
++     for (i = 0; i < s->count; i++)
++     {
++         if (kept && !strcmp( s->items[kept - 1].path, s->items[i].path ))
++             free( s->items[i].path );
++         else
++             s->items[kept++] = s->items[i];
++     }
++     s->count = kept;
++ }
++ 
++ static void poll_slice_list( struct poll_watch *watch )
++ {
++     struct timespec start;
++     const char *base;
++     struct poll_slice *s = watch->slice;
++     int result;
++ 
++     watch->due = current_time + PS5_SLICE_PAUSE;
++-    if (poll_owner && poll_owner != watch) return;
+++    if (watch->count >= PS5_SLICE_LARGE && poll_owner && poll_owner != watch) return;
++     watch->due = current_time + PW_DIR_POLL_MAX_INTERVAL;
++     if (!(base = get_fd_unix_name( watch->dir->fd ))) { poll_slice_drop( watch ); return; }
++     if (s && strcmp( base, s->base )) { poll_slice_drop( watch ); return; }
++     if (!s)
++     {
++         if (!(s = calloc( 1, sizeof(*s) ))) return;
++         if (!(s->base = strdup( base ))) { free( s ); return; }
++-        poll_owner = watch;
+++        if (watch->count >= PS5_SLICE_LARGE) poll_owner = watch;
++         watch->slice = s;
++     }
++     clock_gettime( CLOCK_MONOTONIC, &start );
++     result = poll_slice_step( watch, &start );
++     {
++         long long elapsed = poll_elapsed_us( &start );
++         s->work_us += elapsed;
++         if (elapsed > s->peak_us) s->peak_us = elapsed;
++         s->turns++;
++     }
++     if (!result)
++     {
++         watch->due = current_time + PS5_SLICE_PAUSE;
++         return;
++     }
++     if (result > 0)
++     {
++         static unsigned int completed;
++         clock_gettime( CLOCK_MONOTONIC, &start );
++         poll_slice_sort( s );
++         poll_compare_lists( watch->dir, watch->items, watch->count, s->items, s->count );
++         poll_free_items( watch->items, watch->count );
++         watch->items = s->items;
++         watch->count = s->count;
++         s->items = NULL;
++         s->count = 0;
++         /* Measure the unsliced part separately. Never log a path. */
++         if (++completed <= 3 || !(completed % 32))
++-            fprintf( stderr, "wine-ps5: watch usb=%u entries=%u turns=%u work_us=%lld peak_us=%lld finish_us=%lld\n",
++-                     watch->usb, watch->count, s->turns, s->work_us, s->peak_us, poll_elapsed_us( &start ) );
+++            fprintf( stderr, "wine-ps5: watch usb=%u entries=%u turns=%u work_us=%lld peak_us=%lld finish_us=%lld "
+++                     "tick_peak_us=%lld long_lists=%u watches=%u\n",
+++                     watch->usb, watch->count, s->turns, s->work_us, s->peak_us, poll_elapsed_us( &start ),
+++                     poll_tick_peak_us, poll_long_lists, list_count( &poll_watches ) );
++         watch->interval = pw_dir_poll_interval( s->work_us );
++         watch->due = current_time + watch->interval;
++     }
++     poll_slice_drop( watch );
++ }
++ 
++ /* list a watch again, report what changed and set when it is next due; an
++  * incomplete listing is dropped, and the next complete one is compared with
++  * the last complete one */
++ static void poll_watch_list( struct poll_watch *watch )
++ {
++     struct dir *dir = watch->dir;
++     struct poll_item *items;
++     unsigned int count;
++     struct timespec before;
++ 
++     /* The synchronous walk blocks all Wine requests, including audio,
++      * even on internal storage. Keep the USB identity rule independent. */
++-    if (watch->slice || (watch->listed && watch->count >= 4096 &&
++-                         getenv( "PW_CEF_BUDGET" ) && !strcmp( getenv( "PW_CEF_BUDGET" ), "1" )))
+++    if (watch->slice || (watch->listed && watch->count >= PS5_SLICE_SMALL && poll_sliced()))
++     {
++         poll_slice_list( watch );
++         return;
++     }
++     clock_gettime( CLOCK_MONOTONIC, &before );
++     if (!poll_list( dir, &items, &count ))
++     {
++         if (watch->listed) poll_compare_lists( dir, watch->items, watch->count, items, count );
++         poll_free_items( watch->items, watch->count );
++         watch->items = items;
++         watch->count = count;
++         watch->listed = 1;
++     }
++     /* a listing that takes long is made less often: eight times as long between two */
++     watch->interval = pw_dir_poll_interval( poll_elapsed_us( &before ) );
++     watch->due = current_time + watch->interval;
+++    if (poll_elapsed_us( &before ) > 5333) poll_long_lists++;
++ }
++ 
++ static long long poll_budget_us(void)
++ {
++     static long long budget = -2;
++ 
++-    if (budget == -2) budget = pw_dir_poll_budget_us( ps5_dir_watch_enabled(), getenv( "PW_POLL_BUDGET_US" ) );
+++    if (budget == -2)
+++    {
+++        budget = pw_dir_poll_budget_us( ps5_dir_watch_enabled(), getenv( "PW_POLL_BUDGET_US" ) );
+++        /* Wine 1305: the turns of several trees do not add up in one tick */
+++        if (budget < 0 && poll_sliced()) budget = PS5_SLICE_US;
+++    }
++     return budget;
++ }
++ 
++ static void poll_tick( void *private );
++ 
++ static void poll_arm( timeout_t when )
++ {
++     if (poll_timer)
++     {
++         if (poll_timer_when <= when) return;
++         remove_timeout_user( poll_timer );
++     }
++     poll_timer_when = when;
++     poll_timer = add_timeout_user( when, poll_tick, NULL );
++ }
++ 
++ static void poll_tick( void *private )
++ {
++     unsigned int turns = list_count( &poll_watches ), listed = 0;
++     struct poll_watch *watch;
++     struct timespec start;
++     timeout_t earliest = TIMEOUT_INFINITE;
++     int left_over = 0;
++ 
++     poll_timer = NULL;
++     clock_gettime( CLOCK_MONOTONIC, &start );
++     /* a directory released below may take its watch off the list */
++     while (turns-- && !list_empty( &poll_watches ))
++     {
++         struct dir *dir;
++ 
++         watch = LIST_ENTRY( list_head( &poll_watches ), struct poll_watch, entry );
++         dir = watch->dir;
++         if (watch->due <= current_time)
++         {
++             /* the watches left are listed first at the next tick */
++             if (pw_dir_poll_stop( listed, poll_elapsed_us( &start ), poll_budget_us() ))
++             {
++                 left_over = 1;
++                 break;
++             }
++             /* a report may complete the watch's last request and release its directory */
++             grab_object( dir );
++             poll_watch_list( watch );
++             listed++;
++             list_remove( &watch->entry );
++             list_add_tail( &poll_watches, &watch->entry );
++             release_object( dir );
++         }
++         else
++         {
++             list_remove( &watch->entry );
++             list_add_tail( &poll_watches, &watch->entry );
++         }
++     }
+++    {
+++        const long long held = poll_elapsed_us( &start );
+++        if (held > poll_tick_peak_us) poll_tick_peak_us = held;
+++    }
++     if (list_empty( &poll_watches )) return;
++     LIST_FOR_EACH_ENTRY( watch, &poll_watches, struct poll_watch, entry )
++         if (watch->due < earliest) earliest = watch->due;
++     poll_arm( pw_dir_poll_next( current_time, earliest, left_over ) );
++ }
++ 
++ /* PS5 PC Game Launcher (Wine patch 1128, PW_DIR_WATCH=1, from MihawkOS
++  * 2091): a watched directory whose descriptor is never parked is also in one
++  * kqueue (EVFILT_VNODE), which the main loop polls like inotify's descriptor;
++  * a change to its entries lists it at once, out of turn, instead of up to a
++  * tick later. Polling still finds what the kqueue does not see: a change
++  * below a subtree watch's top directory, a file's new size or times. Mihawk
++  * drained the queue after every request so a change is reported before the
++  * reply; here the main loop wakes for it, and no request pays a system call.
++  * One line says whether the kqueue was made; refused, watches are polled. */
++ static struct fd *vnode_fd;      /* the kqueue as a pseudo fd of the main loop */
++ static int vnode_queue = -2;     /* -2 not made yet, -1 refused: polling only */
++ static unsigned int vnode_watches;
++ 
++ static int vnode_get_poll_events( struct fd *fd )
++ {
++     return POLLIN;
++ }
++ 
++ static void vnode_poll_event( struct fd *fd, int event )
++ {
++     static const struct timespec now;
++     struct kevent events[32];
++     int i, n;
++ 
++     do
++     {
++         if ((n = kevent( vnode_queue, NULL, 0, events, ARRAY_SIZE(events), &now )) <= 0) break;
++         /* a report may close a handle; each dir appears once in a batch (EV_CLEAR) */
++         for (i = 0; i < n; i++) grab_object( events[i].udata );
++         for (i = 0; i < n; i++)
++         {
++             struct dir *dir = events[i].udata;
++             struct poll_watch *watch = dir->poll;
++ 
++             if (!watch || watch->vnode == -1) continue;
++             poll_watch_list( watch );
++             list_remove( &watch->entry );
++             list_add_tail( &poll_watches, &watch->entry );
++         }
++         for (i = 0; i < n; i++) release_object( events[i].udata );
++     } while (n == ARRAY_SIZE(events));
++ }
++ 
++ static const struct fd_ops vnode_fd_ops =
++ {
++     .get_poll_events = vnode_get_poll_events,
++     .poll_event      = vnode_poll_event,
++ };
++ 
++ static void vnode_add( struct poll_watch *watch )
++ {
++     static int refused;
+diff --git a/wine/wineps5/unix.c b/wine/wineps5/unix.c
+index b5432ec..6ac0645 100644
+--- a/wine/wineps5/unix.c
++++ b/wine/wineps5/unix.c
+@@ -30,6 +30,8 @@
+ #include <string.h>
+ #include <dlfcn.h>
+ #include <pthread.h>
++#include <time.h>
++#include <unistd.h>
+ 
+ #include "ntstatus.h"
+ #include "winternl.h"
+@@ -378,6 +380,39 @@ static NTSTATUS ps5_release_stream(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
++/* 0159: grains the title keeps between the mixer and the port (native/pw_audio_queue.h); 0: none. */
++static UINT32 queued_grains(void)
++{
++    static LONG depth = -1;
++    if (depth < 0)
++    {
++        const char *value = getenv("PW_AUDIO_QUEUE");
++        const int asked = value ? atoi(value) : 0;
++        depth = asked >= 2 && asked <= 8 ? asked : 0;
++    }
++    return depth;
++}
++
++static UINT64 mixer_us(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (UINT64)now.tv_sec * 1000000 + now.tv_nsec / 1000;
++}
++
++/* What the port's count of grains cannot show: silence a game's stream left because it had nothing ready, and where the
++ * mixer's own time went. Every 10 s of sound, with the queue. */
++struct mixer_stats { UINT32 grains, playing, starved, events; UINT64 lock_max, event_max, mix_max; };
++static void mixer_say(struct mixer_stats *s)
++{
++    char line[200];
++    int length = snprintf(line, sizeof(line), "wine-ps5: audio mixer grains=%u streams=%u starved=%u events=%u lock_max_us=%u "
++                          "event_max_us=%u mix_max_us=%u\n", s->grains, s->playing, s->starved, s->events, (UINT32)s->lock_max,
++                          (UINT32)s->event_max, (UINT32)s->mix_max);
++    if (length > 0) (void)!write(2, line, min((size_t)length, sizeof(line) - 1));
++    memset(s, 0, sizeof(*s));
++}
++
+ /* The mixer: every started stream into one grain, then the grain to the
+  * title, which returns once the console's port took it. */
+ static void mixer_loop(void *args)
+@@ -387,6 +422,16 @@ static void mixer_loop(void *args)
+     const UINT32 channels = output_channels();
+     struct ps5_stream *stream;
+     BOOL playing;
++    struct mixer_stats stats = {0};
++    UINT64 from, at;
++
++    if (queued_grains())
++    {
++        /* 0159: time critical, as Windows' own audio engine. As a normal thread it shares the lowest level with all of
++         * a game's (Wine 1134), where a wake-up can come a whole grain late. */
++        LONG priority = THREAD_BASE_PRIORITY_LOWRT;
++        NtSetInformationThread(GetCurrentThread(), ThreadBasePriority, &priority, sizeof(priority));
++    }
+ 
+     pthread_mutex_lock(&lock);
+     for (;;)
+@@ -400,20 +445,34 @@ static void mixer_loop(void *args)
+             continue;
+         }
+ 
++        from = mixer_us();
+         memset(accumulator, 0, channels * PW_WINE_AUDIO_GRAIN * sizeof(*accumulator));
+         for (stream = streams; stream; stream = stream->next)
+         {
+             if (!stream->playing) continue;
+-            pw_audio_mix_add(&stream->mix, accumulator, PW_WINE_AUDIO_GRAIN);
++            stats.playing++;
++            if (pw_audio_mix_add(&stream->mix, accumulator, PW_WINE_AUDIO_GRAIN) < PW_WINE_AUDIO_GRAIN) stats.starved++;
+             stream->since_event += PW_WINE_AUDIO_GRAIN;
+             if (stream->since_event >= stream->period_output_frames)
+             {
+                 stream->since_event %= stream->period_output_frames;
+-                if (stream->event) NtSetEvent(stream->event, NULL);
++                if (stream->event)
++                {
++                    at = mixer_us();
++                    NtSetEvent(stream->event, NULL);
++                    stats.event_max = max(stats.event_max, mixer_us() - at);
++                    stats.events++;
++                }
+             }
+         }
+         pw_audio_mix_store_channels(accumulator, grain, PW_WINE_AUDIO_GRAIN, channels);
+         pthread_mutex_unlock(&lock);
++        stats.mix_max = max(stats.mix_max, mixer_us() - from);
++        if (++stats.grains == 1875)
++        {
++            if (queued_grains()) mixer_say(&stats);
++            else memset(&stats, 0, sizeof(stats));
++        }
+ 
+         if (!audio_output || audio_output(grain))
+         {
+@@ -422,7 +481,9 @@ static void mixer_loop(void *args)
+             delay.QuadPart = -(LONGLONG)PW_WINE_AUDIO_GRAIN * 10000000 / PW_WINE_AUDIO_RATE;
+             NtDelayExecution(FALSE, &delay);
+         }
++        at = mixer_us();
+         pthread_mutex_lock(&lock);
++        stats.lock_max = max(stats.lock_max, mixer_us() - at);
+     }
+ }
+ 
+@@ -678,7 +739,7 @@ static NTSTATUS ps5_get_latency(void *args)
+     pthread_mutex_lock(&lock);
+ 
+     /* a period, plus the grain the port holds while another plays */
+-    *params->latency = stream->period + (REFERENCE_TIME)PW_WINE_AUDIO_GRAIN * 10000000 / PW_WINE_AUDIO_RATE;
++    *params->latency = stream->period + (REFERENCE_TIME)(1 + queued_grains()) * PW_WINE_AUDIO_GRAIN * 10000000 / PW_WINE_AUDIO_RATE;
+ 
+     return unlock_result(&params->result, S_OK);
+ }
+-- 
+2.55.0
+

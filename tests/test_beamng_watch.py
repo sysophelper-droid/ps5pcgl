@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Replay USB directory renumbering against the actual Wine 1293 comparison and queue."""
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -66,3 +67,35 @@ class BeamNGWatch(unittest.TestCase):
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                             '-I', tmp, str(FIXTURE.with_name('slices.c')), '-o', str(exe)], check=True)
             self.assertEqual(subprocess.check_output([exe], cwd=tmp, text=True, timeout=30).strip(), 'watch slices OK')
+
+    def test_small_trees_do_not_hold_the_server(self):
+        """Wine 1305 (fork 0159): three seconds of the real timer over folders whose entries cost what they do on the console.
+        The code before it holds the server longer than a grain of sound dozens of times; now none, and changes are still seen."""
+        with tempfile.TemporaryDirectory() as tmp:
+            replay_beamng(tmp, 'wine/patches/1305-*', last='0159')
+            wine, = (Path(tmp) / 'wine/patches').glob('1305-*.patch')
+            diff = wine.read_text()
+            hunk = diff[diff.index('\n@@ -'):]
+            for name, signs in (('before', ' -'), ('after', ' +')):
+                body = '\n'.join(line[1:] for line in hunk.splitlines() if line and line[0] in signs)
+                body = body[body.index('#define PS5_SLICE_ENTRIES'):]
+                tick = body.index('static void poll_tick( void *private )\n{')
+                (Path(tmp) / 'watch-small.h').write_text(body[:body.index('\n}\n', tick) + 3])
+                exe, trees = Path(tmp) / name, Path(tmp) / ('trees-' + name)
+                trees.mkdir()
+                subprocess.run(['clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                                '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                                '-I', tmp, str(FIXTURE.with_name('small_trees.c')), '-o', str(exe)], check=True)
+                for attempt in range(3):       # the clock is real: a busy host may need another go
+                    for folder in trees.iterdir():
+                        shutil.rmtree(folder)
+                    run = subprocess.run([exe, trees, name], capture_output=True, text=True, timeout=60)
+                    if run.returncode == 0:
+                        break
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr[-800:])
+                self.assertIn('changes 1 1 1 1', run.stdout)
+
+
+
+if __name__ == '__main__':
+    unittest.main()

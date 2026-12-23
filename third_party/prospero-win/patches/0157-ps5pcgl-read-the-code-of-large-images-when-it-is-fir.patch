@@ -1,0 +1,980 @@
+From 666151f4978cadedfa3e8e2f96ee9a18cc2a3e1c Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 23 Dec 2026 01:19:35 +0100
+Subject: [PATCH] ps5pcgl: read the code of large images when it is first used
+
+BeamNG's three processes each kept all of libcef's 221 MiB of code (and libxess, dxcompiler, the game) in direct
+memory, because the console maps no file at a chosen address and Wine read every section whole. Whole host pages of
+private executable sections of 1 MiB or more now stay reserved; a fault reads 256 KiB around it at a private address
+and maps the part when complete. Protection changes are noted for waiting pages, relocations and server requests
+bring their pages first, unmapping gives them up. On with PW_CEF_BUDGET, PW_LAZY_IMAGES=0 turns it off.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Makefile                                      |   4 +-
+ tests/test_pw_lazy_image.c                    | 307 ++++++++++++++++++
+ ...5-read-large-image-code-on-first-use.patch | 183 +++++++++++
+ wine/ps5/pw_lazy_image.h                      | 175 ++++++++++
+ wine/ps5/pw_wine_dmem.c                       |  29 ++
+ wine/ps5/pw_wine_dmem.h                       |   3 +
+ wine/ps5/pw_wine_dmem_ps5.c                   | 153 ++++++++-
+ 7 files changed, 850 insertions(+), 4 deletions(-)
+ create mode 100644 tests/test_pw_lazy_image.c
+ create mode 100644 wine/patches/1304-ntdll-ps5-read-large-image-code-on-first-use.patch
+ create mode 100644 wine/ps5/pw_lazy_image.h
+
+diff --git a/Makefile b/Makefile
+index 834a8c9..c4a9837 100644
+--- a/Makefile
++++ b/Makefile
+@@ -80,6 +80,8 @@ $(eval $(call test_rule,test_vk_command_stream,tests/test_vk_command_stream.c wi
+ $(eval $(call test_rule,test_vk_spsc,tests/test_vk_spsc.c wine/ps5/pw_vk_spsc.c wine/ps5/pw_vk_command_stream.c,-I. -pthread))
+ $(BUILD)/test_vk_spsc: wine/ps5/pw_vk_spsc.h wine/ps5/pw_vk_command_stream.h
+ $(eval $(call test_rule,test_vk_replay,tests/test_vk_replay.c wine/ps5/pw_vk_replay.c,-I. -pthread -Xlinker --wrap=pthread_create))
++$(eval $(call test_rule,test_pw_lazy_image,tests/test_pw_lazy_image.c wine/ps5/pw_wine_dmem_ps5.c wine/ps5/pw_wine_dmem.c wine/ps5/pw_wine_heap.c wine/ps5/pw_wine_sections.c,-std=gnu11 -pthread -DPW_WINE_GAP_TEST -Wno-unused-value))
++$(BUILD)/test_pw_lazy_image: wine/ps5/pw_lazy_image.h
+ $(BUILD)/test_vk_replay: wine/ps5/pw_vk_replay.h
+ $(eval $(call test_rule,test_vk_codec,tests/test_vk_codec.c wine/ps5/vulkan/pw_vk_codec.c,-Iwine/ps5/vulkan))
+ $(eval $(call test_rule,test_vk_wire,tests/test_vk_wire.c wine/ps5/pw_vk_wire.c wine/ps5/pw_vk_template_cache.c,-Iwine/ps5))
+@@ -217,7 +219,7 @@ $(eval $(call test_rule,test_pw_pad_switch,tests/test_pw_pad_switch.c,))
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_pad_switch test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_lazy_image test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_child_refusal test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/tests/test_pw_lazy_image.c b/tests/test_pw_lazy_image.c
+new file mode 100644
+index 0000000..fd6036c
+--- /dev/null
++++ b/tests/test_pw_lazy_image.c
+@@ -0,0 +1,307 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Images read on first use (0157): the policy against a plain model, then the console glue with real page faults. Direct
++ * memory is a memfd, a reservation a PROT_NONE mapping, ntdll's handler a SIGSEGV handler with one lock as virtual_mutex. */
++#define _GNU_SOURCE
++#include "../wine/ps5/pw_lazy_image.h"
++#include "../wine/ps5/pw_wine_dmem.h"
++#include <assert.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <setjmp.h>
++#include <signal.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++void __wine_ps5_dmem_region(void *base, size_t size);
++void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, int fd, off_t offset);
++int __wine_ps5_munmap(void *address, size_t bytes);
++int __wine_ps5_mprotect(void *address, size_t bytes, int protection);
++int __wine_ps5_lazy_add(void *address, size_t bytes, int fd, off_t offset);
++int __wine_ps5_lazy_fault(const void *address);
++unsigned int __wine_ps5_lazy_touch(const void *address, size_t bytes);
++
++enum { PAGE = PW_LAZY_PAGE, PHYS = 2048, CL = PW_LAZY_CLUSTER };
++static int phys_fd, refuse_alloc, refuse_big, refuse_map, refuse_home, refuse_unmap;
++static volatile unsigned char taken[PHYS];   /* the fault handler changes it behind the compiler's back */
++static pthread_mutex_t phys_lock = PTHREAD_MUTEX_INITIALIZER;
++static unsigned used(void) { unsigned n = 0; for (int i = 0; i < PHYS; i++) n += taken[i]; return n; }
++
++int sceKernelReserveVirtualRange(void **a, size_t n, int flags, size_t align)
++{
++    (void)flags; (void)align;
++    return mmap(*a, n, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == MAP_FAILED ? (int)0x8002000c : 0;
++}
++int sceKernelAllocateMainDirectMemory(size_t n, size_t align, int type, int64_t *off)
++{
++    unsigned want = (unsigned)(n / PAGE), run = 0;
++    (void)align; (void)type;
++    if (refuse_alloc || (refuse_big && want > 1)) return (int)0x80020023;
++    pthread_mutex_lock(&phys_lock);
++    for (unsigned p = 0; p < PHYS; p++) {
++        run = taken[p] ? 0 : run + 1;
++        if (run == want) {
++            for (unsigned q = p + 1 - want; q <= p; q++) taken[q] = 1;
++            *off = (int64_t)(p + 1 - want) * PAGE;
++            pthread_mutex_unlock(&phys_lock);
++            return 0;
++        }
++    }
++    pthread_mutex_unlock(&phys_lock);
++    return (int)0x80020023;
++}
++int sceKernelMapDirectMemory(void **a, size_t n, int prot, int flags, int64_t off, size_t align)
++{
++    (void)align;
++    assert(!(prot & 4));
++    if (flags ? refuse_map : refuse_home) return (int)0x8002000c;
++    void *at = mmap(flags ? *a : NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | (flags ? MAP_FIXED : 0), phys_fd, off);
++    if (at == MAP_FAILED) return -1;
++    *a = at;
++    return 0;
++}
++int sceKernelMprotect(const void *a, size_t n, int prot) { return mprotect((void *)a, n, prot); }
++int sceKernelMunmap(void *a, size_t n) { return refuse_unmap ? (int)0x80020016 : munmap(a, n); }
++int sceKernelReleaseDirectMemory(int64_t off, size_t n)
++{
++    pthread_mutex_lock(&phys_lock);
++    for (size_t b = 0; b < n; b += PAGE) { assert(taken[(off + (int64_t)b) / PAGE]); taken[(off + (int64_t)b) / PAGE] = 0; }
++    pthread_mutex_unlock(&phys_lock);
++    return 0;
++}
++size_t sceKernelGetDirectMemorySize(void) { return (size_t)PHYS * PAGE; }
++int sceKernelAvailableDirectMemorySize(int64_t lo, int64_t hi, size_t align, int64_t *at, size_t *n)
++{ (void)lo; (void)hi; (void)align; *at = 0; *n = (size_t)PHYS * PAGE; return 0; }
++int sceKernelAllocateDirectMemory(int64_t lo, int64_t hi, size_t n, size_t align, int type, int64_t *off)
++{ (void)lo; (void)hi; return sceKernelAllocateMainDirectMemory(n, align, type, off); }
++
++/* ---- the policy alone, against a model that remembers every page ---- */
++enum { MP = 400 };
++static uint8_t m_state[MP], m_prot[MP];   /* 0 none, 1 waits, 2 loaded */
++static int64_t m_file[MP];
++static int m_fail, m_open;
++static const uintptr_t BASE = 0x10000000;
++static int m_load(int fd, int64_t off, uintptr_t at, size_t n, unsigned prot)
++{
++    assert(fd >= 100 && n && !(n % PAGE) && n <= CL * PAGE);
++    if (m_fail && (m_fail == 1 || n > PAGE)) return -1;
++    assert(at / (CL * PAGE) == (at + n - 1) / (CL * PAGE));
++    for (size_t i = 0; i < n / PAGE; i++) {
++        size_t p = (at - BASE) / PAGE + i;
++        assert(p < MP && m_state[p] == 1 && m_prot[p] == prot && m_file[p] == off + (int64_t)i * PAGE);
++        m_state[p] = 2;
++    }
++    return 0;
++}
++static void m_close(int fd) { assert(fd >= 100); m_open--; }
++static void policy(void)
++{
++    static PwLazy z;
++    unsigned seed = 7, added = 0, loaded = 0;
++    z.ops = (PwLazyOps){ m_load, m_close };
++    assert(pw_lazy_add(&z, BASE + 1, BASE + PAGE, 100, 0) && pw_lazy_add(&z, BASE, BASE, 100, 0) && pw_lazy_add(&z, BASE, BASE + PAGE, -1, 0));
++    for (int i = 0; i < 300000; i++) {
++        unsigned p = (unsigned)rand_r(&seed) % MP, n = 1 + (unsigned)rand_r(&seed) % 60, k = (unsigned)rand_r(&seed) % 100;
++        if (p + n > MP) n = MP - p;
++        const uintptr_t lo = BASE + p * (uintptr_t)PAGE, hi = lo + n * (uintptr_t)PAGE;
++        if (k < 4) {
++            int free_ = 1;
++            for (int r = 0; r < PW_LAZY_RANGES; r++) if (z.range[r].low && lo < z.range[r].high && hi > z.range[r].low) free_ = 0;
++            int64_t off = (int64_t)(rand_r(&seed) % 1000) * 512;
++            int rc = pw_lazy_add(&z, lo, hi, 100 + i, off);
++            assert(rc == (free_ ? 0 : -1));
++            if (!rc) { m_open++; added++; for (unsigned q = 0; q < n; q++) { m_state[p + q] = 1; m_prot[p + q] = 3; m_file[p + q] = off + q * (int64_t)PAGE; } }
++        } else if (k < 34) {
++            unsigned prot = (unsigned)rand_r(&seed) % 8;
++            uintptr_t at = lo, to;
++            for (; at < hi; at = to) {
++                int w = pw_lazy_span(&z, at, hi, &to);
++                assert(to > at && to <= hi);
++                for (uintptr_t a = at; a < to; a += PAGE) assert((m_state[(a - BASE) / PAGE] == 1) == w);
++                if (w) { pw_lazy_protect(&z, at, to, prot); for (uintptr_t a = at; a < to; a += PAGE) m_prot[(a - BASE) / PAGE] = (uint8_t)prot; }
++            }
++        } else if (k < 37) {
++            pw_lazy_drop(&z, lo, hi);
++            for (unsigned q = 0; q < n; q++) m_state[p + q] = 0;
++        } else {
++            uint8_t was = m_state[p], prot = m_prot[p];
++            m_fail = !(rand_r(&seed) % 50) ? 1 + rand_r(&seed) % 2 : 0;
++            int r = pw_lazy_fault(&z, lo + (unsigned)rand_r(&seed) % PAGE);
++            if (was == 0 || (was == 1 && !prot)) assert(r == PW_LAZY_NOT);
++            else if (was == 2) assert(r == PW_LAZY_BEFORE);
++            else if (m_fail == 1) assert(r == PW_LAZY_FAILED && m_state[p] == 1);
++            else { assert(r == PW_LAZY_NOW && m_state[p] == 2); loaded++; }
++        }
++        if (!(i % 64)) {
++            uint32_t waiting = 0, model = 0; int open_ = 0;
++            for (int r = 0; r < PW_LAZY_RANGES; r++) if (z.range[r].low) { waiting += z.range[r].waiting; open_ += z.range[r].fd >= 0; assert(!z.range[r].waiting == (z.range[r].fd < 0)); }
++            for (int q = 0; q < MP; q++) model += m_state[q] == 1;
++            assert(waiting == model && open_ == m_open);
++        }
++    }
++    pw_lazy_drop(&z, 0, UINTPTR_MAX);
++    assert(!m_open);
++    printf("policy: %u ranges, %u loads OK\n", added, loaded);
++}
++
++/* ---- the glue, with faults ---- */
++static pthread_mutex_t virtual_mutex = PTHREAD_MUTEX_INITIALIZER;
++static uint8_t wanted[4096];          /* Wine's own idea of each page's protection */
++static uint8_t *view;
++#define seen ((volatile uint8_t *)view)   /* an access here is the event under test: never moved or dropped */
++static volatile unsigned faults;
++static unsigned real_faults;
++static __thread sigjmp_buf out;
++static __thread int armed, writing;   /* writing: the test says so, the machine codes differ */
++static void segv(int s, siginfo_t *si, void *c)
++{
++    const uintptr_t a = (uintptr_t)si->si_addr & ~(uintptr_t)(PAGE - 1);
++    (void)s; (void)c;
++    pthread_mutex_lock(&virtual_mutex);
++    faults++;
++    int lazy = __wine_ps5_lazy_fault(si->si_addr);
++    int ok = lazy == 1;
++    if (lazy == 2) {
++        int have = wanted[(a - (uintptr_t)view) / PAGE];
++        ok = (have & (writing ? 2 : 1)) && !__wine_ps5_mprotect((void *)a, PAGE, have);
++    }
++    pthread_mutex_unlock(&virtual_mutex);
++    if (ok) return;
++    __atomic_add_fetch(&real_faults, 1, __ATOMIC_RELAXED);
++    assert(armed);
++    siglongjmp(out, 1);
++}
++static int faulted(volatile uint8_t *p, int write_)
++{
++    int r = 0;
++    armed = 1;
++    writing = write_;
++    if (!sigsetjmp(out, 1)) { if (write_) *p = 1; else (void)*p; } else r = 1;
++    armed = writing = 0;
++    return r;
++}
++static uint8_t expect(uint64_t at) { return (uint8_t)(at * 31 + (at >> 8) * 7 + (at >> 14)); }
++static int file_of(size_t n)
++{
++    int fd = memfd_create("dll", 0);
++    uint8_t *b = malloc(n);
++    for (size_t i = 0; i < n; i++) b[i] = expect(i);
++    assert(write(fd, b, n) == (ssize_t)n);
++    free(b);
++    return fd;
++}
++static void protect(size_t page, size_t n, int prot)
++{
++    pthread_mutex_lock(&virtual_mutex);
++    assert(!__wine_ps5_mprotect(view + page * PAGE, n * PAGE, prot));
++    memset(wanted + page, prot, n);
++    pthread_mutex_unlock(&virtual_mutex);
++}
++enum { IMG = 600, OFF = 1536 };
++static void *reader(void *arg)
++{
++    unsigned seed = (unsigned)(uintptr_t)arg;
++    for (int i = 0; i < 4000; i++) {
++        size_t at = (((size_t)rand_r(&seed) << 8) ^ (size_t)rand_r(&seed)) % ((size_t)IMG * PAGE);
++        assert(seen[at] == expect(at + OFF));
++    }
++    return NULL;
++}
++static void glue(void)
++{
++    const size_t space = 1024;
++    struct sigaction sa = { .sa_sigaction = segv, .sa_flags = SA_SIGINFO };
++    assert(!sigaction(SIGSEGV, &sa, NULL) && !sigaction(SIGBUS, &sa, NULL));
++    const uintptr_t part = (uintptr_t)CL * PAGE;        /* so that a part is always 16 pages here */
++    uint8_t *raw = mmap(NULL, space * PAGE + part, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    view = (uint8_t *)(((uintptr_t)raw + part - 1) & ~(part - 1));
++    munmap(raw, space * PAGE + part);
++    void *at = view;
++    assert(!sceKernelReserveVirtualRange(&at, space * PAGE, 0x90, PAGE));
++    assert(!__wine_ps5_lazy_add(view, PAGE, 0, 0));    /* no region yet: read now */
++    __wine_ps5_dmem_region(view, space * PAGE);
++    const unsigned before = used();
++    int fd = file_of((size_t)IMG * PAGE + OFF);
++    /* as Wine does it: the whole image is mapped read-write first, and that memory has to go back */
++    assert(__wine_ps5_mmap(view, (size_t)IMG * PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == view);
++    assert(used() == before + IMG);
++    refuse_unmap = 1;                                   /* it cannot: the section is read now, into what is there */
++    assert(!__wine_ps5_lazy_add(view, (size_t)IMG * PAGE, fd, OFF) && used() == before + IMG);
++    refuse_unmap = 0;
++    seen[9 * PAGE] = 1; assert(!faults);
++    assert(__wine_ps5_lazy_add(view, (size_t)IMG * PAGE, fd, OFF) == 1 && !__wine_ps5_lazy_add(view, PAGE, fd, 0));
++    assert(used() == before);
++    close(fd);                                          /* the module has its own */
++    protect(0, IMG, PROT_READ | PROT_EXEC);
++    assert(used() == before);                           /* protecting reads nothing */
++    assert(seen[5 * PAGE + 9] == expect(5 * PAGE + 9 + OFF) && used() == before + CL);
++    assert(seen[CL * PAGE - 1] == expect(CL * PAGE - 1 + OFF) && faults == 1);
++    assert(faulted(view + 3, 1) && real_faults == 1);   /* a write to code is still the program's fault */
++    /* the kernel does not run our handler: EFAULT, then the pages asked for */
++    int p[2];
++    assert(!pipe(p) && write(p[1], view + 40 * PAGE, 100) == -1 && errno == EFAULT);
++    assert(__wine_ps5_lazy_touch(view + 40 * PAGE, 100) == 1 && write(p[1], view + 40 * PAGE, 100) == 100);
++    assert(!__wine_ps5_lazy_touch(view + 40 * PAGE, 100));
++    /* a relocation: read-write, one word, read-only again; only that part comes */
++    unsigned now = used();
++    protect(0, IMG, PROT_READ | PROT_WRITE);
++    seen[100 * PAGE + 7] ^= 0xff;
++    protect(0, IMG, PROT_READ | PROT_EXEC);
++    assert(seen[100 * PAGE + 7] == (uint8_t)~expect(100 * PAGE + 7 + OFF) && seen[100 * PAGE + 8] == expect(100 * PAGE + 8 + OFF));
++    seen[0]; assert(used() == now + CL);
++    /* no access, then access again */
++    protect(200, 32, PROT_NONE);
++    assert(faulted(view + 200 * PAGE, 0) && used() == now + CL);
++    protect(200, 32, PROT_READ);
++    assert(!faulted(view + 200 * PAGE, 0));
++    /* short of memory: one page instead of the part; none at all is a real fault, and later works */
++    refuse_big = 1; now = used();
++    assert(!faulted(view + 300 * PAGE, 0) && used() == now + 1);
++    refuse_big = 0; refuse_alloc = 1;
++    assert(faulted(view + 320 * PAGE, 0) && used() == now + 1);
++    refuse_alloc = 0; refuse_map = 1;
++    assert(faulted(view + 320 * PAGE, 0) && used() == now + 1);
++    refuse_map = 0; refuse_home = 1;
++    assert(faulted(view + 320 * PAGE, 0) && used() == now + 1);
++    refuse_home = 0;
++    assert(!faulted(view + 320 * PAGE, 0));
++    seen[100 * PAGE + 7];
++    pthread_mutex_lock(&virtual_mutex);
++    assert(!__wine_ps5_mprotect(view + 100 * PAGE, PAGE, PROT_READ | PROT_WRITE));
++    pthread_mutex_unlock(&virtual_mutex);
++    seen[100 * PAGE + 7] ^= 0xff;
++    pthread_mutex_lock(&virtual_mutex);
++    assert(!__wine_ps5_mprotect(view + 100 * PAGE, PAGE, PROT_READ | PROT_EXEC));
++    pthread_mutex_unlock(&virtual_mutex);
++    pthread_t t[8];
++    for (uintptr_t i = 0; i < 8; i++) assert(!pthread_create(&t[i], NULL, reader, (void *)(i + 1)));
++    for (int i = 0; i < 8; i++) pthread_join(t[i], NULL);
++    for (size_t i = 0; i < (size_t)IMG * PAGE; i += 97) assert(seen[i] == expect(i + OFF));
++    assert(used() == before + IMG);
++    /* unloaded: the memory goes back, the address can hold another image, which was never read */
++    assert(!__wine_ps5_munmap(view, (size_t)IMG * PAGE) && used() == before);
++    at = view;
++    assert(!sceKernelReserveVirtualRange(&at, (size_t)IMG * PAGE, 0x90, PAGE));
++    fd = file_of((size_t)64 * PAGE);
++    assert(__wine_ps5_lazy_add(view, (size_t)64 * PAGE, fd, 0));
++    close(fd);
++    memset(wanted, 3, 64);
++    assert(seen[63 * PAGE] == expect(63 * PAGE) && used() == before + CL);
++    /* something mapped over waiting pages ends the wait there */
++    assert(__wine_ps5_mmap(view, PAGE, PROT_READ | PROT_WRITE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == view);
++    assert(!seen[0] && seen[PAGE] == expect(PAGE));
++    assert(!__wine_ps5_munmap(view, (size_t)64 * PAGE) && used() == before);
++    printf("glue: %u faults, %u real OK\n", faults, real_faults);
++}
++int main(void)
++{
++    setenv("PW_CEF_BUDGET", "1", 1);
++    phys_fd = memfd_create("direct", 0);
++    assert(phys_fd >= 0 && !ftruncate(phys_fd, (off_t)PHYS * PAGE));
++    policy();
++    glue();
++    puts("pw_lazy_image: ok");
++    return 0;
++}
+diff --git a/wine/patches/1304-ntdll-ps5-read-large-image-code-on-first-use.patch b/wine/patches/1304-ntdll-ps5-read-large-image-code-on-first-use.patch
+new file mode 100644
+index 0000000..a4ce74c
+--- /dev/null
++++ b/wine/patches/1304-ntdll-ps5-read-large-image-code-on-first-use.patch
+@@ -0,0 +1,183 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 23 Dec 2026 00:40:00 +0000
++Subject: [PATCH] ntdll: read the code of large images when it is first used
++
++Whole host pages of a private, executable section of 1 MiB or more (and of the upscalers' large sections) stay
++reserved; the fault handler asks wine/ps5/pw_lazy_image.h for them. Relocations and requests to the server, whose
++data the kernel reads itself, bring their pages first.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -200,6 +200,10 @@
++ extern void __wine_ps5_dmem_region( void *base, size_t size );
++ /* Wine patch 1150 (PW_SMALL_SECTIONS=1): a small section in direct memory has its bytes there, not in its fd */
++ extern int __wine_ps5_section_read( int fd, void *to, size_t size, off_t offset );
+++/* Wine patch 1304 (0157): the code of large DLLs is read when first used (wine/ps5/pw_lazy_image.h) */
+++extern int __wine_ps5_lazy_add( void *addr, size_t len, int fd, off_t off );
+++extern int __wine_ps5_lazy_fault( const void *addr );
+++extern unsigned int __wine_ps5_lazy_touch( const void *addr, size_t len );
++ #define host_mmap __wine_ps5_mmap
++ #define host_munmap __wine_ps5_munmap
++ #define host_mprotect __wine_ps5_mprotect
++@@ -3994,6 +3998,65 @@
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++/* The upscalers a PS5's driver never lets run: all their large sections wait for a use that does not come. */
+++static BOOL ps5_upscaler_name( const UNICODE_STRING *name )
+++{
+++    static const char * const prefix[] = { "libxess", "nvngx_", "amd_fidelityfx_" };
+++    const WCHAR *p;
+++    unsigned int n, i, j;
+++
+++    if (!name || !name->Buffer || name->Length % sizeof(WCHAR)) return FALSE;
+++    n = name->Length / sizeof(WCHAR);
+++    p = name->Buffer + n;
+++    while (p > name->Buffer && p[-1] != '\\' && p[-1] != '/') --p;
+++    n -= p - name->Buffer;
+++    for (i = 0; i < ARRAY_SIZE(prefix); i++)
+++    {
+++        for (j = 0; prefix[i][j] && j < n; j++)
+++        {
+++            unsigned int c = p[j];
+++            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+++            if (c != (unsigned char)prefix[i][j]) break;
+++        }
+++        if (!prefix[i][j]) return TRUE;
+++    }
+++    return FALSE;
+++}
+++
+++/* One private section of an image. Whole host pages of large code stay reserved until they are used; the partial
+++ * host pages at both ends, which other sections share, are read now. */
+++static NTSTATUS ps5_map_section( struct file_view *view, const UNICODE_STRING *nt_name, int fd, off_t file_size,
+++                                 const IMAGE_SECTION_HEADER *sec, size_t size, off_t offset, BOOL removable )
+++{
+++    const unsigned int vprot = VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY;
+++    const size_t start = sec->VirtualAddress;
+++    char *base = view->base, *low = (char *)ROUND_SIZE( 0, base + start, host_page_mask ), *high;
+++    size_t available = offset < file_size ? min( (off_t)size, file_size - offset ) : 0;
+++    int waits = 0;
+++
+++    high = ROUND_ADDR( base + start + available, host_page_mask );
+++    /* "removable" says nothing here: map_pe_header sets it for every image, as files are never mapped into
+++     * direct memory, and the range keeps a descriptor of its own. */
+++    if (size >= 0x100000 && high > low && !(sec->Characteristics & IMAGE_SCN_MEM_SHARED) &&
+++        ((sec->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_WRITE)) == IMAGE_SCN_MEM_EXECUTE ||
+++         ps5_upscaler_name( nt_name )))
+++        waits = __wine_ps5_lazy_add( low, high - low, fd, offset + (low - (base + start)) );
+++    if (waits < 0) return STATUS_NO_MEMORY;
+++    if (!waits) return map_file_into_view( view, fd, start, size, offset, vprot, removable );
+++
+++    if (low > base + start)
+++    {
+++        NTSTATUS status = map_file_into_view( view, fd, start, low - (base + start), offset, vprot, removable );
+++        if (status) return status;
+++    }
+++    if (high < base + start + size)
+++        return map_file_into_view( view, fd, high - base, base + start + size - high,
+++                                   offset + (high - (base + start)), vprot, removable );
+++    return STATUS_SUCCESS;
+++}
+++#endif
+++
++ /***********************************************************************
++  *           map_image_into_view
++  *
++@@ -4152,9 +4215,14 @@
++         if (sec[i].PointerToRawData >= st.st_size ||
++             end > ((st.st_size + sector_align) & ~sector_align) ||
++             end < file_start ||
+++#ifdef __PROSPERO__
+++            ps5_map_section( view, nt_name, fd, st.st_size, &sec[i], file_size, file_start,
+++                             removable ) != STATUS_SUCCESS)
+++#else
++             map_file_into_view( view, fd, sec[i].VirtualAddress, file_size, file_start,
++                                 VPROT_COMMITTED | VPROT_READ | VPROT_WRITECOPY,
++                                 removable ) != STATUS_SUCCESS)
+++#endif
++         {
++             ERR_(module)( "Could not map %s section %.8s, file probably truncated\n",
++                           debugstr_us(nt_name), sec[i].Name );
++@@ -4211,7 +4279,13 @@
++             IMAGE_BASE_RELOCATION *end = (IMAGE_BASE_RELOCATION *)((char *)rel + dir->Size);
++ 
++             while (rel && rel < end - 1 && rel->SizeOfBlock && rel->VirtualAddress < total_size)
+++            {
+++#ifdef __PROSPERO__
+++                /* a block may write up to seven bytes past its page */
+++                __wine_ps5_lazy_touch( ptr + rel->VirtualAddress, page_size + sizeof(ULONG64) );
+++#endif
++                 rel = process_relocation_block( ptr + rel->VirtualAddress, rel, delta );
+++            }
++         }
++     }
++ 
++@@ -5100,7 +5174,12 @@
++     end = (IMAGE_BASE_RELOCATION *)((char *)rel + relocs->Size);
++ 
++     while (rel && rel < end - 1 && rel->SizeOfBlock && rel->VirtualAddress < total_size)
+++    {
+++#ifdef __PROSPERO__
+++        __wine_ps5_lazy_touch( (char *)module + rel->VirtualAddress, page_size + sizeof(ULONG64) );
+++#endif
++         rel = process_relocation_block( (char *)module + rel->VirtualAddress, rel, delta );
+++    }
++ 
++     for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
++     {
++@@ -5856,6 +5935,22 @@
++     /* A real fault outranks the cached protection. Require the host to
++      * confirm any repair before retrying the faulting instruction. */
++     host_prot_record( page, host_page_size, 0 );
+++    {
+++        /* Wine patch 1304: a page of an image that waited for its first use. Threads that faulted on it together
+++         * come here one by one; the page is there for the later ones, so the access runs again if Wine's
+++         * protection allows it. Anything else goes on below as before. */
+++        const int lazy = __wine_ps5_lazy_fault( addr );
+++        const int need = err == EXCEPTION_WRITE_FAULT ? PROT_WRITE : err == EXCEPTION_EXECUTE_FAULT ? PROT_EXEC : PROT_READ;
+++
+++        if (lazy == 1 || (lazy == 2 && !(vprot & VPROT_GUARD) &&
+++                          (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need) &&
+++                          !mprotect_range( page, host_page_size, 0, 0 )))
+++        {
+++            mutex_unlock( &virtual_mutex );
+++            rec->ExceptionCode = STATUS_SUCCESS;
+++            return STATUS_SUCCESS;
+++        }
+++    }
++ #endif
++ 
++ #ifdef __APPLE__
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -191,6 +191,10 @@
++  */
++ static unsigned int send_request( int request_fd, const struct __server_request_info *req )
++ {
+++#ifdef __PROSPERO__
+++    /* Wine patch 1304: the kernel cannot wait for an image page that is read on its first use */
+++    extern unsigned int __wine_ps5_lazy_touch( const void *addr, size_t len );
+++#endif
++     if (!req->u.req.request_header.request_size)
++     {
++         data_size_t to_write = sizeof(req->u.req);
++@@ -223,6 +227,14 @@
++         {
++             ssize_t ret = writev( request_fd, vec, i + 1 );
++             if (ret == to_write) return STATUS_SUCCESS;
+++#ifdef __PROSPERO__
+++            if (ret < 0 && errno == EFAULT)
+++            {
+++                unsigned int came = 0;
+++                for (j = 0; j < i + 1; j++) came += __wine_ps5_lazy_touch( vec[j].iov_base, vec[j].iov_len );
+++                if (came) continue;
+++            }
+++#endif
++             if (ret < 0) break;
++             to_write -= ret;
++             for (j = 0; j < i + 1; j++)
+diff --git a/wine/ps5/pw_lazy_image.h b/wine/ps5/pw_lazy_image.h
+new file mode 100644
+index 0000000..1aef339
+--- /dev/null
++++ b/wine/ps5/pw_lazy_image.h
+@@ -0,0 +1,175 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_LAZY_IMAGE_H
++#define PW_LAZY_IMAGE_H
++/* PS5 PC Game Launcher 0157: the code of large DLLs is read when it is first used, as Windows does.
++ *
++ * The console gives no file mapping at a chosen address, so Wine reads every image section into direct memory. BeamNG's
++ * three processes each hold all of libcef's 221 MiB of code, most of which none of them ever runs. Here the whole host
++ * pages of such a section stay reserved; the first access faults, ntdll's handler asks for the page and a cluster around
++ * it is read from the file.
++ *
++ * This header is the policy only: which pages wait, the protection Wine asked for meanwhile, and what one fault loads.
++ * Memory, files and the lock belong to the caller (pw_wine_dmem_ps5.c), so a host test can stand in for the console.
++ * A cluster is filled at a private address and mapped only when complete: no thread ever sees a half-read page.
++ * Entries stay after their last page is loaded: threads that faulted together must learn that the page came. */
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++
++enum {
++    PW_LAZY_PAGE = 0x4000, PW_LAZY_CLUSTER = 16,       /* pages: 256 KiB */
++    PW_LAZY_RANGES = 48, PW_LAZY_PAGES = 65536,        /* 1 GiB of images in one process */
++    PW_LAZY_PENDING = 0x80, PW_LAZY_LOADED = 0x40, PW_LAZY_GONE = 0x20,   /* a page's state; pending: | protection (0-7) */
++};
++/* What a fault was: not ours, loaded by this call, there already, or a page that could not be read. */
++enum { PW_LAZY_NOT = 0, PW_LAZY_NOW, PW_LAZY_BEFORE, PW_LAZY_FAILED };
++
++typedef struct PwLazyRange {
++    uintptr_t low, high;    /* whole host pages; low 0: a free entry */
++    int64_t offset;         /* the file's bytes at low */
++    uint32_t first, waiting;
++    int fd;                 /* ours, closed when nothing waits any more; -1 none */
++} PwLazyRange;
++
++typedef struct PwLazyOps {
++    /* Read the file's [offset, +bytes) and map it at address with this protection, all or nothing: 0 or -1. */
++    int (*load)(int fd, int64_t offset, uintptr_t address, size_t bytes, unsigned protection);
++    void (*close)(int fd);
++} PwLazyOps;
++
++typedef struct PwLazy {
++    PwLazyOps ops;
++    uintptr_t low, high;    /* every range lies inside: a cheap first test, never shrunk */
++    PwLazyRange range[PW_LAZY_RANGES];
++    uint8_t page[PW_LAZY_PAGES];
++    uint64_t total_bytes, loaded_bytes, loads, failures;
++} PwLazy;
++
++static inline int pw_lazy_near(const PwLazy *z, uintptr_t low, uintptr_t high)
++{
++    return low < __atomic_load_n(&z->high, __ATOMIC_ACQUIRE) && high > __atomic_load_n(&z->low, __ATOMIC_ACQUIRE);
++}
++
++static inline PwLazyRange *pw_lazy_find(PwLazy *z, uintptr_t at)
++{
++    for (unsigned i = 0; i < PW_LAZY_RANGES; i++)
++        if (z->range[i].low && at >= z->range[i].low && at < z->range[i].high) return &z->range[i];
++    return NULL;
++}
++
++static inline uint8_t *pw_lazy_page(PwLazy *z, const PwLazyRange *r, uintptr_t at)
++{
++    return &z->page[r->first + (at - r->low) / PW_LAZY_PAGE];
++}
++
++static inline void pw_lazy_settle(PwLazy *z, PwLazyRange *r)
++{
++    if (r->waiting || r->fd < 0) return;
++    z->ops.close(r->fd);
++    r->fd = -1;
++}
++
++/* [low, high) stays reserved until used. Takes fd only on success. 0, or -1: read it now, as before. */
++static inline int pw_lazy_add(PwLazy *z, uintptr_t low, uintptr_t high, int fd, int64_t offset)
++{
++    PwLazyRange *slot = NULL;
++    const uint32_t pages = high > low ? (uint32_t)((high - low) / PW_LAZY_PAGE) : 0;
++    uint32_t first = 0;
++
++    if (!low || low % PW_LAZY_PAGE || high % PW_LAZY_PAGE || !pages || (high - low) / PW_LAZY_PAGE > PW_LAZY_PAGES ||
++        fd < 0 || offset < 0) return -1;
++    for (unsigned i = 0; i < PW_LAZY_RANGES; i++) {
++        if (!z->range[i].low) { if (!slot) slot = &z->range[i]; }
++        else if (low < z->range[i].high && high > z->range[i].low) return -1;
++    }
++    if (!slot) return -1;
++    /* the first run of page entries no range uses */
++    for (int moved = 1; moved; ) {
++        moved = 0;
++        for (unsigned i = 0; i < PW_LAZY_RANGES; i++) {
++            const PwLazyRange *r = &z->range[i];
++            const uint32_t end = r->low ? r->first + (uint32_t)((r->high - r->low) / PW_LAZY_PAGE) : 0;
++            if (r->low && first < end && first + pages > r->first) { first = end; moved = 1; }
++        }
++    }
++    if (pages > PW_LAZY_PAGES - first) return -1;
++    memset(&z->page[first], PW_LAZY_PENDING | 3, pages);   /* read-write until Wine sets the section's protection */
++    *slot = (PwLazyRange){ low, high, offset, first, pages, fd };
++    z->total_bytes += high - low;
++    if (!z->low || low < z->low) __atomic_store_n(&z->low, low, __ATOMIC_RELEASE);
++    if (high > z->high) __atomic_store_n(&z->high, high, __ATOMIC_RELEASE);
++    return 0;
++}
++
++/* The pages from at (below high) that share one answer: 1 they wait (a protection is only noted), 0 they are the
++ * caller's. *end: where that stops. */
++static inline int pw_lazy_span(PwLazy *z, uintptr_t at, uintptr_t high, uintptr_t *end)
++{
++    PwLazyRange *r = pw_lazy_find(z, at);
++    if (!r) {
++        *end = high;
++        for (unsigned i = 0; i < PW_LAZY_RANGES; i++)
++            if (z->range[i].low > at && z->range[i].low < *end) *end = z->range[i].low;
++        return 0;
++    }
++    const int waits = !!(*pw_lazy_page(z, r, at) & PW_LAZY_PENDING);
++    uintptr_t to = at + PW_LAZY_PAGE;
++    if (high > r->high) high = r->high;
++    while (to < high && !!(*pw_lazy_page(z, r, to) & PW_LAZY_PENDING) == waits) to += PW_LAZY_PAGE;
++    *end = to;
++    return waits;
++}
++
++static inline void pw_lazy_protect(PwLazy *z, uintptr_t low, uintptr_t high, unsigned protection)
++{
++    PwLazyRange *r = pw_lazy_find(z, low);
++    if (r) memset(pw_lazy_page(z, r, low), (int)(PW_LAZY_PENDING | (protection & 7)), (high - low) / PW_LAZY_PAGE);
++}
++
++/* [low, high) was unmapped or something else takes its place. */
++static inline void pw_lazy_drop(PwLazy *z, uintptr_t low, uintptr_t high)
++{
++    for (unsigned i = 0; i < PW_LAZY_RANGES; i++) {
++        PwLazyRange *r = &z->range[i];
++        if (!r->low || low >= r->high || high <= r->low) continue;
++        const uintptr_t from = low > r->low ? low : r->low, to = high < r->high ? high : r->high;
++        for (uintptr_t at = from; at < to; at += PW_LAZY_PAGE) {
++            uint8_t *p = pw_lazy_page(z, r, at);
++            if (*p & PW_LAZY_PENDING) r->waiting--;
++            *p = PW_LAZY_GONE;
++        }
++        pw_lazy_settle(z, r);
++        if (from == r->low && to == r->high) *r = (PwLazyRange){ .fd = -1 };
++    }
++}
++
++/* The access at address faulted (or is about to be made by the kernel). */
++static inline int pw_lazy_fault(PwLazy *z, uintptr_t address)
++{
++    PwLazyRange *r = pw_lazy_find(z, address);
++    if (!r) return PW_LAZY_NOT;
++    const uintptr_t at = address & ~(uintptr_t)(PW_LAZY_PAGE - 1), cluster = PW_LAZY_CLUSTER * (uintptr_t)PW_LAZY_PAGE;
++    const uint8_t want = *pw_lazy_page(z, r, at);
++    if (want & PW_LAZY_LOADED) return PW_LAZY_BEFORE;
++    if (!(want & PW_LAZY_PENDING) || !(want & 7)) return PW_LAZY_NOT;   /* gone, or no access: a real fault */
++    uintptr_t from = at, to = at + PW_LAZY_PAGE;
++    const uintptr_t floor = at & ~(cluster - 1);
++    while (from > floor && from > r->low && *pw_lazy_page(z, r, from - PW_LAZY_PAGE) == want) from -= PW_LAZY_PAGE;
++    while (to < floor + cluster && to < r->high && *pw_lazy_page(z, r, to) == want) to += PW_LAZY_PAGE;
++    if (z->ops.load(r->fd, r->offset + (int64_t)(from - r->low), from, to - from, want & 7)) {
++        /* memory short, or fragmented: this page alone */
++        from = at;
++        to = at + PW_LAZY_PAGE;
++        if (z->ops.load(r->fd, r->offset + (int64_t)(from - r->low), from, to - from, want & 7)) {
++            z->failures++;
++            return PW_LAZY_FAILED;
++        }
++    }
++    memset(pw_lazy_page(z, r, from), PW_LAZY_LOADED, (to - from) / PW_LAZY_PAGE);
++    r->waiting -= (uint32_t)((to - from) / PW_LAZY_PAGE);
++    z->loaded_bytes += to - from;
++    z->loads++;
++    pw_lazy_settle(z, r);
++    return PW_LAZY_NOW;
++}
++#endif
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index b161adb..c2c11b9 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -581,6 +581,35 @@ counted:
+     return -1;
+ }
+ 
++int pw_wine_dmem_place(PwWineDmem *d, uintptr_t address, size_t bytes, int64_t offset, unsigned protection)
++{
++    protection &= 7;
++    lock(d);
++    const uint32_t i = first_after(d, address);
++    if (offset < 0 || !protection || !valid(d, address, bytes) || reclaim(d, address, address + bytes) ||
++        (i < d->run_count && d->runs[i].address < address + bytes) || d->run_count >= d->run_capacity ||
++        d->missing_count == PW_WINE_DMEM_MAX_REGIONS || d->ops.map(d->ops.context, address, bytes, offset)) goto failed;
++    d->stats.maps++;
++    if (protection != READ_WRITE) {
++        if (d->ops.protect(d->ops.context, address, bytes, protection)) {
++            if (!d->ops.unmap(d->ops.context, address, bytes)) {
++                (void)restore_reservation(d, address, bytes);
++                goto failed;
++            }
++            /* still mapped, with its bytes in place: it is this range's now, only its protection is wider */
++        } else d->stats.protects++;
++    }
++    d->stats.allocations++;
++    note_backed(d, address, bytes, 1);
++    add_run(d, (PwWineDmemRun){ address, bytes, offset });
++    unlock(d);
++    return 0;
++failed:
++    d->stats.failures++;
++    unlock(d);
++    return -1;
++}
++
+ static size_t backed_locked(PwWineDmem *d, uintptr_t address, size_t bytes)
+ {
+     const uintptr_t high = address + bytes;
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index f1cbaeb..d622d95 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -162,6 +162,9 @@ int pw_wine_dmem_adopt(PwWineDmem *, uintptr_t address, size_t bytes);
+ int pw_wine_dmem_protect(PwWineDmem *, uintptr_t address, size_t bytes, unsigned protection);
+ /* How many bytes of the range are backed by direct memory. */
+ size_t pw_wine_dmem_backed(PwWineDmem *, uintptr_t address, size_t bytes);
++/* 0157: map direct memory the caller already filled over reserved pages of a region that no run touches. 0, or -1 with
++ * nothing changed and offset still the caller's. */
++int pw_wine_dmem_place(PwWineDmem *, uintptr_t address, size_t bytes, int64_t offset, unsigned protection);
+ /* Diagnostic only: a busy allocator leaves the output untouched. */
+ int pw_wine_dmem_try_backed(PwWineDmem *, uintptr_t, size_t, size_t *);
+ void pw_wine_dmem_stats(PwWineDmem *, PwWineDmemStats *);
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index 51872c1..6919bd1 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -625,12 +625,142 @@ void __wine_ps5_dmem_region(void *base, size_t size)
+     }
+ }
+ 
++/* ---- 0157: the code of large DLLs is read when first used (pw_lazy_image.h) ----
++ * PW_LAZY_IMAGES=1 or 0; unset: with the bounded CEF profile (PW_CEF_BUDGET, BeamNG), in the title and its helpers.
++ * Order of locks: Wine's virtual_mutex, lazy_lock, the direct memory's own. */
++#include "pw_lazy_image.h"
++#include <fcntl.h>
++#include <pthread.h>
++static PwLazy lazy;
++static pthread_mutex_t lazy_lock = PTHREAD_MUTEX_INITIALIZER;
++static uint64_t lazy_slowest_us;
++
++static int lazy_load(int fd, int64_t offset, uintptr_t address, size_t bytes, unsigned protection)
++{
++    int64_t physical;
++    uintptr_t alias = 0;
++    size_t done = 0;
++    int mapped = 0;
++
++    if (allocate(&non_heap, bytes, &physical)) return -1;
++    if (!map_home(NULL, bytes, physical, &alias)) {
++        mapped = 1;
++        while (done < bytes) {
++            ssize_t n = pread(fd, (char *)alias + done, bytes - done, (off_t)(offset + (int64_t)done));
++            if (n < 0 && errno == EINTR) continue;
++            if (n <= 0) break;
++            done += (size_t)n;
++        }
++        if (!unmap(NULL, alias, bytes)) mapped = 0;
++    }
++    if (done == bytes && !pw_wine_dmem_place(&dmem, address, bytes, physical, protection)) return 0;
++    if (!mapped) (void)release(&non_heap, physical, bytes);   /* never memory something still maps */
++    return -1;
++}
++static void lazy_close(int fd) { close(fd); }
++
++static void lazy_say(void)
++{
++    char line[192];
++    int length = snprintf(line, sizeof(line), "wine-ps5: images on demand: %llu of %llu MiB read in %llu parts, slowest %llu us, "
++                          "%llu failed\n", (unsigned long long)(lazy.loaded_bytes >> 20), (unsigned long long)(lazy.total_bytes >> 20),
++                          (unsigned long long)lazy.loads, (unsigned long long)lazy_slowest_us, (unsigned long long)lazy.failures);
++    if (length > 0) (void)!write(2, line, (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1);
++}
++
++/* Never silent: a section that is read at once after all says why (the first few). */
++static int lazy_refused(const char *why, const void *address, size_t bytes, int error)
++{
++    static unsigned said;
++    char line[192];
++    if (__atomic_fetch_add(&said, 1, __ATOMIC_RELAXED) < 8) {
++        int length = snprintf(line, sizeof(line), "wine-ps5: images on demand refused: %s, %p, %llu KiB, state %d, error %d\n", why, address,
++                              (unsigned long long)(bytes >> 10), state, error);
++        if (length > 0) (void)!write(2, line, (size_t)length < sizeof(line) ? (size_t)length : sizeof(line) - 1);
++    }
++    return 0;
++}
++
++/* An image section's [address, +bytes), not yet read. Wine maps the whole image read-write first, so there is zeroed memory
++ * behind it: that goes back and the range is a bare reservation, or a use would find zeros. 1 it waits for its first use,
++ * 0 read it now, -1 the range has no memory and got none. */
++int __wine_ps5_lazy_add(void *address, size_t bytes, int fd, off_t offset)
++{
++    static int on = -1;
++    int own, added;
++
++    if (on < 0) {
++        const char *set = getenv("PW_LAZY_IMAGES");
++        on = set && *set ? pw_children_switch_on(set) : pw_children_switch_on(getenv(PW_CEF_BUDGET_ENV));
++        if (!on) (void)!write(2, "wine-ps5: images on demand: off\n", 32);
++    }
++    if (!on) return 0;
++    if (state <= 0 || !pw_wine_dmem_owns(&dmem, (uintptr_t)address, bytes)) return lazy_refused("not direct memory", address, bytes, 0);
++    /* dup, as everywhere else here: F_DUPFD_CLOEXEC was never seen to work on the console */
++    if ((own = dup(fd)) < 0) return lazy_refused("no descriptor", address, bytes, errno);
++    (void)fcntl(own, F_SETFD, FD_CLOEXEC);
++    pthread_mutex_lock(&lazy_lock);
++    lazy.ops = (PwLazyOps){ lazy_load, lazy_close };
++    added = !pw_lazy_add(&lazy, (uintptr_t)address, (uintptr_t)address + bytes, own, (int64_t)offset);
++    if (!added) close(own);
++    else if (pw_wine_dmem_replace(&dmem, (uintptr_t)address, bytes, 0)) {
++        pw_lazy_drop(&lazy, (uintptr_t)address, (uintptr_t)address + bytes);   /* closes own */
++        added = pw_wine_dmem_protect(&dmem, (uintptr_t)address, bytes, PW_WINE_DMEM_READ | PW_WINE_DMEM_WRITE) ? -1 : 0;
++    }
++    if (added > 0) lazy_say();
++    pthread_mutex_unlock(&lazy_lock);
++    return added > 0 ? added : (lazy_refused(added ? "memory lost" : "table or memory", address, bytes, 0), added);
++}
++
++/* ntdll's fault handler, with virtual_mutex held: PW_LAZY_*. */
++int __wine_ps5_lazy_fault(const void *address)
++{
++    const uintptr_t at = (uintptr_t)address;
++    int result = PW_LAZY_NOT;
++
++    if (!pw_lazy_near(&lazy, at, at + 1)) return PW_LAZY_NOT;
++    const int saved = errno;
++    struct timespec from = { 0 }, to = { 0 };
++    clock_gettime(CLOCK_MONOTONIC, &from);
++    pthread_mutex_lock(&lazy_lock);
++    result = pw_lazy_fault(&lazy, at);
++    if (result == PW_LAZY_NOW || result == PW_LAZY_FAILED) {
++        clock_gettime(CLOCK_MONOTONIC, &to);
++        const int64_t us = (to.tv_sec - from.tv_sec) * 1000000ll + (to.tv_nsec - from.tv_nsec) / 1000;
++        if (us > 0 && (uint64_t)us > lazy_slowest_us) lazy_slowest_us = (uint64_t)us;
++        if (result == PW_LAZY_FAILED || !(lazy.loads & (lazy.loads - 1))) lazy_say();
++    }
++    pthread_mutex_unlock(&lazy_lock);
++    errno = saved;
++    return result;
++}
++
++/* Bytes the kernel is about to read, or refused with EFAULT: how many parts were read for it. */
++unsigned int __wine_ps5_lazy_touch(const void *address, size_t bytes)
++{
++    const uintptr_t low = page_down(address), high = low + page_span(address, bytes);
++    unsigned int loaded = 0;
++
++    if (!bytes || !pw_lazy_near(&lazy, low, high)) return 0;
++    for (uintptr_t at = low; at < high; at += PAGE) loaded += __wine_ps5_lazy_fault((const void *)at) == PW_LAZY_NOW;
++    return loaded;
++}
++
++static void lazy_drop(uintptr_t low, uintptr_t high)
++{
++    if (!pw_lazy_near(&lazy, low, high)) return;
++    pthread_mutex_lock(&lazy_lock);
++    pw_lazy_drop(&lazy, low, high);
++    pthread_mutex_unlock(&lazy_lock);
++}
++
+ void *__wine_ps5_mmap(void *address, size_t bytes, int protection, int flags, int fd, off_t offset)
+ {
+     uintptr_t at = page_down(address), end = at + page_span(address, bytes);
+     size_t piece;
+     int status = 0;
+ 
++    if (flags & MAP_FIXED) lazy_drop(at, end);
+     /* A view of a section in direct memory, wherever it goes, and what replaces one (patch 1150). */
+     if (state > 0 && (flags & MAP_FIXED) && (uintptr_t)address == at &&
+         __atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0) {
+@@ -702,6 +832,7 @@ int __wine_ps5_munmap(void *address, size_t bytes)
+         }
+         pw_wine_dmem_remove_regions(&dmem, at, span);
+     } else if (munmap((void *)at, span)) return -1;
++    lazy_drop(at, at + span);
+     if (__atomic_load_n(&sections_state, __ATOMIC_ACQUIRE) > 0)
+         pw_wine_sections_unview(&sections, at, span);
+     return 0;
+@@ -765,18 +896,34 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     return 45;
+ }
+ 
+-int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
++static int protect_range(uintptr_t at, uintptr_t end, int protection)
+ {
+-    uintptr_t at = page_down(address), end = at + page_span(address, bytes);
+     size_t piece;
+     int status = 0;
+ 
+-    if (state <= 0) return mprotect(address, bytes, protection);
+     for (; at < end; at += piece)
+         if (pw_wine_dmem_split(&dmem, at, end - at, &piece))
+             status |= pw_wine_dmem_protect(&dmem, at, piece, (unsigned)protection & 7);
+         else
+             status |= mprotect((void *)at, piece, protection);
++    return status;
++}
++
++int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
++{
++    uintptr_t at = page_down(address), end = at + page_span(address, bytes), to;
++    int status = 0;
++
++    if (state <= 0) return mprotect(address, bytes, protection);
++    if (!pw_lazy_near(&lazy, at, end)) status = protect_range(at, end, protection);
++    else {
++        /* Protecting a reserved page backs it with zeroes: a waiting image page only notes what Wine asked for. */
++        pthread_mutex_lock(&lazy_lock);
++        for (; at < end; at = to)
++            if (pw_lazy_span(&lazy, at, end, &to)) pw_lazy_protect(&lazy, at, to, (unsigned)protection);
++            else status |= protect_range(at, to, protection);
++        pthread_mutex_unlock(&lazy_lock);
++    }
+     if (status) errno = ENOMEM;
+     return status ? -1 : 0;
+ }
+-- 
+2.55.0
+

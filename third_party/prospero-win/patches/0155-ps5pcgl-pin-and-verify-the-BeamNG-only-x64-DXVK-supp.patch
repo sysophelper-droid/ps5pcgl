@@ -1,0 +1,68 @@
+From 692657c63da04641335e06eb182fc2cb215ccca9 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 23:45:42 +0100
+Subject: [PATCH] ps5pcgl: pin and verify the BeamNG-only x64 DXVK supplement
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ tools/build_beamng_dxvk.sh | 48 ++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+ create mode 100755 tools/build_beamng_dxvk.sh
+
+diff --git a/tools/build_beamng_dxvk.sh b/tools/build_beamng_dxvk.sh
+new file mode 100755
+index 0000000..2ed4bd7
+--- /dev/null
++++ b/tools/build_beamng_dxvk.sh
+@@ -0,0 +1,48 @@
++#!/usr/bin/env bash
++# SPDX-License-Identifier: GPL-3.0-or-later
++# Optional x64 supplement for a private BeamNG prefix. Run in an empty
++# /build with the same MinGW image as DXVK 2.6.2-prospero3. Arguments:
++# DXVK after PCGL 0001..0007, ps5steam-source/dxvk/0008-beamng-texture.patch.
++set -euo pipefail
++export SOURCE_DATE_EPOCH=1761091200 LC_ALL=C.UTF-8 TZ=UTC
++patch=$(realpath "${2:?patch file}")
++echo "f4dc6ef057a15fd19ac18a9385a38831b61a13783867e1c71efd0fc1d82d2b0b  $patch" | sha256sum -c -
++cd /build
++test ! -e dxvk && test ! -e build.x64 || exit 1
++cp -a "${1:?absolute DXVK source directory}" dxvk
++cd dxvk
++git config --global --add safe.directory /build/dxvk
++test "$(git rev-parse HEAD)" = e4aa89ba1e36865e0e7021698639800466bd211e
++test -z "$(git status --porcelain)"
++git apply --whitespace=error "$patch"
++test "$(git describe --tags --dirty=+)" = v2.6.2-prospero3-7-ge4aa89ba+
++for a in 64:x86_64; do
++  bits=${a%%:*} triple=${a##*:}-w64-mingw32
++  cpu=${a##*:}; [[ $bits == 64 ]] || cpu=x86
++  cat > /build/cross$bits.txt <<EOF
++[binaries]
++c = '$triple-gcc-posix'
++cpp = '$triple-g++-posix'
++ar = '$triple-ar'
++strip = '$triple-strip'
++widl = '$triple-widl'
++windres = '$triple-windres'
++[properties]
++needs_exe_wrapper = true
++[built-in options]
++c_link_args = ['-Wl,--no-insert-timestamp']
++cpp_link_args = ['-Wl,--no-insert-timestamp']
++[host_machine]
++system = 'windows'
++cpu_family = '$cpu'
++cpu = '$cpu'
++endian = 'little'
++EOF
++done
++meson setup --cross-file /build/cross64.txt --buildtype release --strip \
++    --prefix /build/install --bindir x64 --libdir x64 -Dbuild_id=false /build/build.x64
++ninja -C /build/build.x64 -j6 src/d3d11/d3d11.dll
++cd /build
++mkdir -p beamng-dxvk/x64
++x86_64-w64-mingw32-strip -o beamng-dxvk/x64/d3d11.dll build.x64/src/d3d11/d3d11.dll
++echo 'e40da8f2d8b4c5c8a63a594f8542c917c1bcc0d0de62ba6f0878532515d5ec06  beamng-dxvk/x64/d3d11.dll' | sha256sum -c -
+-- 
+2.55.0
+

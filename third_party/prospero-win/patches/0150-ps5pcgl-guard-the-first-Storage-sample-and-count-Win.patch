@@ -1,0 +1,209 @@
+From 9032b369dff478a0e8c386fcf4abd2620e0c83ea Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 20:05:25 +0100
+Subject: [PATCH] ps5pcgl: guard the first Storage sample and count Wine gap
+ skips
+
+Publish initialized Wine views before Storage tries the virtual mutex. For the main BeamNG process separate successful small and no-fit grants from plentiful space, failed queries and rejected choices. Keep placement policy unchanged.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/wine64_main.c                          | 11 +++++--
+ ...ntdll-ps5-sample-storage-dll-backing.patch | 14 +++++++-
+ wine/ps5/pw_direct_ranges.h                   | 33 ++++++++++++++-----
+ wine/ps5/pw_wine_dmem_ps5.c                   | 26 ++++++++++++---
+ 4 files changed, 69 insertions(+), 15 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 3e889b7..717003b 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1630,10 +1630,10 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+ {
+     if (verdict == PW_GUARD_FINE && s->direct_free_mib > 1024 && guard_samples % 5 != 1) return;
+     const unsigned long long id = guard_samples;
+-    uint64_t v[7] = {0}, w[27] = {0};
++    uint64_t v[7] = {0}, w[36] = {0};
+     PwCefDirect cef = {0};
+     int gpu = vf->direct && vf->direct(v, 7, s->direct_free_mib <= 2048) == 7;
+-    unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 27) : 0;
++    unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 36) : 0;
+     int wine = nw >= 24;
+     int helpers = pw_children_run_direct(&cef);
+     uint64_t reserve = pw_children_ps5_reserve_bytes();
+@@ -1661,6 +1661,13 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+     if (nw >= 27)
+         PS5LOG_LOG("PW_CEF wine_gap id=%llu placed=%llu placed_kib=%llu retries=%llu", id,
+                    (unsigned long long)w[24], (unsigned long long)(w[25] >> 10), (unsigned long long)w[26]);
++    if (nw >= 36)
++        PS5LOG_LOG("PW_CEF wine_skip id=%llu small=%llu small_kib=%llu no_fit=%llu no_fit_kib=%llu "
++                   "room=%llu room_kib=%llu unknown=%llu unknown_kib=%llu", id,
++                   (unsigned long long)w[28], (unsigned long long)(w[29] >> 10),
++                   (unsigned long long)w[30], (unsigned long long)(w[31] >> 10),
++                   (unsigned long long)w[32], (unsigned long long)(w[33] >> 10),
++                   (unsigned long long)w[34], (unsigned long long)(w[35] >> 10));
+     PS5LOG_LOG("PW_CEF radv id=%llu direct_kib=%lld peak_kib=%lld bo_kib=%lld refused=%lld "
+                "placed=%lld placed_kib=%lld retries=%lld", id, gpu ? direct_kib(v[0]) : -1ll,
+                gpu ? direct_kib(v[1]) : -1ll, gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[3] : -1ll,
+diff --git a/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch b/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
+index 34aa23b..7296206 100644
+--- a/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
++++ b/wine/patches/1300-ntdll-ps5-sample-storage-dll-backing.patch
+@@ -40,6 +40,15 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+  };
+ 
+  /* per-page protection flags */
++@@ -2495,7 +2506,7 @@
++      * only the atomic counter. Fixed remaps and failed mmap attempts
++      * do not register new views. Splits and merges pass through here. */
++     if (!wine_rb_put( &views_tree, view->base, &view->entry ))
++-        vm_stat_add( VM_STAT_LIVE_VIEWS, 1 );
+++        __atomic_add_fetch( &vm_stats[VM_STAT_LIVE_VIEWS], 1, __ATOMIC_RELEASE );
++ #else
++     wine_rb_put( &views_tree, view->base, &view->entry );
++ #endif
+ @@ -2541,6 +2552,9 @@
+      view->base    = base;
+      view->size    = size;
+@@ -106,7 +115,7 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+          if (is_builtin && !offset) add_builtin_module( view->base, NULL );
+          *addr_ptr = view->base;
+          *size_ptr = size;
+-@@ -9033,6 +9082,40 @@
++@@ -9033,6 +9082,43 @@
+      struct pw_dump_image image[PW_DUMP_IMAGES];
+  };
+ 
+@@ -120,6 +129,9 @@ diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+ +    ULONG64 dll = 0, cef = 0, images = 0, matches = 0;
+ +    BOOL ok = FALSE;
+ +
+++    /* The first Storage report can precede virtual_init. Only a
+++     * successful insertion publishes the initialized mutex and tree. */
+++    if (!__atomic_load_n( &vm_stats[VM_STAT_LIVE_VIEWS], __ATOMIC_ACQUIRE )) return FALSE;
+ +    if (pthread_sigmask( SIG_BLOCK, &server_block_set, &saved )) return FALSE;
+ +    if (pthread_mutex_trylock( &virtual_mutex )) goto done;
+ +    WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
+diff --git a/wine/ps5/pw_direct_ranges.h b/wine/ps5/pw_direct_ranges.h
+index 4de781d..b8e5e64 100644
+--- a/wine/ps5/pw_direct_ranges.h
++++ b/wine/ps5/pw_direct_ranges.h
+@@ -73,30 +73,47 @@ static inline PwDirectPool pw_direct_pool(PwDirectQuery query, int64_t pool, uin
+     return p;
+ }
+ 
++enum PwGapReason { PW_GAP_FOUND, PW_GAP_SMALL, PW_GAP_NO_FIT, PW_GAP_ROOM, PW_GAP_UNKNOWN };
++
+ /* On pressure, attempt one suitable interval outside the largest one.
+  * Search only with the original alignment. The kernel still selects the
+  * location and the caller always retries the original range on failure. */
+-static inline int pw_direct_spare(PwDirectQuery query, int64_t pool, size_t bytes, size_t align,
+-                                  PwFreeRange *choice)
++static inline enum PwGapReason pw_direct_spare_reason(PwDirectQuery query, int64_t pool, size_t bytes,
++                                                       size_t align, PwFreeRange *choice)
+ {
+     int64_t at = 0;
+     size_t largest = 0;
++    enum PwGapReason miss = PW_GAP_NO_FIT;
+     if (!query || pool <= 0 || !bytes || !align || (align & (align - 1)) ||
+         query(0, pool, align, &at, &largest) || at < 0 || at >= pool || (uint64_t)at % align ||
+-        largest > (uint64_t)(pool - at) || largest < bytes || largest > (1024ull << 20))
+-        return 0;
++        largest > (uint64_t)(pool - at)) return PW_GAP_UNKNOWN;
++    if (largest > (1024ull << 20)) return PW_GAP_ROOM;
++    if (largest < bytes) return PW_GAP_NO_FIT;
+     PwFreeRange sides[] = {{0, at}, {at + (int64_t)largest, pool}};
+     size_t best = largest;
+     for (unsigned i = 0; i < 2; i++) {
+         PwFreeRange s = sides[i];
+         size_t available = 0;
+         int64_t found = 0;
+-        if ((uint64_t)(s.hi - s.lo) < bytes || query(s.lo, s.hi, align, &found, &available) ||
+-            found < s.lo || found >= s.hi || (uint64_t)found % align || available % PW_POOL_PAGE ||
+-            available > (uint64_t)(s.hi - found) || available < bytes || available >= best) continue;
++        if ((uint64_t)(s.hi - s.lo) < bytes) continue;
++        int rc = query(s.lo, s.hi, align, &found, &available);
++        if ((uint32_t)rc == 0x8002000cu || (!rc && !available)) continue;
++        if (rc || found < s.lo || found >= s.hi || (uint64_t)found % align ||
++            available % PW_POOL_PAGE || available > (uint64_t)(s.hi - found)) {
++            miss = PW_GAP_UNKNOWN;
++            continue;
++        }
++        if (available < bytes || available >= best) continue;
+         *choice = (PwFreeRange){found, found + (int64_t)available};
+         best = available;
+     }
+-    return best < largest;
++    return best < largest ? PW_GAP_FOUND : miss;
++}
++
++/* Keep the RADV interface and the same range selection. */
++static inline int pw_direct_spare(PwDirectQuery query, int64_t pool, size_t bytes, size_t align,
++                                  PwFreeRange *choice)
++{
++    return pw_direct_spare_reason(query, pool, bytes, align, choice) == PW_GAP_FOUND;
+ }
+ #endif
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index db8a6b2..c313961 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -75,6 +75,7 @@ static PwDirectMeter wine_direct, heap_grants;
+ /* Only the Unix heap (including its slot table) calls with NULL. */
+ static char non_heap;
+ static uint64_t gap_hits, gap_bytes, gap_retries;
++static struct { uint64_t count, bytes; } gap_skips[PW_GAP_UNKNOWN + 1];
+ static int prefer_gap; /* only the validated BeamNG title, never a helper */
+ 
+ #if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
+@@ -130,11 +131,14 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     /* Bound work on small allocations. pw_direct_spare skips pools with a
+      * largest block above 1 GiB and makes at most three range queries.
+      * A stale choice must not become a refusal or a second ledger entry. */
+-    if (bytes >= (1u << 20) && __atomic_load_n(&prefer_gap, __ATOMIC_RELAXED)) {
++    enum PwGapReason skip = PW_GAP_FOUND;
++    if (__atomic_load_n(&prefer_gap, __ATOMIC_RELAXED)) {
+         const int saved = errno;
+         PwFreeRange gap;
+-        if (pw_direct_spare(sceKernelAvailableDirectMemorySize, (int64_t)sceKernelGetDirectMemorySize(),
+-                            bytes, PAGE, &gap)) {
++        skip = bytes < (1u << 20) ? PW_GAP_SMALL :
++               pw_direct_spare_reason(sceKernelAvailableDirectMemorySize, (int64_t)sceKernelGetDirectMemorySize(),
++                                      bytes, PAGE, &gap);
++        if (skip == PW_GAP_FOUND) {
+             int64_t chosen;
+             if (!sceKernelAllocateDirectMemory(gap.lo, gap.hi, bytes, PAGE, MEMORY_TYPE, &chosen)) {
+                 *offset = chosen;
+@@ -152,6 +156,14 @@ static int allocate(void *context, size_t bytes, int64_t *offset)
+     }
+ #endif
+     rc = sceKernelAllocateMainDirectMemory(bytes, PAGE, MEMORY_TYPE, offset);
++#if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
++    /* Count granted physical pieces only. A rejected candidate already
++     * has a retry counter; it is not a failed search. */
++    if (!rc && skip != PW_GAP_FOUND) {
++        __atomic_add_fetch(&gap_skips[skip].count, 1, __ATOMIC_RELAXED);
++        __atomic_add_fetch(&gap_skips[skip].bytes, bytes, __ATOMIC_RELAXED);
++    }
++#endif
+     pw_direct_grant(&wine_direct, bytes, rc);
+     if (!context) pw_direct_grant(&heap_grants, bytes, rc);
+     slow_end(t0, "allocate", bytes);
+@@ -635,7 +647,13 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+     out[26] = __atomic_load_n(&gap_retries, __ATOMIC_RELAXED);
+     if (count < 28) return 27;
+     out[27] = pw_direct_live(&heap_grants);
+-    return 28;
++    if (count < 36) return 28;
++    for (unsigned i = PW_GAP_SMALL; i <= PW_GAP_UNKNOWN; ++i) {
++        unsigned slot = 28 + 2 * (i - PW_GAP_SMALL);
++        out[slot] = __atomic_load_n(&gap_skips[i].count, __ATOMIC_RELAXED);
++        out[slot+1] = __atomic_load_n(&gap_skips[i].bytes, __ATOMIC_RELAXED);
++    }
++    return 36;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+

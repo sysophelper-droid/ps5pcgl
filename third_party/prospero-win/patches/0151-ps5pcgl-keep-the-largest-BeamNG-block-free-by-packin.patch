@@ -1,0 +1,310 @@
+From c8e573da09cea7963f109fe0331da9be22ed9317 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 22 Dec 2026 20:44:56 +0100
+Subject: [PATCH] ps5pcgl: keep the largest BeamNG block free by packing
+ anonymous writes into spare ranges
+
+For 32 to 128 MiB read-write backing under pressure, plan at most 16 disjoint pieces before claiming any. Keep the 0149 single-hole path and retry normally only after clean rollback. Report successes, short plans and races separately. Leave the guard and driver unchanged.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ native/wine64_main.c        | 10 +++-
+ wine/ps5/pw_wine_dmem.c     | 58 +++++++++++++++++++---
+ wine/ps5/pw_wine_dmem.h     | 10 ++++
+ wine/ps5/pw_wine_dmem_ps5.c | 99 ++++++++++++++++++++++++++++++++++++-
+ 4 files changed, 166 insertions(+), 11 deletions(-)
+
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 717003b..8c1994e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1630,10 +1630,10 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+ {
+     if (verdict == PW_GUARD_FINE && s->direct_free_mib > 1024 && guard_samples % 5 != 1) return;
+     const unsigned long long id = guard_samples;
+-    uint64_t v[7] = {0}, w[36] = {0};
++    uint64_t v[7] = {0}, w[45] = {0};
+     PwCefDirect cef = {0};
+     int gpu = vf->direct && vf->direct(v, 7, s->direct_free_mib <= 2048) == 7;
+-    unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 36) : 0;
++    unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 45) : 0;
+     int wine = nw >= 24;
+     int helpers = pw_children_run_direct(&cef);
+     uint64_t reserve = pw_children_ps5_reserve_bytes();
+@@ -1668,6 +1668,12 @@ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGu
+                    (unsigned long long)w[30], (unsigned long long)(w[31] >> 10),
+                    (unsigned long long)w[32], (unsigned long long)(w[33] >> 10),
+                    (unsigned long long)w[34], (unsigned long long)(w[35] >> 10));
++    if (nw >= 45 && w[42])
++        PS5LOG_LOG("PW_CEF wine_pack id=%llu ok=%llu kib=%llu parts=%llu short=%llu retries=%llu errors=%llu "
++                   "last_kib=%llu last_parts=%llu result=%llu", id,
++                   (unsigned long long)w[36], (unsigned long long)(w[37] >> 10), (unsigned long long)w[38],
++                   (unsigned long long)w[39], (unsigned long long)w[40], (unsigned long long)w[41],
++                   (unsigned long long)(w[42] >> 10), (unsigned long long)w[43], (unsigned long long)w[44]);
+     PS5LOG_LOG("PW_CEF radv id=%llu direct_kib=%lld peak_kib=%lld bo_kib=%lld refused=%lld "
+                "placed=%lld placed_kib=%lld retries=%lld", id, gpu ? direct_kib(v[0]) : -1ll,
+                gpu ? direct_kib(v[1]) : -1ll, gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[3] : -1ll,
+diff --git a/wine/ps5/pw_wine_dmem.c b/wine/ps5/pw_wine_dmem.c
+index 352bb2a..2e8f510 100644
+--- a/wine/ps5/pw_wine_dmem.c
++++ b/wine/ps5/pw_wine_dmem.c
+@@ -201,12 +201,10 @@ static size_t smaller_part(const PwWineDmem *d, size_t refused)
+     return (fit < pages ? fit : pages / 2) * d->ops.page;
+ }
+ 
+-/* Anonymous read/write Wine pages only. First try the normal contiguous
+- * allocation in back(). Under the allocator lock, obtain all pieces before
+- * mapping anything. A smaller unit applies only to this transaction.
+- * At most PARTS successful allocations and REDUCTIONS downsizes, with no
+- * heap allocation, recursion or extra virtual address space. */
+-static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
++/* Anonymous read/write Wine pages only. Both the optional pressure plan
++ * and the NO_BLOCK retry collect all grants before mapping anything.
++ * Return 1 only when it is safe to try the regular contiguous path. */
++static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes, int packing)
+ {
+     const PwWineDmemOps *ops = &d->ops;
+     PwWineDmemRun *parts = d->parts;
+@@ -218,8 +216,28 @@ static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
+     if (unit % ops->page || bytes > PW_WINE_DMEM_SPLIT_MAX ||
+         d->missing_count >= PW_WINE_DMEM_MAX_REGIONS) goto fail;
+ 
++    if (packing) {
++        unsigned plan = d->pack(parts, (unsigned)slots, bytes, &count);
++        if (plan == PW_PACK_SKIP && !count) return 1;
++        d->stats.pack_last_bytes = bytes;
++        d->stats.pack_last_parts = count;
++        d->stats.pack_last_result = plan;
++        d->stats.allocations += count;
++        if (plan != PW_PACK_READY) {
++            if (plan == PW_PACK_SHORT) d->stats.pack_short++;
++            if (plan == PW_PACK_QUERY) d->stats.pack_errors++;
++            result = PW_SPLIT_ALLOCATE;
++            goto fail;
++        }
++        for (unsigned i = 0; i < count; ++i) {
++            parts[i].address = address + done;
++            done += parts[i].bytes;
++        }
++        if (done != bytes) goto fail;
++    }
++
+     /* For requests <= the initial unit, do not repeat the rejected call. */
+-    if (bytes <= unit) {
++    if (!packing && bytes <= unit) {
+         unit = smaller_part(d, bytes);
+         reductions++;
+     }
+@@ -251,6 +269,12 @@ static int back_parts(PwWineDmem *d, uintptr_t address, size_t bytes)
+     }
+     for (unsigned i = 0; i < count; ++i) add_run(d, parts[i]);
+     note_backed(d, address, bytes, 1);
++    if (packing) {
++        d->stats.pack_ok++;
++        d->stats.pack_bytes += bytes;
++        d->stats.pack_parts += count;
++        return 0;
++    }
+     d->stats.split_ok++;
+     d->stats.split_bytes += bytes;
+     result = PW_SPLIT_OK;
+@@ -277,6 +301,18 @@ fail:
+             result = PW_SPLIT_RELEASE;
+         } else d->stats.releases++;
+     }
++    if (packing) {
++        /* No retry over a live mapping, a lost reservation or a failed
++         * release. An ordinary miss never counts as a failed commit. */
++        if (result == PW_SPLIT_ALLOCATE || result == PW_SPLIT_MAP) {
++            if (result == PW_SPLIT_MAP) d->stats.pack_last_result = PW_PACK_MAP;
++            if (result == PW_SPLIT_MAP || d->stats.pack_last_result == PW_PACK_RACE)
++                d->stats.pack_retries++;
++            return 1;
++        }
++        d->stats.pack_last_result = PW_PACK_ABORT;
++        d->stats.pack_errors++;
++    }
+     d->stats.split_failed++;
+     d->stats.failures++;
+ finish:
+@@ -295,11 +331,17 @@ static int back(PwWineDmem *d, uintptr_t address, size_t bytes, unsigned protect
+     int64_t offset;
+ 
+     if (protection != READ_WRITE && d->missing_count == PW_WINE_DMEM_MAX_REGIONS) goto failed;
++    if (d->pack && protection == READ_WRITE && bytes >= (32u << 20) && bytes <= (128u << 20) &&
++        d->split_unit && !(d->split_unit % ops->page) && d->run_capacity - d->run_count >= 2 &&
++        d->missing_count < PW_WINE_DMEM_MAX_REGIONS) {
++        int packed = back_parts(d, address, bytes, 1);
++        if (packed <= 0) return packed;
++    }
+     int rc = ops->allocate(ops->context, bytes, &offset);
+     if (rc) {
+         if (rc == PW_WINE_DMEM_NO_BLOCK && d->split_unit && bytes > ops->page &&
+             protection == READ_WRITE)
+-            return back_parts(d, address, bytes);
++            return back_parts(d, address, bytes, 0);
+         /* runtime .30: flexible memory instead, where the caller allows it (a helper process) */
+         if (!ops->fallback) goto failed;
+         if (ops->fallback(ops->context, address, bytes, protection, d->stats.flexible_bytes)) {
+diff --git a/wine/ps5/pw_wine_dmem.h b/wine/ps5/pw_wine_dmem.h
+index ead77e2..a0b0595 100644
+--- a/wine/ps5/pw_wine_dmem.h
++++ b/wine/ps5/pw_wine_dmem.h
+@@ -39,6 +39,11 @@ enum {
+     PW_SPLIT_MAP, PW_SPLIT_UNMAP, PW_SPLIT_RESERVE, PW_SPLIT_RELEASE,
+ };
+ 
++/* Optional preallocation outside the largest free interval. Only READY
++ * owns the complete request. On a race the acquired prefix is returned
++ * to the same rollback path as an ordinary split. */
++enum { PW_PACK_SKIP, PW_PACK_READY, PW_PACK_SHORT, PW_PACK_RACE, PW_PACK_QUERY, PW_PACK_MAP, PW_PACK_ABORT };
++
+ /* What the module asks of the kernel. Addresses and sizes are multiples of
+  * `page`. Each returns 0, or nonzero with nothing changed. */
+ typedef struct PwWineDmemOps {
+@@ -85,6 +90,8 @@ typedef struct PwWineDmemStats {
+     uint32_t runs, peak_runs;
+     uint64_t decommits, discards, reserve_failures;
+     uint32_t missing;
++    uint64_t pack_ok, pack_bytes, pack_parts, pack_short, pack_retries, pack_errors;
++    uint64_t pack_last_bytes, pack_last_parts, pack_last_result;
+     uint64_t split_ok, split_failed, split_bytes;
+     uint64_t last_request, last_unit;
+     uint32_t last_parts, last_reductions, last_result;
+@@ -106,6 +113,9 @@ typedef struct PwWineDmem {
+     unsigned zero_fill;
+     size_t split_unit; /* upper bound, zero disables the retry */
+     size_t (*split_largest)(void); /* optional free-block hint, SIZE_MAX on query failure */
++    /* At most capacity entries. count reports actual physical grants,
++     * even if a later grant failed. Virtual addresses are assigned here. */
++    unsigned (*pack)(PwWineDmemRun *parts, unsigned capacity, size_t bytes, unsigned *count);
+     /* Protected by the same lock as runs. Keep scratch off Wine thread stacks. */
+     PwWineDmemRun parts[PW_WINE_DMEM_PARTS];
+     PwWineDmemStats stats;
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index c313961..64e6527 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -84,6 +84,90 @@ extern int sceKernelAvailableDirectMemorySize(int64_t, int64_t, size_t, int64_t
+ extern size_t sceKernelGetDirectMemorySize(void);
+ #endif
+ 
++#if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
++/* One candidate per disjoint interval. Splitting a candidate only after
++ * selecting it bounds the work to 34 queries including root validation. */
++enum { PACK_MAX = 16, PACK_MIN = 1u << 20 };
++typedef struct Spare {
++    int64_t lo, hi, at;
++    size_t size;
++} Spare;
++
++static int spare_query(int64_t lo, int64_t hi, Spare *s)
++{
++    size_t size = 0;
++    int64_t at = 0;
++    if (hi - lo < PACK_MIN) return 0;
++    int rc = sceKernelAvailableDirectMemorySize(lo, hi, PAGE, &at, &size);
++    if ((uint32_t)rc == 0x8002000cu || (!rc && !size)) return 0;
++    if (rc || at < lo || at >= hi || at % PAGE || size % PAGE || size > (uint64_t)(hi - at)) return -1;
++    if (size < PACK_MIN) return 0;
++    *s = (Spare){lo, hi, at, size};
++    return 1;
++}
++
++static unsigned plan_spares(PwWineDmemRun *parts, unsigned capacity, size_t bytes, unsigned *count)
++{
++    const size_t pool = sceKernelGetDirectMemorySize();
++    Spare root, check, todo[PACK_MAX + 1];
++    unsigned pending = 0, planned = 0;
++    size_t left = bytes;
++    if (!pool || pool > INT64_MAX || pool % PAGE || spare_query(0, (int64_t)pool, &root) != 1)
++        return PW_PACK_QUERY;
++    /* The 0149 trace had a 323 MiB block, then an 88 MiB Wine grant
++     * and 128 MiB of BO growth. Avoid touching smaller requests, a pool
++     * already below the guard floor, or a pool with ample headroom. */
++    if (root.size < (129u << 20) || root.size > (384u << 20)) return PW_PACK_SKIP;
++    if (capacity > PACK_MAX) capacity = PACK_MAX;
++    Spare pick = root;
++    while (left && planned < capacity) {
++        int a = spare_query(pick.lo, pick.at, &todo[pending]);
++        if (a < 0) return PW_PACK_QUERY;
++        pending += (unsigned)a;
++        int b = spare_query(pick.at + (int64_t)pick.size, pick.hi, &todo[pending]);
++        if (b < 0) return PW_PACK_QUERY;
++        pending += (unsigned)b;
++        if (!pending) return PW_PACK_SHORT;
++        unsigned best = 0;
++        for (unsigned i = 1; i < pending; ++i)
++            if (todo[i].size > todo[best].size) best = i;
++        pick = todo[best];
++        todo[best] = todo[--pending];
++        /* Preserve 0149's single-gap fast path whenever possible. */
++        if (!planned && pick.size >= bytes) return PW_PACK_SKIP;
++        size_t piece = left < pick.size ? left : pick.size;
++        parts[planned++] = (PwWineDmemRun){0, piece, pick.at};
++        left -= piece;
++    }
++    if (left) return PW_PACK_SHORT;
++    if (spare_query(0, (int64_t)pool, &check) != 1 || check.at != root.at || check.size != root.size)
++        return PW_PACK_QUERY;
++    /* Request only planned subranges, never a main-pool fallback per
++     * piece. A competing allocation can invalidate the plan at any time. */
++    for (unsigned i = 0; i < planned; ++i) {
++        PwWineDmemRun *p = &parts[i];
++        int64_t at;
++        if (sceKernelAllocateDirectMemory(p->offset, p->offset + (int64_t)p->bytes, p->bytes,
++                                          PAGE, MEMORY_TYPE, &at)) return PW_PACK_RACE;
++        pw_direct_grant(&wine_direct, p->bytes, 0);
++        ++*count;
++        if (at != p->offset) {
++            p->offset = at;
++            return PW_PACK_RACE;
++        }
++    }
++    return PW_PACK_READY;
++}
++
++static unsigned pack_spares(PwWineDmemRun *parts, unsigned capacity, size_t bytes, unsigned *count)
++{
++    const int saved = errno;
++    unsigned plan = plan_spares(parts, capacity, bytes, count);
++    errno = saved;
++    return plan;
++}
++#endif
++
+ static int largest_free_block(size_t pool, size_t *bytes);
+ 
+ /* A refused direct-memory call, for the title's log: the step, the kernel's
+@@ -511,6 +595,9 @@ void __wine_ps5_dmem_region(void *base, size_t size)
+                  pw_children_switch_on(getenv("PS5PCGL_BEAMNG_SECTIONS"))) {
+             dmem.split_unit = 16u << 20;
+             dmem.split_largest = split_largest;
++#if defined(__PROSPERO__) || defined(PW_WINE_GAP_TEST)
++            dmem.pack = pack_spares;
++#endif
+             __atomic_store_n(&prefer_gap, 1, __ATOMIC_RELAXED);
+         }
+     }
+@@ -653,7 +740,17 @@ unsigned int __wine_ps5_try_memory_stats(uint64_t *out, unsigned int count)
+         out[slot] = __atomic_load_n(&gap_skips[i].count, __ATOMIC_RELAXED);
+         out[slot+1] = __atomic_load_n(&gap_skips[i].bytes, __ATOMIC_RELAXED);
+     }
+-    return 36;
++    if (count < 45) return 36;
++    out[36] = ds.pack_ok;
++    out[37] = ds.pack_bytes;
++    out[38] = ds.pack_parts;
++    out[39] = ds.pack_short;
++    out[40] = ds.pack_retries;
++    out[41] = ds.pack_errors;
++    out[42] = ds.pack_last_bytes;
++    out[43] = ds.pack_last_parts;
++    out[44] = ds.pack_last_result;
++    return 45;
+ }
+ 
+ int __wine_ps5_mprotect(void *address, size_t bytes, int protection)
+-- 
+2.55.0
+
