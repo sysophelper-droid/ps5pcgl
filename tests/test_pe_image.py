@@ -472,6 +472,8 @@ class PeImageTests(unittest.TestCase):
             with self.subTest(starter=starter):
                 r = self.select([{"exe": "GTAIV\\" + starter}], [("GTAIV/" + starter, 9), ("GTAIV/" + game, 15_000_000), ("GTAIV/x.exe", 1)])
                 self.assertEqual((r["executable"], r["working_dir"]), ("GTAIV/" + game, "GTAIV"))
+        r = self.select([{"exe": "BeamNG.drive.exe"}], [("BeamNG.drive.exe", 9), ("Bin64/BeamNG.drive.x64.exe", 90_000_000)])
+        self.assertEqual((r["executable"], r["working_dir"]), ("Bin64/BeamNG.drive.x64.exe", "Bin64"))
         r = self.select([{"exe": "PlayGTAIV.exe"}], [("PlayGTAIV.exe", 9), ("other/GTAIV.exe", 9)])
         self.assertEqual(r["executable"], "PlayGTAIV.exe")
         # Another game's Control.exe, and Control with its Direct3D 12 program only, stay as they are.

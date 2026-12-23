@@ -447,7 +447,7 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(self.run_launch(exe=launcher, args='')['prepare']['rc'], 0)
         self.assertIn(f'arguments = {args} -nocrashreport\n', self.profile_text())
 
-    def test_beamng_cef_budget_requires_engine_sibling_and_opt_in(self):
+    def test_beamng_cef_budget_requires_engine_sibling_and_helpers(self):
         self.runtime(caps=('return', 'exit', 'chromium_memory', 'child_processes', 'vkd3d'))
         exe = 'Bin64/BEAMNG.DRIVE.X64.EXE'
         image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
@@ -457,14 +457,17 @@ class GameLaunchTests(unittest.TestCase):
             self.assertEqual(result['prepare']['rc'], 0, result)
             return self.env_lines()
         memory = ['PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_PS5_VIRTUAL_LIMIT=1']
+        on = ['PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1', *memory]
+        self.assertCountEqual(launch(), on)                       # 1.4.8: helpers are the default of this game
+        self.assertEqual(self.h('override', env_a='PW_CHILDREN=0')['rc'], 0)
         off = launch()
         self.assertTrue(set(memory).issubset(off), off)
         self.assertNotIn('PW_CHILDREN=1', off)
         self.assertNotIn('PW_CEF_BUDGET=1', off)
         self.assertEqual(self.profile_text().count('-nocrashreport'), 1)
         self.parses_in_the_fork()
-        self.assertEqual(self.h('override', children=1)['rc'], 0)
-        self.assertCountEqual(launch(), ['PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1', *memory])
+        self.assertEqual(self.h('override', children=1, env_a='')['rc'], 0)
+        self.assertCountEqual(launch(), on)
         self.assertEqual(self.profile_text().count('-nocrashreport'), 1)
         self.assertNotIn('--single-process', self.profile_text())
         self.parses_in_the_fork()
@@ -494,9 +497,10 @@ class GameLaunchTests(unittest.TestCase):
                 self.fresh()
                 cef = C.libcef(arch=64, version=(major, 0, 20, 0))
                 self.install(exe=False, dll=False, extra=((exe, image), 'Bin64/crashrpt.dll', ('Bin64/libcef.dll', cef)))
+                self.assertEqual(self.h('override', env_a='PW_CHILDREN=0')['rc'], 0)
                 self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
                 self.assertIn(limit + '1', self.env_lines())
-                self.assertEqual(self.h('override', children=1)['rc'], 0)
+                self.assertEqual(self.h('override', children=1, env_a='')['rc'], 0)
                 self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
                 env = self.env_lines()
                 self.assertEqual([e for e in env if e.startswith(limit)], [] if major == 150 else [limit + '1'])
@@ -514,6 +518,39 @@ class GameLaunchTests(unittest.TestCase):
                         self.assertEqual(self.h('override', children=1, env_a=limit + value)['rc'], 0)
                         self.assertEqual(self.run_launch(exe=exe)['prepare']['rc'], 0)
                         self.assertEqual([e for e in self.env_lines() if e.startswith(limit)], [limit + value])
+
+    def test_beamng_defaults_are_the_profile_that_played(self):
+        """1.4.8 (#8): with nothing set by the player the engine gets the words and variables of the profile BeamNG played with on
+        the console (runtime .43); the game's own launcher is passed by; the player's renderer, graphics and variables win."""
+        sys.path.insert(0, str(ROOT / 'tests'))
+        import make_cef_pe as C
+        self.runtime(caps=('return', 'exit', 'child_processes', 'chromium_memory', 'vkd3d', 'game_locale'))
+        launcher, exe = 'BeamNG.drive.exe', 'Bin64/BeamNG.drive.x64.exe'
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        cef = C.libcef(arch=64, version=(150, 0, 20, 0))
+        ENV = ['PW_CHILDREN=1', 'PW_CEF_BUDGET=1', 'PW_CHROMIUM_MEMORY=1', 'PW_PS5_HIGH_RESERVE_SHIFT=1', 'PW_CPU_CORES=6']
+        CEF = ' --in-process-gpu --enable-features=NetworkServiceInProcess2'
+        def one(start=exe, **override):
+            self.fresh()
+            self.install(exe=False, dll=False, extra=((launcher, self.exes[('none', APPID)]), (exe, image), 'Bin64/crashrpt.dll',
+                                                      ('Bin64/libcef.dll', cef)))
+            if override: self.assertEqual(self.h('override', **override)['rc'], 0)
+            r = self.run_launch(exe=start.replace('/', '\\'), args=''); self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertEqual(r['profile']['executable'], exe, r)
+            args, = [l[12:] for l in self.profile_text().splitlines() if l.startswith('arguments = ')]
+            self.parses_in_the_fork()
+            return args, self.env_lines()
+        for start in (exe, launcher):
+            with self.subTest(start=start):
+                args, env = one(start)
+                self.assertEqual(args, '-nocrashreport -gfx vk' + CEF); self.assertCountEqual(env, ENV)
+        for own in ('-gfx d3d12', '-GFX dx11', '-gfx vk'):
+            with self.subTest(own=own):
+                args, env = one(arguments=own)
+                self.assertEqual(args, own + ' -nocrashreport' + CEF); self.assertCountEqual(env, ENV)
+        args, env = one(graphics=1); self.assertNotIn('-gfx', args)
+        args, env = one(env_a='PW_CPU_CORES=4'); self.assertIn('PW_CPU_CORES=4', env); self.assertNotIn('PW_CPU_CORES=6', env)
+        args, env = one(env_a='PW_CHILDREN=0'); self.assertNotIn('-gfx', args); self.assertNotIn('PW_CHILDREN=1', env)
 
     def test_beamng_return_from_direct_level_to_menu(self):
         """Removing the level in the profile must also remove it from the next Wine launch."""

@@ -1299,7 +1299,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * keeps its own processes - the one-process words below are left out. */
     const int beam=recipe&&recipe->program==beam_engine;
     w->beam_dxvk=beam&&s->arch==64;
-    int want_children=p->children==GAME_CHILDREN_ON;
+    /* 1.4.8 (#8): the engine's CEF interface needs helper processes, so they are on for it unless the profile has PW_CHILDREN=0. */
+    int want_children=p->children==GAME_CHILDREN_ON||(beam&&cef&&s->arch==64);
     if(beam) for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i)
         if(!strncmp(p->runtime.env[i],"PW_CHILDREN=",12)) want_children=!strcmp(p->runtime.env[i],"PW_CHILDREN=1");
     const int children=want_children&&(caps&RUNTIME_CAP_CHILD_PROCESSES);unsigned switches=0;
@@ -1385,6 +1386,11 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
        !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
        spec_add_words(w,s,recipe->arguments))
         took|=RECIPE_ARGUMENTS;
+    /* 1.4.8: Vulkan is the renderer that plays on the console (the game's own default is Direct3D 12), unless the arguments or
+     * the player's graphics name another. */
+    if(beam&&children&&s->arch==64&&!(p->overrides&GAME_OVERRIDE_GRAPHICS)&&!args_have(s->arguments,"-gfx",4)&&!args_have(task_args(w),"-gfx",4)&&
+       spec_add_words(w,s,"-gfx vk"))
+        took|=RECIPE_ARGUMENTS;
     /* MainGEUI needs a second renderer. Put the service switches on the
      * initial command line as well, before CEF's app callback. */
     if(beam&&children&&cef_chrome==150u&&s->arch==64&&
@@ -1431,7 +1437,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(s->env_count<RUNTIME_ENV_MAX){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CHILDREN=1");switches|=SWITCH_CHILDREN;}
         else switches|=SWITCH_CHILDREN_NO_LINE;
     }
-    /* #8: the helper switch remains opt-in. Reserve a slot before optional engine defaults. */
+    /* #8: the helpers' memory budget. Reserve a slot before optional engine defaults. */
     if(beam&&cef&&children&&!env_named(s,"PW_CEF_BUDGET=")) {
         if(s->env_count>=RUNTIME_ENV_MAX) return fail(r,GAME_LAUNCH_E_PROFILE,E2BIG,NO_REASON);
         copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CEF_BUDGET=1");took|=RECIPE_ENV;
@@ -1495,7 +1501,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * 1008 GiB, which V8 rounds to 1 TiB and requires to exceed 1 TiB.
      * Keep Wine 1266's relocation and leave an explicit player limit alone. */
     const char *defaults=recipe?recipe->env:NULL;
-    if(beam&&children&&cef_chrome==150u&&s->arch==64) defaults="PW_PS5_HIGH_RESERVE_SHIFT=1";
+    /* 1.4.8: six processors, as in every console trial that played ("Rdzenie CPU" or the profile's own line wins). */
+    if(beam&&children&&cef_chrome==150u&&s->arch==64) defaults="PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_CPU_CORES=6";
     for(const char *e=defaults;e&&*e&&s->env_count<RUNTIME_ENV_MAX;) {
         const char *end=strchr(e,'\n'),*eq;size_t len=end?(size_t)(end-e):strlen(e),k;char name[64],line[RUNTIME_ENV_SIZE];
         eq=memchr(e,'=',len);k=eq?(size_t)(eq-e)+1:0;
