@@ -37,7 +37,7 @@ SOURCES = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'i18n.
            'net_platform.c', 'private_store.c', 'settings_platform.c', 'memory_budget.c',
            'epic_store.c', 'epic_games.c', 'epic_launch.c',   # Epic games: stored manifests, install facts, command line
            'epic_playtime.c', 'contract_json.c', 'steam_presence.c',
-           'local_games.c', 'gog_launch.c', 'gog_playtime.c', 'game_data.c', 'game_fixes.c', 'dxvk_select.c',
+           'local_games.c', 'gog_launch.c', 'gog_playtime.c', 'game_data.c', 'game_fixes.c', 'dxvk_select.c', 'remedy_games.c',
            'physx_redist.c', 'vc_redist.c', 'gog_script.c', 'gog_json.c', 'd3dx_native.c', 'session_reason.c', 'session_state.c', 'redist_pool.c', 'prefix_reset.c', 'cab_view.c', 'dotnet_heap.c', 'install_script.c', 'msi_package.c', 'burn_bundle.c', 'redist_install.c', 'steam_vdf.c', 'steam_wire.c', 'steam_artwork.c', 'mspack_cabd.c', 'mspack_lzxd.c', 'mspack_mszipd.c', 'mspack_qtmd.c', 'mspack_system.c']   # docs/PHYSX.md   # local games: bounded walk of the folder (docs/LOCAL_GAMES.md)   # + Steam presence payload request (docs/PLAYTIME.md)   # Epic playtime queue (cJSON through contract_json.c)
 # Steam Input map for gbe (PEERS 33, night 2026-11-16/17): steamworks_layer.c links src/steam_input.c once that module exists.
 SOURCES += ['steam_input.c'] if (ROOT / 'src/steam_input.c').exists() else []
@@ -382,6 +382,120 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(files['rc'], 0, files)
         self.assertEqual(sorted(f['path'] for f in files['files']), ['Moon Lander.exe', 'bin/Other.exe'])
         self.assertEqual({f['path']: f['arch'] for f in files['files']}, {'Moon Lander.exe': 64, 'bin/Other.exe': 32})
+
+    REMEDY = {'CONTROLResonant.exe': ('CONTROLResonant', (1129, 635), 'DXVK_CONFIG=dxgi.maxDeviceMemory=6144'),
+              'AlanWake2.exe': ('AlanWake2', (1280, 720), 'VKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader')}
+
+    def remedy_kit(self, core=b'core 1', stock=b'stock core'):
+        self.runtime(caps=('return', 'exit', 'child_processes', 'vkd3d', 'vkd3d_env', 'game_locale'),
+                     template_extra={'drive_c/windows/system32/d3d12core.dll': stock})
+        rt = self.work / 'homebrew/PPSA99995'
+        files = rt / 'remedy/d3d12core.dll', rt / 'win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx'
+        for path, data in zip(files, (core, b'driver')):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return files
+
+    def remedy_prepare(self, exe):
+        r = self.local_launch('prepare', local_exe=exe)
+        self.assertEqual(r['prepare']['rc'], 0, r)
+        text = (self.work / 'prospero/profiles/local-5.profile').read_text()
+        return text, [l[6:] for l in text.splitlines() if l.startswith('env = ')]
+
+    def test_remedy_games_first_start(self):
+        windows = self.work / 'prospero/prefixes/local-5/drive_c/windows'
+        for exe, (folder, render, own) in self.REMEDY.items():
+            for name in (exe, exe.upper()):
+                with self.subTest(name=name):
+                    self.fresh()
+                    core, _driver = self.remedy_kit()
+                    self.local_dir = self.local_game(exe=name)
+                    text, env = self.remedy_prepare(name)
+                    self.assertEqual(set(env[:4]), {'PW_VK_DRIVER=remedy', 'VKD3D_INDIRECT_ROOT=1', 'PW_CHILDREN=1', own}, env)
+                    self.assertNotIn('PW_HANDOFF', text)
+                    self.assertIn('d3d12,d3d12core=n,b', text)
+                    ini = windows.parent / 'users/prospero/AppData/Local/Remedy' / folder / 'renderer.ini'
+                    cfg = json.loads(ini.read_text())
+                    self.assertEqual([cfg[f'm_i{k}Resolution{a}'] for k in ('Render', 'Output') for a in 'XY'], [*render, 1920, 1080])
+                    self.assertEqual((cfg['m_eSSAAMethod'], cfg['m_eFSRFGMode'], cfg['m_eDLSSFGMode'], cfg['m_eVSync']), (3, 1, 0, 0))
+                    self.assertEqual((windows / 'system32/d3d12core.dll').read_bytes(), core.read_bytes())
+                    ini.write_text('mine')
+                    self.assertEqual(self.remedy_prepare(name)[1], env)
+                    self.assertEqual(ini.read_text(), 'mine')
+
+    def test_remedy_core_update_way_back_and_foreign_file(self):
+        exe, target = 'AlanWake2.exe', self.work / 'prospero/prefixes/local-5/drive_c/windows/system32/d3d12core.dll'
+        marker = target.parent.parent / '.ps5pcgl-remedy'
+        core, driver = self.remedy_kit()
+        self.local_dir = self.local_game(exe=exe)
+        self.remedy_prepare(exe)
+        core.write_bytes(b'core 2')                                      # the next runtime's build replaces our older copy
+        self.remedy_prepare(exe)
+        self.assertEqual(target.read_bytes(), b'core 2')
+        driver.unlink()                                                  # an incomplete runtime: no part of the recipe
+        text, env = self.remedy_prepare(exe)
+        self.assertFalse({'PW_VK_DRIVER=remedy', 'VKD3D_INDIRECT_ROOT=1'} & set(env), env)
+        self.assertFalse(marker.exists())
+        self.assertTrue(not target.exists() or target.read_bytes() == b'stock core')
+        driver.write_bytes(b'driver')
+        self.remedy_prepare(exe)
+        self.assertEqual((target.read_bytes(), marker.read_text()), (b'core 2', hashlib.sha256(b'core 2').hexdigest()))
+        marker.unlink()                                                  # copied by hand: the same file is ours again
+        self.remedy_prepare(exe)
+        self.assertTrue(marker.exists())
+        target.write_bytes(b'another tool')
+        for _ in range(2):
+            self.remedy_prepare(exe)
+            self.assertEqual(target.read_bytes(), b'another tool')
+            driver.unlink(missing_ok=True)
+        self.assertEqual(target.read_bytes(), b'another tool')
+
+    def test_remedy_games_player_choices_and_other_programs(self):
+        exe = 'CONTROLResonant.exe'
+        self.remedy_kit()
+        self.local_dir = self.local_game(exe=exe)
+        def run(**choice):
+            self.assertEqual(self.h('override', appid=LOCAL_ID, **choice)['rc'], 0)
+            return self.remedy_prepare(exe)[1]
+        remedy = self.work / 'prospero/prefixes/local-5/drive_c/users/prospero/AppData/Local/Remedy'
+        self.assertNotIn('PW_VK_DRIVER=remedy', run(env_a='PW_GAME_FIXES=0'))
+        self.assertFalse(remedy.exists())
+        env = run(env_a='VKD3D_INDIRECT_ROOT=0', env_b='DXVK_CONFIG=dxgi.maxDeviceMemory=5120')
+        self.assertIn('PW_VK_DRIVER=remedy', env)
+        self.assertEqual(sorted(e for e in env if e.startswith(('VKD3D_', 'DXVK_'))), ['DXVK_CONFIG=dxgi.maxDeviceMemory=5120', 'VKD3D_INDIRECT_ROOT=0'])
+        for other in ('AlanWake2_Launcher.exe', 'Control_DX12.exe', 'xAlanWake2.exe'):
+            self.fresh()
+            self.remedy_kit()
+            self.local_dir = self.local_game(exe=other)
+            self.assertNotIn('PW_VK_DRIVER=remedy', self.remedy_prepare(other)[1])
+            self.assertFalse(remedy.exists())
+
+    def test_remedy_games_from_the_stores(self):
+        image = make_test_pe.make_game(arch=64, imports=('kernel32.dll', 'd3d12.dll')).build()
+        for exe in self.REMEDY:
+            for provider, appid in (('steam-220', APPID), ('gog-5', (2 << 28) | 5), ('epic-7', EPIC_ID)):
+                with self.subTest(exe=exe, provider=provider):
+                    self.fresh()
+                    self.remedy_kit()
+                    if appid == APPID:
+                        self.install(exe=False, dll=False, extra=((exe, image),))
+                        r = self.run_launch(exe=exe)
+                    else:
+                        game = self.private / 'games' / provider
+                        shutil.rmtree(game, ignore_errors=True)
+                        game.mkdir(parents=True)
+                        (game / exe).write_bytes(image)
+                        if appid == EPIC_ID:
+                            self.assertEqual(self.h('epicrecord', game, exe, appid=appid, launch_exe=exe)['rc'], 0)
+                            r = self.epic_launch('start')
+                        else:
+                            self.assertEqual(self.h('gogrecord', game, exe, appid=appid, gog_exe=exe, gog_args='')['rc'], 0)
+                            r = self.h('prepare', appid=appid, game=game)
+                    self.assertEqual(r['prepare' if 'prepare' in r else 'start']['rc'], 0, r)
+                    text = (self.work / 'prospero/profiles' / (provider + '.profile')).read_text()
+                    self.assertIn('env = PW_VK_DRIVER=remedy\n', text)
+                    if appid == EPIC_ID:
+                        self.assertIn('-AUTH_TYPE=exchangecode', text)
 
     def test_beamng_engine_arguments_across_libraries(self):
         self.runtime()

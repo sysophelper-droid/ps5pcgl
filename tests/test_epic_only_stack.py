@@ -35,7 +35,7 @@ UI = ['navigation.c', 'app_shell.c', 'ui_bridge.c', 'ui_bridge_net.c', 'issue_re
 LAUNCH = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'game_data.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c', 'steamworks_layer.c',
           'runtime_prospero.c', 'runtime_launch.c', 'psfwd_tile.c', 'smp_client.c', 'lapy_client.c', 'epic_store.c', 'epic_launch.c',
           'epic_playtime.c', 'steam_presence.c', 'local_games.c', 'local_library.c', 'provider_local.c', 'local_meta.c', 'local_manage.c',
-          'game_meta.c', 'steam_store.c', 'gog_json.c', 'gog_launch.c', 'gog_playtime.c', 'game_fixes.c', 'dxvk_select.c',
+          'game_meta.c', 'steam_store.c', 'gog_json.c', 'gog_launch.c', 'gog_playtime.c', 'game_fixes.c', 'dxvk_select.c', 'remedy_games.c',
           'physx_redist.c', 'vc_redist.c', 'gog_script.c', 'd3dx_native.c', 'session_reason.c', 'session_state.c', 'redist_pool.c', 'prefix_reset.c', 'cab_view.c', 'dotnet_heap.c', 'install_script.c', 'msi_package.c', 'burn_bundle.c', 'redist_install.c', 'steam_vdf.c', 'steam_wire.c', 'steam_artwork.c', 'mspack_cabd.c', 'mspack_lzxd.c', 'mspack_mszipd.c', 'mspack_qtmd.c', 'mspack_system.c']   # docs/PHYSX.md
 LAUNCH += ['steam_input.c'] if (ROOT / 'src/steam_input.c').exists() else []   # PEERS 33: linked by steamworks_layer.c
 SOURCES = list(dict.fromkeys(EPIC_SOURCES + UI + LAUNCH))

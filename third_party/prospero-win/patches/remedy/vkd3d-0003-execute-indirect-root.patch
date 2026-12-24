@@ -1,0 +1,3432 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 24 Dec 2026 03:30:00 +0100
+Subject: [PATCH] vkd3d: ExecuteIndirect with an index buffer and root constants without device-generated commands
+
+Northlight (CONTROL Resonant, Alan Wake 2) draws its world with a command
+signature of an index buffer view, four root constants and an indexed
+draw. RADV on the PS5 has no device-generated commands, so the whole call
+was left out and characters and scenery were missing.
+
+VKD3D_INDIRECT_ROOT=1 (off by default) runs a compute pass per window of
+at most 2048 commands: it gathers the indices into one 64 MiB workspace
+and writes ordinary indirect draws, whose root constants the vertex and
+pixel shader read by DrawIndex. A window that comes close to filling the
+workspace makes later ones smaller. Calls of up to 262144 commands.
+
+Co-Authored-By: Codex <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ libs/vkd3d/command.c                             | 795 ++++++++++++++++++++++-
+ libs/vkd3d/device.c                              | 225 ++++++-
+ libs/vkd3d/indirect_spirv.h                      | 316 +++++++++
+ libs/vkd3d/memory.c                              |  54 ++
+ libs/vkd3d/meson.build                           |   2 +
+ libs/vkd3d/meta.c                                |  54 ++
+ libs/vkd3d/shaders/cs_execute_indirect_ibv.comp  | 197 ++++++
+ libs/vkd3d/shaders/cs_execute_indirect_root.comp |  66 ++
+ libs/vkd3d/state.c                               |  49 +-
+ libs/vkd3d/va_map.c                              |   1 +
+ libs/vkd3d/vkd3d_private.h                       | 140 ++++
+ libs/vkd3d/vkd3d_shaders.h                       |   2 +
+ tests/d3d12_command.c                            | 201 +++++-
+ tests/d3d12_crosstest.h                          |   6 +
+ tests/d3d12_mesh_shader.c                        |   4 +-
+ tests/d3d12_tests.h                              |   1 +
+ tests/test_indirect_root.py                      | 755 +++++++++++++++++++++
+ 17 files changed, 2827 insertions(+), 41 deletions(-)
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index dfed1fac862f81e038d2633dd72abbc8e8332710..5775765c0b619ded6eb0311b7d9a437c81f6a92d 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -2814,12 +2814,107 @@ static void d3d12_command_list_allocator_destroyed(struct d3d12_command_list *li
+     memset(&list->cmd, 0, sizeof(list->cmd));
+ }
+ 
++/* Each recording owns a slot until allocator retirement. The existing submission
++ * timeline releases allocator references after GPU completion. No polling, mapping
++ * on the hot path, or reuse of a slot while the list can still be submitted. */
++struct vkd3d_ibv_readbacks
++{
++    struct
++    {
++        const uint32_t *words;
++        uint32_t window;
++        bool vs, ps;
++    } slots[1024];
++    uint32_t count, dropped;
++};
++
++void vkd3d_ibv_report(const struct vkd3d_ibv_totals *t, bool final)
++{
++    if (!t->calls && !t->dropped)
++        return;
++    FIXME("EI gpu=%"PRIu64" final=%u raw=%"PRIu64" rawpeak=%u sum=%"PRIu64" peak=%u maxsum=%"PRIu64
++            " drawn=%"PRIu64" empty=%"PRIu64" r16=%"PRIu64" r32=%"PRIu64" format=%"PRIu64
++            " outside=%"PRIu64" range=%"PRIu64" full=%"PRIu64" bases=%"PRIu64" basepeak=%u"
++            " indices=%"PRIu64" vs=%"PRIu64" ps=%"PRIu64" lost=%"PRIu64" packed=%"PRIu64
++            " wordpeak=%u cps=%"PRIu64" ips=%"PRIu64"\n",
++            t->calls, final, t->sum[0], t->raw_peak, t->sum[1], t->peak, t->sum[12],
++            t->sum[11], t->sum[8], t->sum[2], t->sum[3], t->sum[4], t->sum[5], t->sum[6],
++            t->sum[7], t->sum[9], t->base_peak, t->sum[10], t->vs, t->ps, t->dropped,
++            t->packed_indices, t->word_peak, t->calls_per_sec, t->indices_per_sec);
++}
++
++static void d3d12_command_allocator_read_ibv(struct d3d12_command_allocator *allocator)
++{
++    struct vkd3d_ibv_totals *t = &allocator->device->meta_ops.indirect_root.totals, snapshot;
++    struct vkd3d_ibv_readbacks *r = allocator->indirect_readbacks;
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    struct vkd3d_indirect_root_ops *ops = &allocator->device->meta_ops.indirect_root;
++    uint32_t i, j, before, shift;
++    uint64_t now, elapsed;
++    bool log = false;
++
++    if (!r)
++        return;
++    pthread_mutex_lock(&lock);
++    before = shift = ops->window_shift;
++    t->dropped += r->dropped;
++    for (i = 0; i < r->count; i++)
++    {
++        const uint32_t *w = r->slots[i].words;
++        if (!w[12]) /* Never submitted. */
++            continue;
++        t->calls++;
++        t->vs += r->slots[i].vs;
++        t->ps += r->slots[i].ps;
++        for (j = 0; j < ARRAY_SIZE(t->sum); j++)
++            t->sum[j] += w[j];
++        t->raw_peak = max(t->raw_peak, w[0]);
++        t->peak = max(t->peak, w[1]);
++        t->base_peak = max(t->base_peak, w[9]);
++        t->packed_indices += w[14];
++        t->word_peak = max(t->word_peak, w[15]);
++        /* Calls recorded with another window say nothing about the current one. */
++        if (shift == before && r->slots[i].window == VKD3D_IBV_BATCH >> shift)
++            shift = vkd3d_ibv_window_shift(shift, &ops->window_quiet, w[15], w[7]);
++        log |= !(t->calls & (t->calls - 1)) || !(t->calls % 65536);
++    }
++    /* Retirement cadence is a throughput proxy, not a GPU timer. */
++    now = vkd3d_get_current_time_ns();
++    elapsed = now - t->sample_ns;
++    if (!t->sample_ns || elapsed >= 1000000000ull)
++    {
++        if (t->sample_ns)
++        {
++            t->calls_per_sec = (uint64_t)((t->calls - t->sample_calls) * 1e9 / elapsed);
++            t->indices_per_sec = (uint64_t)((t->sum[10] - t->sample_indices) * 1e9 / elapsed);
++        }
++        t->sample_ns = now;
++        t->sample_calls = t->calls;
++        t->sample_indices = t->sum[10];
++    }
++    vkd3d_atomic_uint32_store_explicit(&ops->window_shift, shift, vkd3d_memory_order_relaxed);
++    snapshot = *t;
++    pthread_mutex_unlock(&lock);
++    if (shift != before)
++        FIXME("EI window=%u wordpeak=%u full=%"PRIu64"\n", VKD3D_IBV_BATCH >> shift, snapshot.word_peak, snapshot.sum[7]);
++    if (log)
++    {
++        vkd3d_ibv_report(&snapshot, false);
++        d3d12_indirect_pool_report(allocator->device);
++    }
++    vkd3d_free(r);
++    allocator->indirect_readbacks = NULL;
++}
++
+ static void d3d12_command_allocator_free_resources(struct d3d12_command_allocator *allocator)
+ {
+     struct d3d12_device *device = allocator->device;
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+     unsigned int i;
+ 
++    d3d12_command_allocator_read_ibv(allocator);
++    if (allocator->indirect_blocks)
++        d3d12_indirect_retire(allocator);
+     for (i = 0; i < allocator->buffer_view_count; ++i)
+     {
+         VK_CALL(vkDestroyBufferView(device->vk_device, allocator->buffer_views[i], NULL));
+@@ -7917,7 +8012,7 @@ void d3d12_command_list_fetch_root_parameter_data(struct d3d12_command_list *lis
+     d3d12_command_list_fetch_root_parameter_uniform_block_data(list, bindings, dst_data);
+ }
+ 
+-static void d3d12_command_list_update_root_descriptors(struct d3d12_command_list *list,
++static bool d3d12_command_list_update_root_descriptors(struct d3d12_command_list *list,
+         struct vkd3d_pipeline_bindings *bindings, VkPipelineBindPoint vk_bind_point,
+         VkPipelineLayout layout, VkShaderStageFlags push_stages, uint32_t root_signature_flags)
+ {
+@@ -7933,13 +8028,33 @@ static void d3d12_command_list_update_root_descriptors(struct d3d12_command_list
+     unsigned int root_parameter_index;
+     unsigned int va_count = 0;
+     uint64_t dirty_push_mask;
++    const bool indirect_drawing = list->cmd.indirect_drawing;
++    bool ibv = vk_bind_point == VK_PIPELINE_BIND_POINT_GRAPHICS &&
++            list->device->meta_ops.indirect_root.vk_ibv_pipeline && root_signature->parameter_count &&
++            root_signature->parameters[0].parameter_type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS &&
++            root_signature->parameters[0].constant.constant_count >= 4;
++    uint32_t ubo_size = ibv ? VKD3D_IBV_HEADER + 16 : sizeof(root_parameter_data);
+ 
+     if (root_signature_flags & VKD3D_ROOT_SIGNATURE_USE_PUSH_CONSTANT_UNIFORM_BLOCK)
+     {
+-        d3d12_command_allocator_allocate_scratch_memory(list->allocator,
+-                VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD, sizeof(root_parameter_data),
+-                D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, ~0u, &alloc);
+-        ptr_root_parameter_data = alloc.host_ptr;
++        /* Each window pushes its own UBO immediately after pass setup. */
++        if (indirect_drawing)
++            ptr_root_parameter_data = &root_parameter_data;
++        else
++        {
++            /* Charge all enlarged and trial-forced uploads, even for ordinary draws. */
++            if (ibv || root_signature->indirect_ubo)
++            {
++                if (!d3d12_indirect_allocate(list->allocator, true, ubo_size,
++                        D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, &alloc))
++                    return false;
++            }
++            else
++                d3d12_command_allocator_allocate_scratch_memory(list->allocator,
++                        VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD, ubo_size,
++                        D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT, ~0u, &alloc);
++            ptr_root_parameter_data = alloc.host_ptr;
++        }
+ 
+         /* Dirty all state that enters push UBO block to make sure it's emitted.
+          * Push descriptors that are not raw VA can be emitted on a partial basis.
+@@ -7985,11 +8100,21 @@ static void d3d12_command_list_update_root_descriptors(struct d3d12_command_list
+         bindings->dirty_flags &= ~VKD3D_PIPELINE_DIRTY_DESCRIPTOR_TABLE_OFFSETS;
+         bindings->root_constant_dirty_mask = 0;
+ 
+-        vk_write_descriptor_set_from_scratch_push_ubo(&descriptor_writes[descriptor_write_count],
+-                &buffer_info, &alloc, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT,
+-                root_signature->push_constant_ubo_binding.binding);
++        if (!indirect_drawing)
++        {
++            /* Ordinary draws (including ordinary multi-draw) select row zero. */
++            if (ibv)
++            {
++                memset((char *)alloc.host_ptr + 256, 0, 16);
++                memcpy((char *)alloc.host_ptr + VKD3D_IBV_HEADER,
++                        ptr_root_parameter_data->root_constants + root_signature->parameters[0].constant.constant_index, 16);
++            }
++            vk_write_descriptor_set_from_scratch_push_ubo(&descriptor_writes[descriptor_write_count],
++                    &buffer_info, &alloc, ubo_size,
++                    root_signature->push_constant_ubo_binding.binding);
+ 
+-        descriptor_write_count += 1;
++            descriptor_write_count += 1;
++        }
+     }
+     else if (va_count && push_stages)
+     {
+@@ -8026,6 +8151,7 @@ static void d3d12_command_list_update_root_descriptors(struct d3d12_command_list
+                 layout, root_signature->root_descriptor_set,
+                 descriptor_write_count, descriptor_writes));
+     }
++    return true;
+ }
+ 
+ static void d3d12_command_list_update_hoisted_descriptors(struct d3d12_command_list *list,
+@@ -8084,7 +8210,7 @@ static void d3d12_command_list_update_hoisted_descriptors(struct d3d12_command_l
+     bindings->dirty_flags &= ~VKD3D_PIPELINE_DIRTY_HOISTED_DESCRIPTORS;
+ }
+ 
+-static void d3d12_command_list_update_descriptors(struct d3d12_command_list *list)
++static bool d3d12_command_list_update_descriptors(struct d3d12_command_list *list)
+ {
+     struct vkd3d_pipeline_bindings *bindings = d3d12_command_list_get_bindings(list, list->active_pipeline_type);
+     const struct d3d12_root_signature *rs = bindings->root_signature;
+@@ -8094,7 +8220,7 @@ static void d3d12_command_list_update_descriptors(struct d3d12_command_list *lis
+     VkPipelineLayout layout;
+ 
+     if (!rs)
+-        return;
++        return true;
+ 
+     bind_point_layout = d3d12_root_signature_get_layout(rs, list->active_pipeline_type);
+     layout = bind_point_layout->vk_pipeline_layout;
+@@ -8118,16 +8244,18 @@ static void d3d12_command_list_update_descriptors(struct d3d12_command_list *lis
+         if (bindings->root_descriptor_dirty_mask || bindings->root_constant_dirty_mask
+                 || (bindings->dirty_flags & VKD3D_PIPELINE_DIRTY_DESCRIPTOR_TABLE_OFFSETS))
+         {
+-            d3d12_command_list_update_root_descriptors(list, bindings, vk_bind_point, layout, push_stages,
+-                    bind_point_layout->flags);
++            if (!d3d12_command_list_update_root_descriptors(list, bindings, vk_bind_point, layout, push_stages,
++                    bind_point_layout->flags))
++                return false;
+         }
+     }
+     else
+     {
+         if (bindings->root_descriptor_dirty_mask)
+         {
+-            d3d12_command_list_update_root_descriptors(list, bindings, vk_bind_point, layout, push_stages,
+-                    bind_point_layout->flags);
++            if (!d3d12_command_list_update_root_descriptors(list, bindings, vk_bind_point, layout, push_stages,
++                    bind_point_layout->flags))
++                return false;
+         }
+ 
+         if (bindings->root_constant_dirty_mask)
+@@ -8136,6 +8264,7 @@ static void d3d12_command_list_update_descriptors(struct d3d12_command_list *lis
+         if (bindings->dirty_flags & VKD3D_PIPELINE_DIRTY_DESCRIPTOR_TABLE_OFFSETS)
+             d3d12_command_list_update_descriptor_table_offsets(list, bindings, layout, push_stages);
+     }
++    return true;
+ }
+ 
+ static void d3d12_command_list_check_pre_compute_barrier(
+@@ -8149,7 +8278,8 @@ static bool d3d12_command_list_update_compute_state(struct d3d12_command_list *l
+         return false;
+ 
+     d3d12_command_list_check_pre_compute_barrier(list, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+-    d3d12_command_list_update_descriptors(list);
++    if (!d3d12_command_list_update_descriptors(list))
++        return false;
+ 
+ #ifdef VKD3D_ENABLE_PROFILING
+     vkd3d_timestamp_profiler_mark_pre_command(list->device->timestamp_profiler, list);
+@@ -8169,7 +8299,8 @@ static bool d3d12_command_list_update_raygen_state(struct d3d12_command_list *li
+     /* DXR uses compute bind point for descriptors, we will redirect internally to
+      * raygen bind point in Vulkan. */
+     d3d12_command_list_check_pre_compute_barrier(list, VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR);
+-    d3d12_command_list_update_descriptors(list);
++    if (!d3d12_command_list_update_descriptors(list))
++        return false;
+ 
+     /* If we have a static sampler set for local root signatures, bind it now.
+      * Don't bother with dirty tracking of this for time being.
+@@ -8673,7 +8804,8 @@ static bool d3d12_command_list_begin_render_pass(struct d3d12_command_list *list
+         if (list->dynamic_state.dirty_flags)
+             d3d12_command_list_update_dynamic_state(list);
+ 
+-        d3d12_command_list_update_descriptors(list);
++        if (!d3d12_command_list_update_descriptors(list))
++            return false;
+     }
+ 
+     if (list->rendering_info.state_flags & VKD3D_RENDERING_ACTIVE)
+@@ -16852,7 +16984,8 @@ static void d3d12_command_list_execute_indirect_state_template_dgc(
+         d3d12_command_list_update_graphics_pipeline(list, signature->pipeline_type);
+         if (list->dynamic_state.dirty_flags)
+             d3d12_command_list_update_dynamic_state(list);
+-        d3d12_command_list_update_descriptors(list);
++        if (!d3d12_command_list_update_descriptors(list))
++            return;
+     }
+ 
+     if (signature->pipeline_type == VKD3D_PIPELINE_TYPE_COMPUTE &&
+@@ -17100,6 +17233,591 @@ void d3d12_command_list_flush_dgc_batch(struct d3d12_command_list *list)
+             state ? &state->ID3D12PipelineState_iface : NULL);
+ }
+ 
++static void d3d12_command_signature_log_indirect(struct d3d12_command_signature *sig,
++        const struct d3d12_root_signature *rs)
++{
++    static uint32_t created;
++    unsigned int i;
++
++    sig->indirect_id = vkd3d_atomic_uint32_increment(&created, vkd3d_memory_order_relaxed);
++    sig->indirect_root_hash = rs ? rs->pso_compatibility_hash : 0;
++    FIXME("EI created=%u pipe=%u stride=%u offset=%u args=%u dgc=%u root=%u\n",
++            sig->indirect_id, sig->pipeline_type, sig->desc.ByteStride, sig->argument_buffer_offset_for_command,
++            sig->desc.NumArgumentDescs, sig->requires_state_template, !!sig->device->meta_ops.indirect_root.vk_pipeline);
++    for (i = 0; i < sig->desc.NumArgumentDescs; i++)
++    {
++        const D3D12_INDIRECT_ARGUMENT_DESC *arg = &sig->desc.pArgumentDescs[i];
++        uint32_t index = UINT32_MAX, dst = 0, words = 0;
++
++        switch (arg->Type)
++        {
++            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT:
++                index = arg->Constant.RootParameterIndex;
++                dst = arg->Constant.DestOffsetIn32BitValues;
++                words = arg->Constant.Num32BitValuesToSet;
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT:
++                index = arg->IncrementingConstant.RootParameterIndex;
++                dst = arg->IncrementingConstant.DestOffsetIn32BitValues;
++                words = 1;
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
++            case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
++            case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW:
++                index = arg->ConstantBufferView.RootParameterIndex;
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW:
++                dst = arg->VertexBuffer.Slot;
++                break;
++            default:
++                break;
++        }
++        FIXME("EI id=%u arg=%u type=%u param=%u dst=%u words=%u\n",
++                sig->indirect_id, i, arg->Type, index, dst, words);
++    }
++}
++
++static void d3d12_command_signature_count_indirect(struct d3d12_command_signature *sig,
++        enum vkd3d_indirect_path path, uint32_t commands, bool counted)
++{
++    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
++    struct vkd3d_indirect_stats *stats = &sig->indirect_stats, snapshot;
++    uint64_t n;
++
++    if (!sig->indirect_id)
++        return;
++
++    /* Command lists can record the same signature concurrently. Log outside the lock. */
++    pthread_mutex_lock(&lock);
++    stats->calls++;
++    stats->sum += commands;
++    stats->peak = max(stats->peak, commands);
++    stats->counted += counted;
++    stats->refused += path >= VKD3D_INDIRECT_REFUSE_CAP;
++    n = ++stats->paths[path];
++    if (n != 1 && (n < 64 || (n & (n - 1))))
++    {
++        pthread_mutex_unlock(&lock);
++        return;
++    }
++    snapshot = *stats;
++    pthread_mutex_unlock(&lock);
++
++    FIXME("EI id=%u pipe=%u path=%u n=%"PRIu64" max=%u cb=%u calls=%"PRIu64" peak=%u sum=%"PRIu64
++            " counted=%"PRIu64" skip=%"PRIu64" root=%"PRIu64" refused=%"PRIu64"\n",
++            sig->indirect_id, sig->pipeline_type, path, n, commands, counted, snapshot.calls,
++            snapshot.peak, snapshot.sum, snapshot.counted, snapshot.paths[VKD3D_INDIRECT_SKIP_OFFSET],
++            snapshot.paths[VKD3D_INDIRECT_ROOT], snapshot.refused);
++}
++
++/* Mirror cs_execute_indirect_root.comp. Source indices are DWORDs, including for
++ * packed (potentially only 4-byte aligned) 64-bit addresses. */
++struct vkd3d_indirect_root_template
++{
++    uint32_t source[D3D12_MAX_ROOT_COST];
++    union vkd3d_root_parameter_data inherited;
++    uint32_t count;
++};
++
++STATIC_ASSERT(sizeof(union vkd3d_root_parameter_data) == 256);
++STATIC_ASSERT(offsetof(struct vkd3d_indirect_root_template, inherited) == 256);
++STATIC_ASSERT(sizeof(struct vkd3d_indirect_root_args) == 48);
++
++static enum vkd3d_indirect_path d3d12_command_signature_map_root(const struct d3d12_command_signature *sig,
++        const struct d3d12_root_signature *rs, struct vkd3d_indirect_root_template *data)
++{
++    const D3D12_INDIRECT_ARGUMENT_DESC *arg;
++    const struct vkd3d_shader_root_parameter *param;
++    uint32_t i, j, index, dst, count, src = 0;
++    D3D12_ROOT_PARAMETER_TYPE type;
++    bool increment;
++
++    memset(data->source, 0xff, sizeof(data->source));
++    for (i = 0; i + 1 < sig->desc.NumArgumentDescs; i++)
++    {
++        arg = &sig->desc.pArgumentDescs[i];
++        if (arg->Type == D3D12_INDIRECT_ARGUMENT_TYPE_VERTEX_BUFFER_VIEW ||
++                arg->Type == D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW)
++            return VKD3D_INDIRECT_REFUSE_VIEW;
++
++        increment = arg->Type == D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT;
++        if (increment || arg->Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT)
++        {
++            index = increment ? arg->IncrementingConstant.RootParameterIndex : arg->Constant.RootParameterIndex;
++            dst = increment ? arg->IncrementingConstant.DestOffsetIn32BitValues : arg->Constant.DestOffsetIn32BitValues;
++            count = increment ? 1 : arg->Constant.Num32BitValuesToSet;
++            if (!rs || index >= rs->parameter_count || index >= D3D12_MAX_ROOT_COST)
++                return VKD3D_INDIRECT_REFUSE_PARAMETER;
++            param = &rs->parameters[index];
++            if (param->parameter_type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ||
++                    !count || dst >= param->constant.constant_count || count > param->constant.constant_count - dst)
++                return VKD3D_INDIRECT_REFUSE_PARAMETER;
++            dst += param->constant.constant_index;
++        }
++        else
++        {
++            switch (arg->Type)
++            {
++                case D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW:
++                    type = D3D12_ROOT_PARAMETER_TYPE_CBV;
++                    break;
++                case D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW:
++                    type = D3D12_ROOT_PARAMETER_TYPE_SRV;
++                    break;
++                case D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW:
++                    type = D3D12_ROOT_PARAMETER_TYPE_UAV;
++                    break;
++                default:
++                    return VKD3D_INDIRECT_REFUSE_PARAMETER;
++            }
++            index = arg->ConstantBufferView.RootParameterIndex;
++            if (!rs || index >= rs->parameter_count || index >= D3D12_MAX_ROOT_COST ||
++                    rs->parameters[index].parameter_type != type)
++                return VKD3D_INDIRECT_REFUSE_PARAMETER;
++            if (!(rs->root_descriptor_raw_va_mask & (1ull << index)))
++                return VKD3D_INDIRECT_REFUSE_DESCRIPTOR;
++            dst = 2 * rs->parameters[index].descriptor.raw_va_root_descriptor_index;
++            count = 2;
++        }
++
++        if (dst >= D3D12_MAX_ROOT_COST || count > D3D12_MAX_ROOT_COST - dst)
++            return VKD3D_INDIRECT_REFUSE_PARAMETER;
++        for (j = 0; j < count; j++)
++        {
++            if (data->source[dst + j] != UINT32_MAX)
++                return VKD3D_INDIRECT_REFUSE_PARAMETER;
++            data->source[dst + j] = increment ? UINT32_MAX - 1 : src++;
++        }
++    }
++
++    return src * sizeof(uint32_t) == sig->argument_buffer_offset_for_command ?
++            VKD3D_INDIRECT_ROOT : VKD3D_INDIRECT_REFUSE_RANGE;
++}
++
++static bool d3d12_indirect_buffer_range(const struct d3d12_resource *buffer, uint64_t offset, uint64_t size)
++{
++    return buffer && d3d12_resource_is_buffer(buffer) && !(buffer->flags & VKD3D_RESOURCE_RESERVED) &&
++            buffer->res.va && !((buffer->res.va | offset) & 3) && offset <= buffer->desc.Width &&
++            size <= buffer->desc.Width - offset && buffer->desc.Width <= UINT64_MAX - buffer->res.va;
++}
++
++static bool d3d12_indirect_is_ibv(const struct d3d12_command_signature *sig)
++{
++    const D3D12_INDIRECT_ARGUMENT_DESC *a = sig->desc.pArgumentDescs;
++    return sig->pipeline_type == VKD3D_PIPELINE_TYPE_GRAPHICS && sig->desc.NumArgumentDescs == 3 &&
++            sig->desc.ByteStride == 52 && sig->argument_buffer_offset_for_command == 32 &&
++            a[0].Type == D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW &&
++            a[1].Type == D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT && !a[1].Constant.RootParameterIndex &&
++            !a[1].Constant.DestOffsetIn32BitValues && a[1].Constant.Num32BitValuesToSet == 4 &&
++            a[2].Type == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
++}
++
++static enum vkd3d_indirect_path d3d12_indirect_root_validate(const struct d3d12_command_signature *sig,
++        uint32_t commands, const struct d3d12_resource *arg_buffer, uint64_t arg_offset,
++        const struct d3d12_resource *count_buffer, uint64_t count_offset, uint32_t *action_size)
++{
++    uint32_t stride = sig->desc.ByteStride;
++    uint64_t record_size, span;
++
++    /* The mesh path can itself expand into many task emulation commands in the driver. */
++    if (commands > (d3d12_indirect_is_ibv(sig) ? VKD3D_IBV_MAX :
++            sig->pipeline_type == VKD3D_PIPELINE_TYPE_MESH_GRAPHICS ? 128u : 1024u))
++        return VKD3D_INDIRECT_REFUSE_CAP;
++
++    switch (sig->desc.pArgumentDescs[sig->desc.NumArgumentDescs - 1].Type)
++    {
++        case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW:
++            *action_size = sizeof(D3D12_DRAW_ARGUMENTS);
++            break;
++        case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED:
++            *action_size = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
++            break;
++        case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH:
++        case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH:
++            *action_size = sizeof(D3D12_DISPATCH_ARGUMENTS);
++            break;
++        default:
++            return VKD3D_INDIRECT_REFUSE_ACTION;
++    }
++
++    record_size = (uint64_t)sig->argument_buffer_offset_for_command + *action_size;
++    span = (uint64_t)(commands - 1) * stride + record_size;
++    /* Shader indices and byte offsets must both fit in 32 bits. */
++    if ((stride & 3) || record_size > stride || span > UINT32_MAX ||
++            !d3d12_indirect_buffer_range(arg_buffer, arg_offset, span) ||
++            (count_buffer && !d3d12_indirect_buffer_range(count_buffer, count_offset, sizeof(uint32_t))))
++        return VKD3D_INDIRECT_REFUSE_RANGE;
++
++    return VKD3D_INDIRECT_ROOT;
++}
++
++/* Snapshot before the first gather. Allocate outside the VA map lock and copy only
++ * values. New buffers after this snapshot are misses. */
++static bool d3d12_command_list_ibv_ranges(struct d3d12_command_list *list)
++{
++    struct vkd3d_va_map *map = &list->device->memory_allocator.va_map;
++    struct vkd3d_scratch_allocation *ranges = &list->cmd.indirect_ranges;
++    size_t count;
++
++    if (ranges->va)
++        return true;
++    pthread_mutex_lock(&map->mutex);
++    count = min(map->indirect_count, VKD3D_IBV_BASES);
++    pthread_mutex_unlock(&map->mutex);
++    if (!d3d12_indirect_allocate(list->allocator, true, max(count, 1u) * sizeof(struct vkd3d_va_range),
++            16, ranges))
++        return false;
++
++    pthread_mutex_lock(&map->mutex);
++    list->cmd.indirect_range_count = min(map->indirect_count, count);
++    if (list->cmd.indirect_range_count)
++        memcpy(ranges->host_ptr, map->indirect_ranges, list->cmd.indirect_range_count * sizeof(struct vkd3d_va_range));
++    if (map->indirect_count > VKD3D_IBV_BASES)
++        FIXME_ONCE("EI ranges=%u cap=%u\n", (unsigned int)map->indirect_count, VKD3D_IBV_BASES);
++    pthread_mutex_unlock(&map->mutex);
++    return true;
++}
++
++static void d3d12_command_list_ibv_readback(struct d3d12_command_list *list,
++        const struct vkd3d_scratch_allocation *output)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    struct d3d12_command_allocator *allocator = list->allocator;
++    struct vkd3d_ibv_readbacks *r = allocator->indirect_readbacks;
++    struct vkd3d_scratch_allocation slot;
++    VkCopyBufferInfo2 copy;
++    VkBufferCopy2 region;
++
++    if (!r && !(allocator->indirect_readbacks = r = vkd3d_calloc(1, sizeof(*r))))
++    {
++        FIXME_ONCE("EI readback=0\n");
++        return;
++    }
++    if (r->count == ARRAY_SIZE(r->slots) || !d3d12_indirect_allocate(allocator, true, 64, 64, &slot))
++    {
++        r->dropped++;
++        FIXME_ONCE("EI readback=1 cap=%u\n", (unsigned int)ARRAY_SIZE(r->slots));
++        return;
++    }
++    memset(slot.host_ptr, 0, 64);
++    r->slots[r->count].words = slot.host_ptr;
++    r->slots[r->count].window = list->cmd.indirect_window;
++    r->slots[r->count].vs = list->state->graphics.indirect_vs;
++    r->slots[r->count++].ps = list->state->graphics.indirect_ps;
++
++    /* Use the same submission visibility as normal readbacks (implicit on RADV,
++     * explicit queue-end host barrier on drivers which need one). */
++    memset(&region, 0, sizeof(region));
++    region.sType = VK_STRUCTURE_TYPE_BUFFER_COPY_2;
++    region.srcOffset = output->offset;
++    region.dstOffset = slot.offset;
++    region.size = 64;
++    memset(&copy, 0, sizeof(copy));
++    copy.sType = VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2;
++    copy.srcBuffer = output->buffer;
++    copy.dstBuffer = slot.buffer;
++    copy.regionCount = 1;
++    copy.pRegions = &region;
++    VK_CALL(vkCmdCopyBuffer2(list->cmd.vk_command_buffer, &copy));
++}
++
++static enum vkd3d_indirect_path d3d12_command_list_execute_ibv(struct d3d12_command_list *list,
++        struct d3d12_command_signature *sig, uint32_t commands, struct d3d12_resource *arg_buffer,
++        uint64_t arg_offset, struct d3d12_resource *count_buffer, uint64_t count_offset)
++{
++    const struct vkd3d_indirect_root_ops *ops = &list->device->meta_ops.indirect_root;
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    const struct d3d12_root_signature *rs = list->graphics_bindings.root_signature;
++    struct d3d12_command_list_barrier_batch batch;
++    struct vkd3d_scratch_allocation upload, output;
++    VkDescriptorBufferInfo info;
++    VkWriteDescriptorSet write;
++    struct vkd3d_ibv_args args = {0};
++    VkCommandBuffer cmd;
++    uint32_t header, roots, stride, type;
++    bool ready;
++
++    STATIC_ASSERT(sizeof(struct vkd3d_va_range) == 16);
++    STATIC_ASSERT(offsetof(struct vkd3d_ibv_args, maximum) == 48);
++    STATIC_ASSERT(sizeof(struct vkd3d_ibv_args) == 80);
++    STATIC_ASSERT(128 + VKD3D_IBV_BASES / 8 + 255 + 36 * VKD3D_IBV_BATCH + VKD3D_IBV_HEADER <= VKD3D_IBV_OUTPUT);
++
++    if (!ops->vk_ibv_pipeline)
++        return VKD3D_INDIRECT_REFUSE_META;
++    if (!list->state->graphics.indirect_multi)
++        return VKD3D_INDIRECT_REFUSE_SHADER;
++    if (list->dynamic_state.index_buffer_strip_cut_value != D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED &&
++            vk_primitive_topology_supports_restart(list->dynamic_state.vk_primitive_topology))
++        return VKD3D_INDIRECT_REFUSE_RESTART;
++    if (!rs->parameter_count || rs->parameters[0].parameter_type != D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS ||
++            rs->parameters[0].constant.constant_count < 4 || rs->parameters[0].constant.constant_index !=
++            list->state->root_signature->parameters[0].constant.constant_index)
++        return VKD3D_INDIRECT_REFUSE_PARAMETER;
++
++    if (!d3d12_command_list_ibv_ranges(list) || !d3d12_indirect_workspace(list) ||
++            !d3d12_indirect_allocate(list->allocator, true, 260, 16, &upload))
++        return VKD3D_INDIRECT_REFUSE_ALLOC;
++
++    /* Fixed workspace: header, actions and one aligned UBO, then index words.
++     * Each window consumes a contiguous slice and restarts DrawIndex at zero. */
++    output = list->cmd.indirect_workspace;
++    stride = list->cmd.indirect_window;
++    header = 128 + 4 * ((list->cmd.indirect_range_count + 31) / 32);
++    roots = align(header + stride * 20, 256);
++    memset(upload.host_ptr, 0, 256);
++    d3d12_command_list_fetch_root_parameter_data(list, &list->graphics_bindings, upload.host_ptr);
++    ((uint32_t *)upload.host_ptr)[64] = commands;
++    args.input_va = arg_buffer->res.va + arg_offset;
++    args.count_va = count_buffer ? count_buffer->res.va + count_offset : upload.va + 256;
++    args.root_va = upload.va;
++    args.ranges_va = list->cmd.indirect_ranges.va;
++    args.output_va = output.va;
++    args.indices_va = output.va + VKD3D_IBV_OUTPUT;
++    args.maximum = commands;
++    args.range_count = list->cmd.indirect_range_count;
++    args.capacity = list->cmd.indirect_words;
++    args.actions_offset = header / 4;
++    args.roots_offset = roots / 4;
++
++    d3d12_command_list_check_render_pass_validation(list, NULL, true);
++    for (args.first = 0; args.first < commands; args.first += stride)
++    {
++        args.window = min(stride, commands - args.first);
++        d3d12_command_list_end_current_render_pass(list, false);
++        d3d12_command_list_end_transfer_batch(list);
++        d3d12_command_list_flush_rtas_batch(list);
++        d3d12_command_list_invalidate_current_pipeline(list, true);
++        d3d12_command_list_invalidate_root_parameters(list, &list->compute_bindings, true, &list->graphics_bindings);
++        cmd = list->cmd.vk_command_buffer;
++
++        /* This must precede EVERY workspace write, even the stats clear. Order
++         * earlier index, uniform, indirect and copy reads before recycling. */
++        d3d12_command_list_barrier_batch_init(&batch);
++        d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
++                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
++                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
++        d3d12_command_list_barrier_batch_end(list, &batch);
++
++        args.setup = 1;
++        VK_CALL(vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ops->vk_ibv_pipeline));
++        VK_CALL(vkCmdPushConstants(cmd, ops->vk_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(args), &args));
++        VK_CALL(vkCmdDispatch(cmd, 1, 1, 1));
++        d3d12_command_list_barrier_batch_init(&batch);
++        d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
++                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
++                VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
++                VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
++        d3d12_command_list_barrier_batch_end(list, &batch);
++
++        args.setup = 0;
++        VK_CALL(vkCmdPushConstants(cmd, ops->vk_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(args), &args));
++        VK_CALL(vkCmdDispatchIndirect(cmd, output.buffer, output.offset + 80));
++        d3d12_command_list_barrier_batch_init(&batch);
++        d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
++                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
++                VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
++                VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
++        d3d12_command_list_barrier_batch_end(list, &batch);
++        if (args.first + args.window == commands)
++            d3d12_command_list_ibv_readback(list, &output);
++
++        list->cmd.indirect_drawing = true;
++        ready = d3d12_command_list_begin_render_pass(list, VKD3D_PIPELINE_TYPE_GRAPHICS);
++        list->cmd.indirect_drawing = false;
++        if (!ready)
++        {
++            /* A previous window may already have rebound both IB and UBO. */
++            list->index_buffer.is_dirty = true;
++            d3d12_command_list_invalidate_push_constants(&list->graphics_bindings);
++            return VKD3D_INDIRECT_REFUSE_STATE;
++        }
++        cmd = list->cmd.vk_command_buffer;
++        vk_write_descriptor_set_from_scratch_push_ubo(&write, &info, &output,
++                VKD3D_IBV_HEADER + args.window * 16, rs->push_constant_ubo_binding.binding);
++        info.offset += roots;
++        VK_CALL(vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                rs->graphics.vk_pipeline_layout, rs->root_descriptor_set, 1, &write));
++
++        /* Exactly one nonzero count for a live window. Mixed formats use R32
++         * throughout, preserving order even for blending and equal depth. */
++        for (type = 0; type < 2; type++)
++        {
++            VkIndexType index_type = type ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
++            if (list->device->device_info.maintenance_5_features.maintenance5)
++                VK_CALL(vkCmdBindIndexBuffer2KHR(cmd, output.buffer, output.offset + VKD3D_IBV_OUTPUT,
++                        args.capacity * 4, index_type));
++            else
++                VK_CALL(vkCmdBindIndexBuffer(cmd, output.buffer, output.offset + VKD3D_IBV_OUTPUT, index_type));
++            VK_CALL(vkCmdDrawIndexedIndirectCount(cmd, output.buffer, output.offset + header,
++                    output.buffer, output.offset + 64 + type * 4, args.window, 20));
++        }
++    }
++    d3d12_command_list_clear_signature_state(list, sig);
++    VKD3D_BREADCRUMB_COMMAND(EXECUTE_INDIRECT);
++    return VKD3D_INDIRECT_ROOT;
++}
++
++static enum vkd3d_indirect_path d3d12_command_list_execute_indirect_root(struct d3d12_command_list *list,
++        struct d3d12_command_signature *sig, uint32_t commands, struct d3d12_resource *arg_buffer,
++        uint64_t arg_offset, struct d3d12_resource *count_buffer, uint64_t count_offset)
++{
++    const struct vkd3d_indirect_root_ops *ops = &list->device->meta_ops.indirect_root;
++    const struct vkd3d_vk_device_procs *vk_procs = &list->device->vk_procs;
++    const D3D12_INDIRECT_ARGUMENT_TYPE action = sig->desc.pArgumentDescs[sig->desc.NumArgumentDescs - 1].Type;
++    const bool compute = sig->pipeline_type == VKD3D_PIPELINE_TYPE_COMPUTE;
++    const bool ibv = d3d12_indirect_is_ibv(sig);
++    const struct d3d12_bind_point_layout *layout;
++    const struct d3d12_root_signature *rs;
++    struct vkd3d_pipeline_bindings *bindings;
++    struct vkd3d_indirect_root_template data;
++    struct vkd3d_indirect_root_args args;
++    struct vkd3d_scratch_allocation upload, output;
++    struct d3d12_command_list_barrier_batch batch;
++    enum vkd3d_indirect_path path;
++    VkDescriptorBufferInfo info;
++    VkWriteDescriptorSet write;
++    VkDeviceSize action_offset;
++    uint32_t i, action_size, root_stride;
++
++    if ((path = d3d12_indirect_root_validate(sig, commands, arg_buffer, arg_offset,
++            count_buffer, count_offset, &action_size)) != VKD3D_INDIRECT_ROOT)
++        return path;
++    if (!ops->vk_pipeline)
++        return VKD3D_INDIRECT_REFUSE_META;
++    if (list->predication.va || list->predication.enabled_on_command_buffer || list->predication.fallback_enabled)
++        return VKD3D_INDIRECT_REFUSE_PREDICATION;
++    if (list->is_inside_render_pass && (compute || (list->render_pass_flags &
++            (D3D12_RENDER_PASS_FLAG_SUSPENDING_PASS | D3D12_RENDER_PASS_FLAG_RESUMING_PASS))))
++        return VKD3D_INDIRECT_REFUSE_PASS;
++
++    bindings = d3d12_command_list_get_bindings(list, sig->pipeline_type);
++    rs = bindings->root_signature;
++    memset(&data, 0, sizeof(data));
++    if (!ibv && (path = d3d12_command_signature_map_root(sig, rs, &data)) != VKD3D_INDIRECT_ROOT)
++        return path;
++
++    if (!list->state || list->active_pipeline_type != sig->pipeline_type ||
++            list->state->pipeline_type != sig->pipeline_type || !(list->vk_queue_flags & VK_QUEUE_COMPUTE_BIT) ||
++            (!compute && list->type != D3D12_COMMAND_LIST_TYPE_DIRECT) ||
++            (!ibv && action == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && !list->index_buffer.buffer))
++        return VKD3D_INDIRECT_REFUSE_STATE;
++
++    if (!rs || rs->pso_compatibility_hash != sig->indirect_root_hash ||
++            !list->state->root_signature || list->state->root_signature->layout_compatibility_hash != rs->layout_compatibility_hash)
++        return VKD3D_INDIRECT_REFUSE_LAYOUT;
++    layout = d3d12_root_signature_get_layout(rs, sig->pipeline_type);
++    if (!layout->vk_pipeline_layout || !(layout->flags & VKD3D_ROOT_SIGNATURE_USE_PUSH_CONSTANT_UNIFORM_BLOCK))
++        return VKD3D_INDIRECT_REFUSE_LAYOUT;
++
++    if (ibv)
++        return d3d12_command_list_execute_ibv(list, sig, commands, arg_buffer, arg_offset, count_buffer, count_offset);
++
++    root_stride = sig->pipeline_type == VKD3D_PIPELINE_TYPE_GRAPHICS && list->state->graphics.indirect_multi ?
++            512 : sizeof(data.inherited);
++    /* One allocation: aligned root blocks followed by tightly packed ordinary actions.
++     * Nothing in the input can change the number or destination of shader stores. */
++    if (!d3d12_indirect_allocate(list->allocator, true, sizeof(data), 256, &upload) ||
++            !d3d12_indirect_allocate(list->allocator, false, commands * (root_stride + action_size), 256, &output))
++        return VKD3D_INDIRECT_REFUSE_ALLOC;
++
++    d3d12_command_list_fetch_root_parameter_data(list, bindings, &data.inherited);
++    data.count = commands;
++    memcpy(upload.host_ptr, &data, sizeof(data));
++    args.input_va = arg_buffer->res.va + arg_offset;
++    args.count_va = count_buffer ? count_buffer->res.va + count_offset :
++            upload.va + offsetof(struct vkd3d_indirect_root_template, count);
++    args.template_va = upload.va;
++    args.output_va = output.va;
++    args.stride_words = sig->desc.ByteStride / 4;
++    args.action_offset_words = sig->argument_buffer_offset_for_command / 4;
++    args.action_words = action_size / 4;
++    args.actions_base_words = commands * (root_stride / 4);
++    /* Bits above the action length encode row-zero duplication for specialized graphics PSOs. */
++    if (root_stride == 512)
++        args.action_words |= (1 + rs->parameters[0].constant.constant_index) << 8;
++
++    /* Keep this dispatch in order, even when other indirect patches can be hoisted.
++     * End rendering before the barriers and prevent speculative cross-list resume. */
++    d3d12_command_list_check_render_pass_validation(list, NULL, true);
++    d3d12_command_list_end_current_render_pass(list, false);
++    d3d12_command_list_end_transfer_batch(list);
++    d3d12_command_list_flush_rtas_batch(list);
++    d3d12_command_list_invalidate_current_pipeline(list, true);
++    d3d12_command_list_invalidate_root_parameters(list, &list->compute_bindings, true, &list->graphics_bindings);
++
++    d3d12_command_list_barrier_batch_init(&batch);
++    d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
++            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
++            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
++    d3d12_command_list_barrier_batch_end(list, &batch);
++
++    VK_CALL(vkCmdBindPipeline(list->cmd.vk_command_buffer, VK_PIPELINE_BIND_POINT_COMPUTE, ops->vk_pipeline));
++    VK_CALL(vkCmdPushConstants(list->cmd.vk_command_buffer, ops->vk_layout,
++            VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(args), &args));
++    VK_CALL(vkCmdDispatch(list->cmd.vk_command_buffer, commands, 1, 1));
++
++    /* Include shader reads for implementations which lower indirect mesh draws to records. */
++    d3d12_command_list_barrier_batch_init(&batch);
++    d3d12_command_list_barrier_batch_add_global_transition(list, &batch,
++            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
++            VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
++            VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT);
++    d3d12_command_list_barrier_batch_end(list, &batch);
++
++    if (compute)
++    {
++        if (!d3d12_command_list_update_compute_state(list))
++            return VKD3D_INDIRECT_REFUSE_STATE;
++    }
++    else
++    {
++        if (action == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED && !d3d12_command_list_update_index_buffer(list))
++            return VKD3D_INDIRECT_REFUSE_STATE;
++        if (!d3d12_command_list_begin_render_pass(list, sig->pipeline_type))
++            return VKD3D_INDIRECT_REFUSE_STATE;
++        if (action == D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED)
++            d3d12_command_list_check_index_buffer_strip_cut_value(list);
++    }
++
++    /* Normal state setup above takes care of descriptor heaps, static samplers and
++     * unrelated push descriptors. Only replace the root UBO binding. */
++    action_offset = output.offset + commands * root_stride;
++    vk_write_descriptor_set_from_scratch_push_ubo(&write, &info, &output, root_stride,
++            rs->push_constant_ubo_binding.binding);
++    for (i = 0; i < commands; i++, info.offset += root_stride, action_offset += action_size)
++    {
++        VK_CALL(vkCmdPushDescriptorSetKHR(list->cmd.vk_command_buffer, vk_bind_point_from_pipeline_type(sig->pipeline_type),
++                layout->vk_pipeline_layout, rs->root_descriptor_set, 1, &write));
++
++        switch (action)
++        {
++            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW:
++                VK_CALL(vkCmdDrawIndirect(list->cmd.vk_command_buffer, output.buffer, action_offset, 1, action_size));
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED:
++                VK_CALL(vkCmdDrawIndexedIndirect(list->cmd.vk_command_buffer, output.buffer, action_offset, 1, action_size));
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH:
++                VK_CALL(vkCmdDrawMeshTasksIndirectEXT(list->cmd.vk_command_buffer, output.buffer, action_offset, 1, action_size));
++                break;
++            case D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH:
++                VK_CALL(vkCmdDispatchIndirect(list->cmd.vk_command_buffer, output.buffer, action_offset));
++                break;
++            default:
++                assert(0);
++                break;
++        }
++    }
++
++    /* D3D12 zeros just the fields the signature changed, even for GPU count zero.
++     * These setters also dirty the UBO so the last per-command binding cannot leak. */
++    d3d12_command_list_clear_signature_state(list, sig);
++    if (compute)
++        d3d12_command_list_check_compute_barrier(list);
++    VKD3D_BREADCRUMB_COMMAND(EXECUTE_INDIRECT);
++    return VKD3D_INDIRECT_ROOT;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_list_iface *iface,
+         ID3D12CommandSignature *command_signature, UINT max_command_count, ID3D12Resource *arg_buffer,
+         UINT64 arg_buffer_offset, ID3D12Resource *count_buffer, UINT64 count_buffer_offset)
+@@ -17121,10 +17839,30 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+             count_buffer, count_buffer_offset);
+ 
+     if (!max_command_count)
++    {
++        d3d12_command_signature_count_indirect(sig_impl, VKD3D_INDIRECT_EMPTY, 0, !!count_buffer);
++        return;
++    }
++
++    if (sig_impl->indirect_id && list->device->meta_ops.indirect_root.requested)
++    {
++        enum vkd3d_indirect_path path;
++
++        d3d12_command_list_flush_dgc_batch(list);
++        list->allocator->indirect_budget = false;
++        path = d3d12_command_list_execute_indirect_root(list, sig_impl, max_command_count,
++                arg_impl, arg_buffer_offset, count_impl, count_buffer_offset);
++        if (list->allocator->indirect_budget && (path == VKD3D_INDIRECT_REFUSE_ALLOC || path == VKD3D_INDIRECT_REFUSE_STATE))
++            path = VKD3D_INDIRECT_REFUSE_BUDGET;
++        if (path == VKD3D_INDIRECT_ROOT)
++            list->cmd.estimated_cost += VKD3D_COMMAND_COST_HIGH * max_command_count;
++        d3d12_command_signature_count_indirect(sig_impl, path, max_command_count, !!count_buffer);
+         return;
++    }
+ 
+     if ((count_buffer || list->predication.fallback_enabled) && !list->device->device_info.vulkan_1_2_features.drawIndirectCount)
+     {
++        d3d12_command_signature_count_indirect(sig_impl, VKD3D_INDIRECT_REFUSE_COUNT, max_command_count, !!count_buffer);
+         FIXME("Count buffers not supported by Vulkan implementation.\n");
+         return;
+     }
+@@ -17144,6 +17882,7 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+ 
+     if (sig_impl->requires_state_template)
+     {
++        d3d12_command_signature_count_indirect(sig_impl, VKD3D_INDIRECT_DGC, max_command_count, !!count_buffer);
+         d3d12_command_list_execute_indirect_state_template_dgc(list, sig_impl,
+                 max_command_count,
+                 arg_impl, arg_buffer_offset,
+@@ -17154,15 +17893,15 @@ static void STDMETHODCALLTYPE d3d12_command_list_ExecuteIndirect(d3d12_command_l
+ 
+     d3d12_command_list_flush_dgc_batch(list);
+ 
+-    /* Temporary workaround, since we cannot parse non-draw arguments yet. Point directly
+-     * to the first argument. Should avoid hard crashes for now. */
+-    arg_buffer_offset += sig_impl->argument_buffer_offset_for_command;
++    /* The plain path skips the entire action for a non-empty state prefix. */
+     if (sig_impl->argument_buffer_offset_for_command)
+     {
++        d3d12_command_signature_count_indirect(sig_impl, VKD3D_INDIRECT_SKIP_OFFSET, max_command_count, !!count_buffer);
+         d3d12_command_list_debug_mark_label(list, "DGC skip", 1.0f, 0.0f, 0.0f, 1.0f);
+         return;
+     }
+ 
++    d3d12_command_signature_count_indirect(sig_impl, VKD3D_INDIRECT_PLAIN, max_command_count, !!count_buffer);
+     if (list->predication.fallback_enabled)
+     {
+         union vkd3d_predicate_command_direct_args args;
+@@ -24806,6 +25545,15 @@ static void d3d12_command_signature_cleanup(struct d3d12_command_signature *sign
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &signature->device->vk_procs;
+ 
++    if (signature->indirect_id)
++    {
++        const struct vkd3d_indirect_stats *s = &signature->indirect_stats;
++        FIXME("EI final=%u pipe=%u calls=%"PRIu64" peak=%u sum=%"PRIu64" counted=%"PRIu64
++                " skip=%"PRIu64" root=%"PRIu64" refused=%"PRIu64"\n",
++                signature->indirect_id, signature->pipeline_type, s->calls, s->peak, s->sum, s->counted,
++                s->paths[VKD3D_INDIRECT_SKIP_OFFSET], s->paths[VKD3D_INDIRECT_ROOT], s->refused);
++    }
++
+     if (signature->requires_state_template)
+     {
+         VK_CALL(vkDestroyBuffer(signature->device->vk_device, signature->state_template.dgc.buffer, NULL));
+@@ -25589,6 +26337,9 @@ out:
+     d3d_destruction_notifier_init(&object->destruction_notifier, (IUnknown*)&object->ID3D12CommandSignature_iface);
+     d3d12_device_add_ref(object->device = device);
+ 
++    if (requires_state_template)
++        d3d12_command_signature_log_indirect(object, root_signature);
++
+     TRACE("Created command signature %p.\n", object);
+ 
+     *signature = object;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index 33cdd02f53edd571b11af8bdadf7ae7611dea6dc..41914f38c5a7515bbacb06d99e53fb4c0e9cd23d 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -4139,7 +4139,7 @@ static void d3d12_remove_device_singleton(LUID luid)
+ }
+ 
+ static HRESULT d3d12_device_create_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+-        VkDeviceSize size, uint32_t memory_types, struct vkd3d_scratch_buffer *scratch)
++        VkDeviceSize size, uint32_t memory_types, uint32_t extra_flags, struct vkd3d_scratch_buffer *scratch)
+ {
+     HRESULT hr;
+ 
+@@ -4157,7 +4157,7 @@ static HRESULT d3d12_device_create_scratch_buffer(struct d3d12_device *device, e
+         alloc_info.heap_desc.SizeInBytes = size;
+         alloc_info.heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+         alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+-        alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH;
++        alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH | extra_flags;
+         alloc_info.vk_memory_priority = vkd3d_convert_to_vk_prio(D3D12_RESIDENCY_PRIORITY_NORMAL);
+ 
+         if (FAILED(hr = vkd3d_allocate_heap_memory(device, &device->memory_allocator,
+@@ -4206,7 +4206,7 @@ static HRESULT d3d12_device_create_scratch_buffer(struct d3d12_device *device, e
+         alloc_info.heap_desc.SizeInBytes = size;
+         alloc_info.heap_desc.Alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+         alloc_info.heap_desc.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+-        alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH;
++        alloc_info.extra_allocation_flags = VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH | extra_flags;
+         alloc_info.vk_memory_priority = vkd3d_convert_to_vk_prio(D3D12_RESIDENCY_PRIORITY_NORMAL);
+ 
+         if (FAILED(hr = vkd3d_allocate_heap_memory(device, &device->memory_allocator,
+@@ -4229,6 +4229,214 @@ static void d3d12_device_destroy_scratch_buffer(struct d3d12_device *device, con
+     vkd3d_free_memory(device, &device->memory_allocator, &scratch->allocation);
+ }
+ 
++/* Separate from the normal scratch pools. Charge whole dedicated allocations,
++ * including idle pages. Only page acquisition and retirement take this lock.
++ * Don't hold device->mutex while calling into the memory allocator. */
++struct vkd3d_indirect_block
++{
++    struct vkd3d_scratch_buffer scratch;
++    struct vkd3d_indirect_block *next;
++    bool upload;
++};
++
++static pthread_mutex_t indirect_pool_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void d3d12_indirect_free_block(struct d3d12_device *device, struct vkd3d_indirect_block *block)
++{
++    device->meta_ops.indirect_root.pool.resident -= block->scratch.allocation.device_allocation.size;
++    d3d12_device_destroy_scratch_buffer(device, &block->scratch);
++    vkd3d_free(block);
++}
++
++static struct vkd3d_indirect_block *d3d12_indirect_get_block(struct d3d12_command_allocator *allocator,
++        bool upload, uint32_t size, bool shared)
++{
++    struct d3d12_device *device = allocator->device;
++    struct vkd3d_indirect_pool *pool = &device->meta_ops.indirect_root.pool;
++    struct vkd3d_indirect_block **link, *block;
++    struct vkd3d_memory_allocation *mem;
++    bool large = size >= VKD3D_IBV_PRIVATE;
++
++    pthread_mutex_lock(&indirect_pool_lock);
++    if (shared && (block = pool->shared))
++    {
++        pool->reused++;
++        pthread_mutex_unlock(&indirect_pool_lock);
++        return block;
++    }
++    for (link = &pool->idle; (block = *link); link = &block->next)
++    {
++        if (block->upload == upload && block->scratch.allocation.resource.size == size)
++        {
++            *link = block->next;
++            pool->reused += large;
++            break;
++        }
++    }
++    if (!block)
++    {
++        while (pool->resident + size > VKD3D_INDIRECT_BUDGET && pool->idle)
++        {
++            block = pool->idle;
++            pool->idle = block->next;
++            d3d12_indirect_free_block(device, block);
++        }
++        if (pool->resident + size > VKD3D_INDIRECT_BUDGET)
++            goto budget;
++        if (!(block = vkd3d_calloc(1, sizeof(*block))))
++            goto fail;
++        block->upload = upload;
++        if (FAILED(d3d12_device_create_scratch_buffer(device, upload ? VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD :
++                VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE, size, ~0u, VKD3D_ALLOCATION_FLAG_EXACT_SIZE, &block->scratch)))
++        {
++            vkd3d_free(block);
++            goto fail;
++        }
++        mem = &block->scratch.allocation;
++        pool->resident += mem->device_allocation.size;
++        if (!mem->resource.va || !mem->resource.vk_buffer || (mem->offset & 255) ||
++                mem->device_allocation.size < size || (upload && !mem->cpu_address))
++        {
++            d3d12_indirect_free_block(device, block);
++            goto fail;
++        }
++        assert(pool->resident <= VKD3D_INDIRECT_BUDGET);
++        pool->created += large;
++    }
++    block->scratch.offset = 0;
++    pool->active += block->scratch.allocation.device_allocation.size;
++    pool->high_water = max(pool->high_water, pool->active);
++    if (shared)
++        pool->shared = block;
++    else
++    {
++        block->next = allocator->indirect_blocks;
++        allocator->indirect_blocks = block;
++    }
++    pthread_mutex_unlock(&indirect_pool_lock);
++    return block;
++
++budget:
++    allocator->indirect_budget = true;
++    pool->budget_hits++;
++    if (!(pool->budget_hits & (pool->budget_hits - 1)))
++        FIXME("EI budget=%"PRIu64" active=%"PRIu64" request=%u\n", pool->budget_hits, pool->active, size);
++    pthread_mutex_unlock(&indirect_pool_lock);
++    return NULL;
++
++fail:
++    pool->failures++;
++    if (!(pool->failures & (pool->failures - 1)))
++        FIXME("EI allocation=%"PRIu64" request=%u\n", pool->failures, size);
++    pthread_mutex_unlock(&indirect_pool_lock);
++    return NULL;
++}
++
++static void d3d12_indirect_slice(const struct vkd3d_indirect_block *block,
++        uint32_t offset, struct vkd3d_scratch_allocation *out)
++{
++    const struct vkd3d_memory_allocation *mem = &block->scratch.allocation;
++    out->buffer = mem->resource.vk_buffer;
++    out->va = mem->resource.va + offset;
++    out->offset = mem->offset + offset;
++    out->host_ptr = mem->cpu_address ? void_ptr_offset(mem->cpu_address, offset) : NULL;
++}
++
++bool d3d12_indirect_allocate(struct d3d12_command_allocator *allocator, bool upload,
++        uint32_t size, uint32_t alignment, struct vkd3d_scratch_allocation *out)
++{
++    struct vkd3d_indirect_block **page = upload ? &allocator->indirect_upload : &allocator->indirect_storage;
++    uint32_t page_size = upload ? 128u << 10 : 1u << 20;
++    uint32_t offset = *page ? align((*page)->scratch.offset, alignment) : 0;
++
++    if (size > page_size)
++        return false;
++    if (!*page || size > page_size - offset)
++    {
++        struct vkd3d_indirect_block *block;
++        if (!(block = d3d12_indirect_get_block(allocator, upload, page_size, false)))
++            return false;
++        *page = block;
++        offset = 0;
++    }
++    d3d12_indirect_slice(*page, offset, out);
++    (*page)->scratch.offset = offset + size;
++    return true;
++}
++
++bool d3d12_indirect_workspace(struct d3d12_command_list *list)
++{
++    struct vkd3d_queue_family_info *family = list->device->queue_families[VKD3D_QUEUE_FAMILY_GRAPHICS];
++    struct vkd3d_indirect_block *block;
++    bool shared;
++
++    if (list->cmd.indirect_workspace.va)
++        return true;
++    /* GPU-only data. A single physical graphics queue gives the prepass barrier
++     * submission order even across lists, virtual queues and frames. Never
++     * share across independent queues, or share host-written uploads. */
++    shared = family->queue_count == 1 && !family->out_of_band_queue &&
++            family->vk_family_index == list->allocator->primary_pool.vk_family_index;
++    if (!(block = d3d12_indirect_get_block(list->allocator, false,
++            shared ? VKD3D_IBV_SHARED : VKD3D_IBV_PRIVATE, shared)))
++        return false;
++    d3d12_indirect_slice(block, 0, &list->cmd.indirect_workspace);
++    list->cmd.indirect_window = shared ? VKD3D_IBV_BATCH >> vkd3d_atomic_uint32_load_explicit(
++            &list->device->meta_ops.indirect_root.window_shift, vkd3d_memory_order_relaxed) : VKD3D_IBV_PRIVATE_BATCH;
++    list->cmd.indirect_words = VKD3D_IBV_WORDS(shared ? VKD3D_IBV_SHARED : VKD3D_IBV_PRIVATE);
++    return true;
++}
++
++void d3d12_indirect_retire(struct d3d12_command_allocator *allocator)
++{
++    struct vkd3d_indirect_pool *pool = &allocator->device->meta_ops.indirect_root.pool;
++    struct vkd3d_indirect_block *block;
++
++    pthread_mutex_lock(&indirect_pool_lock);
++    while ((block = allocator->indirect_blocks))
++    {
++        allocator->indirect_blocks = block->next;
++        pool->active -= block->scratch.allocation.device_allocation.size;
++        block->next = pool->idle;
++        pool->idle = block;
++    }
++    allocator->indirect_upload = allocator->indirect_storage = NULL;
++    pthread_mutex_unlock(&indirect_pool_lock);
++}
++
++void d3d12_indirect_pool_report(struct d3d12_device *device)
++{
++    struct vkd3d_indirect_pool p;
++
++    pthread_mutex_lock(&indirect_pool_lock);
++    p = device->meta_ops.indirect_root.pool;
++    pthread_mutex_unlock(&indirect_pool_lock);
++    FIXME("EI scratch=%"PRIu64" active=%"PRIu64" high=%"PRIu64" created=%"PRIu64" reused=%"PRIu64
++            " budget=%"PRIu64" failed=%"PRIu64" shared=%u\n", p.resident, p.active, p.high_water,
++            p.created, p.reused, p.budget_hits, p.failures, !!p.shared);
++}
++
++static void d3d12_indirect_pool_cleanup(struct d3d12_device *device)
++{
++    struct vkd3d_indirect_pool *pool = &device->meta_ops.indirect_root.pool;
++    struct vkd3d_indirect_block *block;
++
++    if (pool->resident || pool->budget_hits || pool->failures)
++        d3d12_indirect_pool_report(device);
++    if (pool->shared)
++    {
++        pool->active -= pool->shared->scratch.allocation.device_allocation.size;
++        d3d12_indirect_free_block(device, pool->shared);
++        pool->shared = NULL;
++    }
++    while ((block = pool->idle))
++    {
++        pool->idle = block->next;
++        d3d12_indirect_free_block(device, block);
++    }
++    assert(!pool->resident);
++}
++
+ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+         VkDeviceSize min_size, uint32_t memory_types, struct vkd3d_scratch_buffer *scratch)
+ {
+@@ -4240,7 +4448,7 @@ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+     {
+         FIXME("Requesting scratch buffer kind %u larger than limit (%"PRIu64" > %"PRIu64"). Expect bad performance.\n",
+                 kind, min_size, pool->block_size);
+-        return d3d12_device_create_scratch_buffer(device, kind, min_size, memory_types, scratch);
++        return d3d12_device_create_scratch_buffer(device, kind, min_size, memory_types, 0, scratch);
+     }
+ 
+     pthread_mutex_lock(&device->mutex);
+@@ -4261,7 +4469,7 @@ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_
+     }
+ 
+     pthread_mutex_unlock(&device->mutex);
+-    return d3d12_device_create_scratch_buffer(device, kind, pool->block_size, memory_types, scratch);
++    return d3d12_device_create_scratch_buffer(device, kind, pool->block_size, memory_types, 0, scratch);
+ }
+ 
+ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+@@ -4688,6 +4896,7 @@ static void d3d12_device_destroy(struct d3d12_device *device)
+     if (device->internal_sparse_queue)
+         d3d12_device_unmap_vkd3d_queue(device->internal_sparse_queue, NULL);
+ 
++    d3d12_indirect_pool_cleanup(device);
+     for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
+         for (j = 0; j < device->scratch_pools[i].scratch_buffer_count; j++)
+             d3d12_device_destroy_scratch_buffer(device, &device->scratch_pools[i].scratch_buffers[j]);
+@@ -10414,6 +10623,12 @@ static void vkd3d_compute_shader_interface_key(struct d3d12_device *device)
+         key = hash_fnv1_iterate_string(key, env);
+     }
+ 
++    if (device->meta_ops.indirect_root.vk_pipeline)
++    {
++        key = hash_fnv1_iterate_string(key, "indirect-root-ubo-v3");
++        key = hash_fnv1_iterate_u32(key, device->meta_ops.indirect_root.ibv_batch);
++    }
++
+     device->shader_interface_key = key;
+ }
+ 
+diff --git a/libs/vkd3d/indirect_spirv.h b/libs/vkd3d/indirect_spirv.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..35133d7b00b55cb70690dd9bbc419836f4968db2
+--- /dev/null
++++ b/libs/vkd3d/indirect_spirv.h
+@@ -0,0 +1,316 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later
++ * Specialize the scalar root UBO emitted by dxil-spirv. Keep inherited descriptors
++ * and tables uniform. Only the four changed words follow the draw index. */
++#include "spirv/unified1/spirv.h"
++
++struct vkd3d_ibv_id
++{
++    uint32_t type, value, location;
++    bool binding, set, constant;
++};
++
++struct vkd3d_ibv_stage
++{
++    struct vkd3d_shader_code *code;
++    struct vkd3d_ibv_id *ids;
++    uint32_t root, block, members, first, scalar, input_ptr, output_ptr, entry;
++    uint32_t reads, returns, locations;
++    bool vertex, draw_cap;
++};
++
++static bool vkd3d_ibv_analyze(struct vkd3d_ibv_stage *s, struct vkd3d_shader_code *code,
++        const struct d3d12_root_signature *rs, bool vertex)
++{
++    const struct vkd3d_shader_descriptor_binding *binding = &rs->push_constant_ubo_binding;
++    const uint32_t *words = code->code, *end, *p, *block = NULL;
++    struct vkd3d_ibv_id *ids;
++    uint32_t offset[64], i, n, function = 0;
++    SpvOp op;
++
++    /* Only process freshly translated single-entry modules. */
++    if (!words || code->size < 20 || (code->size & 3) || words[0] != SpvMagicNumber ||
++            words[1] < 0x10300 || !words[3] || words[3] > (1u << 22) ||
++            (code->meta.flags & VKD3D_SHADER_META_FLAG_REPLACED))
++        return false;
++    end = words + code->size / 4;
++    s->code = code;
++    s->vertex = vertex;
++    if (!(s->ids = ids = vkd3d_calloc(words[3], sizeof(*ids))))
++        return false;
++
++    for (p = words + 5; p < end; p += n)
++    {
++        n = *p >> 16;
++        op = *p & 0xffff;
++        if (!n || n > end - p)
++            return false;
++        if (op == SpvOpCapability && p[1] == SpvCapabilityDrawParameters)
++            s->draw_cap = true;
++        if (op == SpvOpEntryPoint)
++        {
++            if (s->entry)
++                return false;
++            s->entry = p[2];
++        }
++        if (op == SpvOpDecorate && n == 4)
++        {
++            if (p[2] == SpvDecorationBinding && p[3] == binding->binding)
++                ids[p[1]].binding = true;
++            if (p[2] == SpvDecorationDescriptorSet && p[3] == binding->set)
++                ids[p[1]].set = true;
++            if (p[2] == SpvDecorationBuiltIn && p[3] == SpvBuiltInDrawIndex)
++                return false;
++            if (p[2] == SpvDecorationLocation && p[3] < 32)
++                ids[p[1]].location = 1u << p[3];
++        }
++        if (op == SpvOpMemberDecorate && p[3] == SpvDecorationLocation)
++            return false;
++        if (op == SpvOpTypeInt && p[2] == 32 && !p[3])
++            s->scalar = p[1];
++        if (op == SpvOpTypePointer)
++        {
++            ids[p[1]].type = p[3];
++            if (s->scalar && p[3] == s->scalar)
++            {
++                if (p[2] == SpvStorageClassInput)
++                    s->input_ptr = p[1];
++                if (p[2] == SpvStorageClassOutput)
++                    s->output_ptr = p[1];
++            }
++        }
++        if (op == SpvOpVariable)
++        {
++            if (p[3] == SpvStorageClassUniform && ids[p[2]].binding && ids[p[2]].set)
++            {
++                s->root = p[2];
++                s->block = ids[p[1]].type;
++            }
++            if (p[3] == (vertex ? SpvStorageClassOutput : SpvStorageClassInput))
++                s->locations |= ids[p[2]].location;
++        }
++        if (op == SpvOpConstant && n == 4)
++        {
++            ids[p[2]].constant = true;
++            ids[p[2]].value = p[3];
++        }
++        if (op == SpvOpFunction)
++            function = p[2];
++        if (op == SpvOpReturn && function == s->entry)
++            s->returns++;
++    }
++    if (!s->entry || (vertex && !s->returns))
++        return false;
++    if (!s->root)
++        return true;
++
++    memset(offset, 0xff, sizeof(offset));
++    for (p = words + 5; p < end; p += *p >> 16)
++    {
++        op = *p & 0xffff;
++        if (op == SpvOpTypeStruct && p[1] == s->block)
++        {
++            block = p;
++            s->members = (*p >> 16) - 2;
++        }
++        if (op == SpvOpMemberDecorate && p[1] == s->block && p[2] < 64 && p[3] == SpvDecorationOffset)
++            offset[p[2]] = p[4];
++    }
++    if (!block || !s->scalar || s->members > 64)
++        return false;
++    for (i = 0; i < s->members && offset[i] != rs->parameters[0].constant.constant_index * 4; i++)
++        ;
++    s->first = i;
++    /* Dynamically indexed root arrays require a different lowering. */
++    if (i + 4 > s->members)
++        return false;
++    for (; i < s->first + 4; i++)
++        if (block[2 + i] != s->scalar || offset[i] != offset[s->first] + (i - s->first) * 4)
++            return false;
++
++    for (p = words + 5; p < end; p += *p >> 16)
++    {
++        op = *p & 0xffff;
++        if ((op == SpvOpLoad || op == SpvOpCopyObject || op == SpvOpPtrAccessChain) && p[3] == s->root)
++            return false;
++        if ((op == SpvOpAccessChain || op == SpvOpInBoundsAccessChain) && p[3] == s->root)
++        {
++            if ((*p >> 16) != 5 || !ids[p[4]].constant)
++                return false;
++            if (ids[p[4]].value - s->first < 4)
++                s->reads++;
++        }
++    }
++    return true;
++}
++
++/* Insert declarations in logical SPIR-V order. Scalar access chains keep their
++ * result IDs and pointer types, including inside helper functions. */
++static uint32_t *vkd3d_ibv_rewrite(const struct vkd3d_ibv_stage *s, bool varying,
++        uint32_t location, uint32_t batch, size_t *size)
++{
++    const uint32_t *words = s->code->code, *end = words + s->code->size / 4, *p;
++    uint32_t next = words[3], scalar = s->scalar ? s->scalar : next++;
++    uint32_t input_ptr = s->input_ptr ? s->input_ptr : next++;
++    uint32_t output_ptr = s->output_ptr ? s->output_ptr : next++;
++    uint32_t input = next++, output = next++, row = next++, array = next++, length = next++;
++    uint32_t mask = next++, data = next++, components = next, function = 0;
++    uint32_t *buf, *dst, n, i, extra, component;
++    bool decorated = false, declared = false;
++    SpvOp op;
++
++    next += 4;
++    /* At most 20 extra words per access chain and seven per vertex return. */
++    if (!(buf = vkd3d_malloc(s->code->size + sizeof(uint32_t) * (192 + 24 * s->reads + 8 * s->returns))))
++        return NULL;
++    memcpy(buf, words, 20);
++    dst = buf + 5;
++#define IBV_EMIT(opcode, ...) do { \
++    const uint32_t operands[] = {__VA_ARGS__}; \
++    *dst++ = ((1u + ARRAY_SIZE(operands)) << 16) | SpvOp##opcode; \
++    memcpy(dst, operands, sizeof(operands)); dst += ARRAY_SIZE(operands); \
++} while (0)
++    if (s->vertex && !s->draw_cap)
++        IBV_EMIT(Capability, SpvCapabilityDrawParameters);
++
++    for (p = words + 5; p < end; p += n)
++    {
++        n = *p >> 16;
++        op = *p & 0xffff;
++        if (op == SpvOpEntryPoint)
++        {
++            extra = s->vertex && varying ? 2 : 1;
++            *dst++ = *p + (extra << 16);
++            memcpy(dst, p + 1, (n - 1) * 4);
++            dst += n - 1;
++            *dst++ = input;
++            if (extra == 2)
++                *dst++ = output;
++            continue;
++        }
++        if (!decorated && op >= SpvOpTypeVoid && op <= SpvOpTypeForwardPointer)
++        {
++            if (s->vertex)
++                IBV_EMIT(Decorate, input, SpvDecorationBuiltIn, SpvBuiltInDrawIndex);
++            if (varying)
++            {
++                IBV_EMIT(Decorate, s->vertex ? output : input, SpvDecorationFlat);
++                IBV_EMIT(Decorate, s->vertex ? output : input, SpvDecorationLocation, location);
++            }
++            if (s->reads)
++            {
++                for (i = 0; i < 4; i++)
++                    IBV_EMIT(MemberDecorate, row, i, SpvDecorationOffset, 4 * i);
++                IBV_EMIT(Decorate, array, SpvDecorationArrayStride, 16);
++                IBV_EMIT(MemberDecorate, s->block, s->members, SpvDecorationOffset, 256);
++                IBV_EMIT(MemberDecorate, s->block, s->members + 1, SpvDecorationOffset, VKD3D_IBV_HEADER);
++            }
++            decorated = true;
++        }
++        if (s->reads && op == SpvOpTypeStruct && p[1] == s->block)
++        {
++            IBV_EMIT(TypeStruct, row, scalar, scalar, scalar, scalar);
++            IBV_EMIT(Constant, scalar, length, batch);
++            IBV_EMIT(TypeArray, array, row, length);
++            IBV_EMIT(Constant, scalar, mask, s->members);
++            IBV_EMIT(Constant, scalar, data, s->members + 1);
++            for (i = 0; i < 4; i++)
++                IBV_EMIT(Constant, scalar, components + i, i);
++            *dst++ = *p + (2u << 16);
++            memcpy(dst, p + 1, (n - 1) * 4);
++            dst += n - 1;
++            *dst++ = scalar;
++            *dst++ = array;
++            continue;
++        }
++        if (op == SpvOpFunction)
++        {
++            function = p[2];
++            if (!declared)
++            {
++                if (!s->scalar)
++                    IBV_EMIT(TypeInt, scalar, 32, 0);
++                if (!s->input_ptr)
++                    IBV_EMIT(TypePointer, input_ptr, SpvStorageClassInput, scalar);
++                if (s->vertex && varying && !s->output_ptr)
++                    IBV_EMIT(TypePointer, output_ptr, SpvStorageClassOutput, scalar);
++                IBV_EMIT(Variable, input_ptr, input, SpvStorageClassInput);
++                if (s->vertex && varying)
++                    IBV_EMIT(Variable, output_ptr, output, SpvStorageClassOutput);
++                declared = true;
++            }
++        }
++        if (s->vertex && varying && op == SpvOpReturn && function == s->entry)
++        {
++            IBV_EMIT(Load, scalar, next, input);
++            IBV_EMIT(Store, output, next);
++            next++;
++        }
++        if (s->reads && (op == SpvOpAccessChain || op == SpvOpInBoundsAccessChain) && p[3] == s->root &&
++                (component = s->ids[p[4]].value - s->first) < 4)
++        {
++            IBV_EMIT(AccessChain, p[1], next, s->root, mask);
++            IBV_EMIT(Load, scalar, next + 1, next);
++            IBV_EMIT(Load, scalar, next + 2, input);
++            IBV_EMIT(BitwiseAnd, scalar, next + 3, next + 1, next + 2);
++            IBV_EMIT(AccessChain, p[1], p[2], s->root, data, next + 3, components + component);
++            next += 4;
++            continue;
++        }
++        memcpy(dst, p, n * 4);
++        dst += n;
++    }
++#undef IBV_EMIT
++    buf[3] = next;
++    *size = (dst - buf) * 4;
++    return buf;
++}
++
++static void vkd3d_ibv_specialize(struct d3d12_pipeline_state *state)
++{
++    const VkPhysicalDeviceLimits *limits = &state->device->vk_info.device_limits;
++    struct d3d12_graphics_pipeline_state *g = &state->graphics;
++    struct vkd3d_ibv_stage vs = {0}, ps = {0};
++    uint32_t *v = NULL, *f = NULL, i, location, count;
++    uint32_t batch = state->device->meta_ops.indirect_root.ibv_batch;
++    size_t vsize, fsize;
++
++    for (i = 0; i < g->stage_count; i++)
++    {
++        bool vertex = g->cached_desc.bytecode_stages[i] == VK_SHADER_STAGE_VERTEX_BIT;
++        if (!vkd3d_ibv_analyze(vertex ? &vs : &ps, &g->code[i], state->root_signature, vertex))
++            goto done;
++    }
++    if (!vs.code)
++        goto done;
++    g->indirect_ps = !!ps.reads;
++    g->indirect_vs = !!vs.reads;
++    count = min(32u, min(limits->maxVertexOutputComponents, limits->maxFragmentInputComponents) / 4);
++    for (location = 0; location < count && ((vs.locations | ps.locations) & (1u << location)); location++)
++        ;
++    if (ps.reads && location == count)
++        goto done;
++
++    if ((vs.reads || ps.reads) && !(v = vkd3d_ibv_rewrite(&vs, !!ps.reads, location, batch, &vsize)))
++        goto done;
++    if (ps.reads && !(f = vkd3d_ibv_rewrite(&ps, true, location, batch, &fsize)))
++    {
++        vkd3d_free(v);
++        goto done;
++    }
++    if (v)
++    {
++        vkd3d_shader_free_shader_code(vs.code);
++        vs.code->code = v;
++        vs.code->size = vsize;
++    }
++    if (f)
++    {
++        vkd3d_shader_free_shader_code(ps.code);
++        ps.code->code = f;
++        ps.code->size = fsize;
++    }
++    g->indirect_multi = true;
++done:
++    vkd3d_free(vs.ids);
++    vkd3d_free(ps.ids);
++}
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index ef0bb4646fa42c30a25aa436eb430122f161baa3..512f323cca37c3a0c49f5d0882c3a873782ca916 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -1142,6 +1142,45 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
+     return hr;
+ }
+ 
++/* Track whole non-sparse VkBuffers, including heaps used by placed buffers.
++ * Never publish internal scratch, sparse mappings or special-purpose buffers. */
++static void vkd3d_track_indirect_range(struct vkd3d_va_map *map,
++        const struct vkd3d_unique_resource *res, bool add)
++{
++    size_t lo = 0, hi, mid;
++
++    pthread_mutex_lock(&map->mutex);
++    hi = map->indirect_count;
++    while (lo < hi)
++    {
++        mid = (lo + hi) / 2;
++        if (map->indirect_ranges[mid].base < res->va)
++            lo = mid + 1;
++        else
++            hi = mid;
++    }
++
++    if (add)
++    {
++        if (vkd3d_array_reserve((void **)&map->indirect_ranges, &map->indirect_size,
++                map->indirect_count + 1, sizeof(*map->indirect_ranges)))
++        {
++            memmove(&map->indirect_ranges[lo + 1], &map->indirect_ranges[lo],
++                    (map->indirect_count - lo) * sizeof(*map->indirect_ranges));
++            map->indirect_ranges[lo].base = res->va;
++            map->indirect_ranges[lo].size = res->size;
++            map->indirect_count++;
++        }
++    }
++    else if (lo < map->indirect_count && map->indirect_ranges[lo].base == res->va)
++    {
++        map->indirect_count--;
++        memmove(&map->indirect_ranges[lo], &map->indirect_ranges[lo + 1],
++                (map->indirect_count - lo) * sizeof(*map->indirect_ranges));
++    }
++    pthread_mutex_unlock(&map->mutex);
++}
++
+ static HRESULT vkd3d_allocation_assign_gpu_address(struct vkd3d_memory_allocation *allocation,
+         struct d3d12_device *device, struct vkd3d_memory_allocator *allocator)
+ {
+@@ -1155,7 +1194,11 @@ static HRESULT vkd3d_allocation_assign_gpu_address(struct vkd3d_memory_allocatio
+ 
+     /* Internal scratch buffers are not visible to application so we never have to map it back to VkBuffer. */
+     if (!(allocation->flags & VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH))
++    {
+         vkd3d_va_map_insert(&allocator->va_map, &allocation->resource);
++        if (device->meta_ops.indirect_root.vk_ibv_pipeline && !allocation->explicit_global_buffer_usage)
++            vkd3d_track_indirect_range(&allocator->va_map, &allocation->resource, true);
++    }
+     return S_OK;
+ }
+ 
+@@ -1243,6 +1286,8 @@ static void vkd3d_memory_allocation_free(const struct vkd3d_memory_allocation *a
+     if ((allocation->flags & VKD3D_ALLOCATION_FLAG_GPU_ADDRESS) && allocation->resource.va &&
+             !(allocation->flags & VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH))
+     {
++        if (device->meta_ops.indirect_root.vk_ibv_pipeline && !allocation->explicit_global_buffer_usage)
++            vkd3d_track_indirect_range(&allocator->va_map, &allocation->resource, false);
+         vkd3d_va_map_remove(&allocator->va_map, &allocation->resource);
+     }
+ 
+@@ -1340,6 +1385,15 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+         VK_CALL(vkGetBufferMemoryRequirements(device->vk_device,
+                 allocation->resource.vk_buffer, &memory_requirements));
+ 
++        /* A bounded scratch pool reserved exactly this many bytes. Check
++         * driver padding before allocating memory, even transiently. */
++        if ((info->flags & VKD3D_ALLOCATION_FLAG_EXACT_SIZE) &&
++                memory_requirements.size > info->memory_requirements.size)
++        {
++            VK_CALL(vkDestroyBuffer(device->vk_device, allocation->resource.vk_buffer, NULL));
++            return E_INVALIDARG;
++        }
++
+         memory_requirements.memoryTypeBits &= info->memory_requirements.memoryTypeBits;
+ 
+         if (vkd3d_address_binding_tracker_active(&device->address_binding_tracker))
+diff --git a/libs/vkd3d/meson.build b/libs/vkd3d/meson.build
+index 477b366332a33f8c7a5e0d0d9edbb44585403017..e9a0ef658e4b129991fd43800609c55b816d5955 100644
+--- a/libs/vkd3d/meson.build
++++ b/libs/vkd3d/meson.build
+@@ -35,6 +35,8 @@ vkd3d_shaders =[
+   'shaders/cs_execute_indirect_patch.comp',
+   'shaders/cs_execute_indirect_patch_debug_ring.comp',
+   'shaders/cs_execute_indirect_multi_dispatch.comp',
++  'shaders/cs_execute_indirect_root.comp',
++  'shaders/cs_execute_indirect_ibv.comp',
+ 
+   'shaders/cs_sampler_feedback_decode_buffer_min_mip.comp',
+   'shaders/fs_sampler_feedback_decode_image_min_mip.frag',
+diff --git a/libs/vkd3d/meta.c b/libs/vkd3d/meta.c
+index 770efda3c36e405fc7177051ed63afb82b7cd9bc..ee7cba6a2c132eff9b93289172cc5ac01d415b71 100644
+--- a/libs/vkd3d/meta.c
++++ b/libs/vkd3d/meta.c
+@@ -2225,6 +2225,50 @@ void vkd3d_meta_get_workgraph_complete_compaction_pipeline(struct vkd3d_meta_ops
+     info->vk_pipeline = meta_ops->workgraph.vk_complete_compaction_pipeline;
+ }
+ 
++static void vkd3d_indirect_root_ops_init(struct vkd3d_indirect_root_ops *ops, struct d3d12_device *device)
++{
++    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct vkd3d_ibv_args)};
++    VkPipelineLayout layout;
++    VkPipeline pipeline;
++    char env[16];
++    VkResult vr;
++
++    if (!vkd3d_get_env_var("VKD3D_INDIRECT_ROOT", env, sizeof(env)) || strcmp(env, "1"))
++        return;
++
++    /* Native DGC layouts require push constants. Never replace them with a UBO. */
++    if (device->device_info.device_generated_commands_features.deviceGeneratedCommands)
++    {
++        FIXME("EI mode=2\n");
++        return;
++    }
++
++    ops->requested = true;
++    if ((vr = vkd3d_meta_create_pipeline_layout(device, 0, NULL, 1, &range, &layout)) >= 0)
++    {
++        ops->vk_layout = layout;
++        if ((vr = vkd3d_meta_create_compute_pipeline(device, sizeof(cs_execute_indirect_root),
++                cs_execute_indirect_root, layout, NULL, true, NULL, &pipeline)) >= 0)
++            ops->vk_pipeline = pipeline;
++    }
++
++    if (ops->vk_pipeline && device->device_info.features2.features.shaderInt64 &&
++            device->device_info.features2.features.multiDrawIndirect &&
++            device->device_info.vulkan_1_2_features.drawIndirectCount &&
++            device->vk_info.device_limits.maxComputeWorkGroupCount[0] >= VKD3D_IBV_BATCH &&
++            device->vk_info.device_limits.maxUniformBufferRange >= VKD3D_IBV_HEADER + 16 * VKD3D_IBV_BATCH &&
++            device->vk_info.device_limits.maxDrawIndirectCount >= VKD3D_IBV_BATCH &&
++            (vr = vkd3d_meta_create_compute_pipeline(device, sizeof(cs_execute_indirect_ibv),
++            cs_execute_indirect_ibv, layout, NULL, true, NULL, &pipeline)) >= 0)
++    {
++        ops->vk_ibv_pipeline = pipeline;
++        ops->ibv_batch = VKD3D_IBV_BATCH;
++    }
++
++    FIXME("EI mode=%u result=%d db=%u ibv=%u batch=%u\n", !!ops->vk_pipeline, vr,
++            d3d12_device_uses_descriptor_buffers(device), !!ops->vk_ibv_pipeline, ops->ibv_batch);
++}
++
+ HRESULT vkd3d_meta_ops_init(struct vkd3d_meta_ops *meta_ops, struct d3d12_device *device)
+ {
+     HRESULT hr;
+@@ -2268,6 +2312,7 @@ HRESULT vkd3d_meta_ops_init(struct vkd3d_meta_ops *meta_ops, struct d3d12_device
+     if (FAILED(hr = vkd3d_workgraph_ops_init(&meta_ops->workgraph, device)))
+         goto fail_workgraphs;
+ 
++    vkd3d_indirect_root_ops_init(&meta_ops->indirect_root, device);
+     return S_OK;
+ 
+ fail_workgraphs:
+@@ -2298,6 +2343,15 @@ fail_common:
+ 
+ HRESULT vkd3d_meta_ops_cleanup(struct vkd3d_meta_ops *meta_ops, struct d3d12_device *device)
+ {
++    const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
++
++    vkd3d_ibv_report(&meta_ops->indirect_root.totals, true);
++    if (meta_ops->indirect_root.vk_layout)
++    {
++        VK_CALL(vkDestroyPipeline(device->vk_device, meta_ops->indirect_root.vk_ibv_pipeline, NULL));
++        VK_CALL(vkDestroyPipeline(device->vk_device, meta_ops->indirect_root.vk_pipeline, NULL));
++        VK_CALL(vkDestroyPipelineLayout(device->vk_device, meta_ops->indirect_root.vk_layout, NULL));
++    }
+     vkd3d_workgraph_ops_cleanup(&meta_ops->workgraph, device);
+     vkd3d_sampler_feedback_ops_cleanup(&meta_ops->sampler_feedback, device);
+     vkd3d_dstorage_ops_cleanup(&meta_ops->dstorage, device);
+diff --git a/libs/vkd3d/shaders/cs_execute_indirect_ibv.comp b/libs/vkd3d/shaders/cs_execute_indirect_ibv.comp
+new file mode 100644
+index 0000000000000000000000000000000000000000..8578bc9bc53eaddfda1da399af61546d901c60f9
+--- /dev/null
++++ b/libs/vkd3d/shaders/cs_execute_indirect_ibv.comp
+@@ -0,0 +1,197 @@
++#version 450
++#extension GL_EXT_buffer_reference : require
++#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
++
++layout(local_size_x = 64) in;
++layout(buffer_reference_align = 4, std430, buffer_reference) readonly buffer Words { uint w[]; };
++layout(buffer_reference_align = 8, std430, buffer_reference) readonly buffer Bases { u64vec2 ranges[]; };
++layout(buffer_reference_align = 4, std430, buffer_reference) buffer OutputData { uint w[]; };
++
++layout(push_constant) uniform Registers
++{
++    Words args;
++    Words counter;
++    Words inherited;
++    Bases bases;
++    OutputData result;
++    OutputData indices;
++    uint maximum;
++    uint range_count;
++    uint capacity;
++    uint actions_offset;
++    uint roots_offset;
++    uint first;
++    uint window;
++    uint setup;
++};
++
++// Each UBO contains an inherited block, mask and uint4 array.
++shared uint dst, index_length, shift, wide;
++shared uint64_t src;
++
++// One setup group per ordered window. Only read formats inside the live
++// prefix. Two exclusive count words select the index type without sorting.
++// Header: 16 stats, two counts, dispatch XYZ at 20, base bitset at 32.
++void setup_window()
++{
++    uint lane = gl_LocalInvocationID.x;
++    uint raw = counter.w[0];
++    uint total = min(maximum, raw);
++    uint count = min(window, total - min(total, first));
++    if (lane == 0u)
++        wide = 0u;
++    if (first == 0u)
++    {
++        for (uint i = 32u + lane; i < actions_offset; i += 64u)
++            result.w[i] = 0u;
++        if (lane == 0u)
++        {
++            result.w[0] = raw;
++            result.w[1] = total;
++            for (uint i = 2u; i < 16u; i++)
++                result.w[i] = 0u;
++            result.w[12] = maximum;
++        }
++    }
++    result.w[roots_offset + lane] = inherited.w[lane];
++    barrier();
++    for (uint i = lane; i < count; i += 64u)
++        if (args.w[13u * (first + i) + 3u] != 57u)
++            atomicOr(wide, 1u);
++    barrier();
++    if (lane == 0u)
++    {
++        result.w[roots_offset + 64u] = 0xffffffffu;
++        result.w[13] = 0u;
++        result.w[16] = wide == 0u ? count : 0u;
++        result.w[17] = wide != 0u ? count : 0u;
++        result.w[20] = count;
++        result.w[21] = 1u;
++        result.w[22] = 1u;
++    }
++}
++
++// Reserve whole draws in DWORDs. Odd R16 lengths get a private padding half.
++uint reserve_indices(uint n)
++{
++    uint pos = atomicAdd(result.w[13], 0u);
++    while (n <= capacity - pos)
++    {
++        uint prev = atomicCompSwap(result.w[13], pos, pos + n);
++        if (prev == pos)
++            return pos;
++        pos = prev;
++    }
++    return capacity;
++}
++
++// Return 0 for success or the corresponding rejection counter.
++uint prepare(uint a)
++{
++    uint64_t va = uint64_t(args.w[a]) | (uint64_t(args.w[a + 1u]) << 32);
++    uint bytes = args.w[a + 2u], fmt = args.w[a + 3u];
++    uint n = args.w[a + 8u], start = args.w[a + 10u];
++    uint lo = 0u, hi = range_count;
++    if (fmt != 57u && fmt != 42u)
++        return 4u;
++    shift = fmt == 57u ? 1u : 2u;
++    atomicAdd(result.w[shift + 1u], 1u);
++
++    while (lo < hi)
++    {
++        uint mid = (lo + hi) / 2u;
++        if (bases.ranges[mid].x <= va)
++            lo = mid + 1u;
++        else
++            hi = mid;
++    }
++    if (lo == 0u)
++        return 5u;
++    uint base_id = lo - 1u;
++    u64vec2 r = bases.ranges[base_id];
++    uint64_t delta = va - r.x;
++    if (delta >= r.y || bytes > r.y - delta)
++        return 5u;
++
++    uint bit = 1u << (base_id & 31u);
++    if ((atomicOr(result.w[32u + base_id / 32u], bit) & bit) == 0u)
++        atomicAdd(result.w[9], 1u);
++
++    uint available = bytes >> shift;
++    if ((uint(va) & ((1u << shift) - 1u)) != 0u || start > available || n > available - start)
++        return 6u;
++    if (n == 0u || args.w[a + 9u] == 0u)
++        return 8u;
++
++    // R16 uses aligned word loads. Both edge words must be inside the VkBuffer.
++    src = va + (start << shift);
++    uint64_t end = src + (n << shift);
++    if ((src & ~uint64_t(3)) < r.x || ((end + 3ul) & ~uint64_t(3)) - r.x > r.y)
++        return 6u;
++    wide = result.w[17] != 0u ? 1u : 0u;
++    if (wide == 0u && shift != 1u)
++        return 6u;
++    uint words = wide != 0u ? n : (n + 1u) >> 1u;
++    dst = reserve_indices(words);
++    if (dst == capacity)
++        return 7u;
++    atomicMax(result.w[15], dst + words);
++    atomicAdd(result.w[10], n);
++    if (wide == 0u)
++        atomicAdd(result.w[14], n);
++    index_length = n;
++    return 0u;
++}
++
++void main()
++{
++    uint id = gl_WorkGroupID.x, lane = gl_LocalInvocationID.x;
++    if (setup != 0u)
++    {
++        setup_window();
++        return;
++    }
++    uint a = (first + id) * 13u;
++    if (lane == 0u)
++    {
++        index_length = 0u;
++        uint reason = prepare(a);
++        atomicAdd(result.w[reason == 0u ? 11u : reason], 1u);
++        uint draw = actions_offset + 5u * id;
++        for (uint j = 0u; j < 5u; j++)
++            result.w[draw + j] = reason != 0u ? 0u :
++                    (j == 2u ? (wide != 0u ? dst : 2u * dst) : args.w[a + 8u + j]);
++        for (uint j = 0u; j < 4u; j++)
++            result.w[roots_offset + 68u + 4u * id + j] = reason != 0u ? 0u : args.w[a + 4u + j];
++    }
++    barrier();
++    if (index_length == 0u)
++        return;
++
++    // Aligned pairs pass through unchanged. For a high-half start the next
++    // word is needed only if a second index exists. Both edges were checked.
++    if (wide == 0u)
++    {
++        Words input_words = Words(src & ~uint64_t(3));
++        for (uint i = lane; i < (index_length + 1u) / 2u; i += 64u)
++        {
++            uint value = input_words.w[i];
++            if ((uint(src) & 2u) != 0u)
++            {
++                value >>= 16u;
++                if (2u * i + 1u < index_length)
++                    value |= input_words.w[i + 1u] << 16u;
++            }
++            indices.w[dst + i] = value;
++        }
++    }
++    else
++    {
++        for (uint i = lane; i < index_length; i += 64u)
++        {
++            uint64_t address = src + (i << shift);
++            uint value = Words(address & ~uint64_t(3)).w[0];
++            indices.w[dst + i] = shift == 1u ? (value >> ((uint(address) & 2u) * 8u)) & 65535u : value;
++        }
++    }
++}
+diff --git a/libs/vkd3d/shaders/cs_execute_indirect_root.comp b/libs/vkd3d/shaders/cs_execute_indirect_root.comp
+new file mode 100644
+index 0000000000000000000000000000000000000000..be0b5cb67bbb6890c4c246f4da279e5b01b4895b
+--- /dev/null
++++ b/libs/vkd3d/shaders/cs_execute_indirect_root.comp
+@@ -0,0 +1,66 @@
++#version 450
++#extension GL_EXT_buffer_reference : require
++
++// One workgroup per CPU-bounded command. Never follow a VA from its payload.
++layout(local_size_x = 64) in;
++
++layout(buffer_reference_align = 4, std430, buffer_reference) readonly buffer InputWords
++{
++    uint words[];
++};
++
++layout(buffer_reference_align = 4, std430, buffer_reference) writeonly buffer OutputWords
++{
++    uint words[];
++};
++
++layout(push_constant) uniform Registers
++{
++    InputWords args;
++    InputWords count_buffer;
++    InputWords root_template;
++    OutputWords result_buffer;
++    uint stride_words;
++    uint action_offset_words;
++    uint action_words;
++    uint actions_base_words;
++};
++
++void main()
++{
++    uint cmd = gl_WorkGroupID.x;
++    uint lane = gl_LocalInvocationID.x;
++    uint base = cmd * stride_words;
++    uint duplicate = action_words >> 8;
++    uint words = action_words & 255u;
++    uint row = (duplicate != 0u ? 128u : 64u) * cmd;
++    uint root = 0u;
++    uint action = 0u;
++
++    // Mask the whole record, including addresses, without reading unused input.
++    if (cmd < count_buffer.words[0])
++    {
++        uint src = root_template.words[lane];
++        if (src == 0xffffffffu)
++            root = root_template.words[64u + lane];
++        else if (src == 0xfffffffeu)
++            root = cmd;
++        else
++            root = args.words[base + src];
++
++        if (lane < words)
++            action = args.words[base + action_offset_words + lane];
++    }
++
++    result_buffer.words[row + lane] = root;
++    if (duplicate != 0u)
++    {
++        if (lane == 0u)
++            result_buffer.words[row + 64u] = 0u;
++        uint component = lane + 1u - duplicate;
++        if (component < 4u)
++            result_buffer.words[row + 68u + component] = root;
++    }
++    if (lane < words)
++        result_buffer.words[actions_base_words + cmd * words + lane] = action;
++}
+diff --git a/libs/vkd3d/state.c b/libs/vkd3d/state.c
+index ce7f54ec28ce0cea042c007f59a462174e8e4468..32fb99e9836028464d8a9810ec9f63f2581297ef 100644
+--- a/libs/vkd3d/state.c
++++ b/libs/vkd3d/state.c
+@@ -1484,8 +1484,12 @@ static HRESULT d3d12_root_signature_init_global(struct d3d12_root_signature *roo
+             &push_constant_range)))
+         return hr;
+ 
+-    /* If we cannot contain the push constants, fall back to push UBO everywhere. */
+-    if (push_constant_range.size > vk_device_properties->limits.maxPushConstantsSize)
++    /* Command signatures can arrive after PSO compilation. Select the shader ABI here
++     * for global signatures with constants or raw VAs (the region before table offsets). */
++    root_signature->indirect_ubo = push_constant_range.size <= vk_device_properties->limits.maxPushConstantsSize &&
++            device->meta_ops.indirect_root.vk_pipeline && root_signature->descriptor_table_offset &&
++            info.push_descriptor_count < device->device_info.push_descriptor_properties.maxPushDescriptors;
++    if (push_constant_range.size > vk_device_properties->limits.maxPushConstantsSize || root_signature->indirect_ubo)
+         d3d12_root_signature_add_common_flags(root_signature, VKD3D_ROOT_SIGNATURE_USE_PUSH_CONSTANT_UNIFORM_BLOCK);
+ 
+     d3d12_root_signature_init_extra_bindings(root_signature, &info);
+@@ -4453,6 +4457,18 @@ static void d3d12_pipeline_state_graphics_load_spirv_from_cached_state(
+     }
+ }
+ 
++#include "indirect_spirv.h"
++
++static HRESULT d3d12_pipeline_state_setup_graphics_stage(struct d3d12_pipeline_state *state,
++        struct d3d12_device *device, unsigned int i)
++{
++    struct d3d12_graphics_pipeline_state *graphics = &state->graphics;
++
++    return vkd3d_setup_shader_stage(state, device, &graphics->stages[i],
++            graphics->cached_desc.bytecode_stages[i], NULL,
++            &graphics->identifier_create_infos[i], &graphics->code[i]);
++}
++
+ static HRESULT d3d12_pipeline_state_graphics_create_shader_stages(
+         struct d3d12_pipeline_state *state, struct d3d12_device *device,
+         const struct d3d12_pipeline_state_desc *desc)
+@@ -4489,14 +4505,20 @@ static HRESULT d3d12_pipeline_state_graphics_create_shader_stages(
+             }
+         }
+ 
+-        if (FAILED(hr = vkd3d_setup_shader_stage(state, device,
+-                &graphics->stages[i],
+-                graphics->cached_desc.bytecode_stages[i],
+-                NULL, &graphics->identifier_create_infos[i],
+-                &graphics->code[i])))
++        if (!graphics->indirect_multi && FAILED(hr = d3d12_pipeline_state_setup_graphics_stage(state, device, i)))
+             return hr;
+     }
+ 
++    /* Both sides of the flat varying must be known before creating either module. */
++    if (graphics->indirect_multi)
++    {
++        graphics->indirect_multi = false;
++        vkd3d_ibv_specialize(state);
++        for (i = 0; i < graphics->stage_count; i++)
++            if (FAILED(hr = d3d12_pipeline_state_setup_graphics_stage(state, device, i)))
++                return hr;
++    }
++
+     return S_OK;
+ }
+ 
+@@ -5587,7 +5609,18 @@ static HRESULT d3d12_pipeline_state_init_graphics_spirv(struct d3d12_pipeline_st
+     struct d3d12_device *device = state->device;
+     HRESULT hr;
+ 
+-    d3d12_pipeline_state_graphics_load_spirv_from_cached_state(state, device, desc, cached_pso);
++    /* Module identifiers alone cannot tell us which stages read parameter zero.
++     * Always link candidates from fresh code, including on a warm cache. */
++    if (device->meta_ops.indirect_root.vk_ibv_pipeline && state->root_signature->parameter_count &&
++            state->root_signature->parameters[0].parameter_type == D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS &&
++            state->root_signature->parameters[0].constant.constant_count >= 4 &&
++            (state->root_signature->graphics.flags & VKD3D_ROOT_SIGNATURE_USE_PUSH_CONSTANT_UNIFORM_BLOCK) &&
++            (state->graphics.stage_flags & VK_SHADER_STAGE_VERTEX_BIT) &&
++            !(state->graphics.stage_flags & ~(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)) &&
++            !state->graphics.cached_desc.xfb_info)
++        state->graphics.indirect_multi = true;
++    else
++        d3d12_pipeline_state_graphics_load_spirv_from_cached_state(state, device, desc, cached_pso);
+     if (FAILED(hr = d3d12_pipeline_state_graphics_create_shader_stages(state, device, desc)))
+         return hr;
+ 
+diff --git a/libs/vkd3d/va_map.c b/libs/vkd3d/va_map.c
+index d471977d7495a8b7b98105cf551fce172c0c2cf7..eceeb72b9171687f282e7a801151311052b20fc9 100644
+--- a/libs/vkd3d/va_map.c
++++ b/libs/vkd3d/va_map.c
+@@ -385,6 +385,7 @@ void vkd3d_va_map_cleanup(struct vkd3d_va_map *va_map)
+ {
+     vkd3d_va_map_cleanup_tree(&va_map->va_tree);
+     pthread_mutex_destroy(&va_map->mutex);
++    vkd3d_free(va_map->indirect_ranges);
+     vkd3d_free(va_map->small_entries);
+ }
+ 
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 63154f9d394f5724ec575acf43b78ac0a432b48e..cc139e0ee898fdae078954fc51e5c09773a89c74 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -363,6 +363,10 @@ struct vkd3d_va_map
+ {
+     struct vkd3d_va_tree va_tree;
+ 
++    /* Sorted global buffer ranges, snapshotted for the optional IBV gather. */
++    struct vkd3d_va_range *indirect_ranges;
++    size_t indirect_count, indirect_size;
++
+     pthread_mutex_t mutex;
+ 
+     struct vkd3d_unique_resource **small_entries;
+@@ -754,6 +758,7 @@ enum vkd3d_allocation_flag
+      * and we do not consume space in the VA map. */
+     VKD3D_ALLOCATION_FLAG_INTERNAL_SCRATCH  = (1u << 6),
+     VKD3D_ALLOCATION_FLAG_ALLOW_IMAGE_SUBALLOCATION  = (1u << 7),
++    VKD3D_ALLOCATION_FLAG_EXACT_SIZE        = (1u << 8),
+ };
+ 
+ #define VKD3D_MEMORY_CHUNK_SIZE (VKD3D_VA_BLOCK_SIZE * 8)
+@@ -1893,6 +1898,7 @@ struct d3d12_root_signature
+     vkd3d_shader_hash_t layout_compatibility_hash;
+ 
+     struct d3d12_bind_point_layout graphics, mesh, compute, raygen;
++    bool indirect_ubo;
+     VkDescriptorSetLayout vk_sampler_descriptor_layout;
+     VkDescriptorSetLayout vk_root_descriptor_layout;
+ 
+@@ -2169,8 +2175,47 @@ struct d3d12_graphics_pipeline_state_cached_desc
+     uint32_t patch_location_offset;
+ };
+ 
++/* Byte 256 holds the DrawIndex mask, byte 272 begins the per-draw uint4s.
++ * One ordered window fits in a 64 KiB UBO on both workspace paths. */
++#define VKD3D_IBV_MAX 262144u
++#define VKD3D_IBV_BATCH 2048u
++#define VKD3D_IBV_PRIVATE_BATCH 256u
++#define VKD3D_IBV_OUTPUT (128u << 10)
++#define VKD3D_IBV_SHARED (64u << 20)
++#define VKD3D_IBV_PRIVATE (8u << 20)
++#define VKD3D_INDIRECT_BUDGET (120u << 20)
++#define VKD3D_IBV_BASES 8192u
++#define VKD3D_IBV_HEADER 272u
++#define VKD3D_IBV_WORDS(size) (((size) - VKD3D_IBV_OUTPUT) / 4)
++#define VKD3D_IBV_SHIFT_MAX 3u
++#define VKD3D_IBV_QUIET (1u << 18)
++
++/* The shared workspace holds one window's indices. When a call comes close to
++ * filling it, later recordings use half as many commands per window, so the
++ * same scene needs about half the space and no more memory. The window grows
++ * back after a long run of calls that would fit twice over. */
++static inline uint32_t vkd3d_ibv_window_shift(uint32_t shift, uint32_t *quiet, uint32_t words, uint32_t full)
++{
++    const uint32_t capacity = VKD3D_IBV_WORDS(VKD3D_IBV_SHARED);
++
++    if (full || words > capacity - capacity / 8)
++    {
++        *quiet = 0;
++        return shift < VKD3D_IBV_SHIFT_MAX ? shift + 1 : shift;
++    }
++    if (!shift || words > capacity / 8 * 3)
++        *quiet = 0;
++    else if (++*quiet >= VKD3D_IBV_QUIET)
++    {
++        *quiet = 0;
++        return shift - 1;
++    }
++    return shift;
++}
++
+ struct d3d12_graphics_pipeline_state
+ {
++    bool indirect_multi, indirect_ps, indirect_vs;
+     struct vkd3d_shader_spec_info spec_info[VKD3D_MAX_SHADER_STAGES];
+     VkPipelineShaderStageCreateInfo stages[VKD3D_MAX_SHADER_STAGES];
+     struct vkd3d_shader_code code[VKD3D_MAX_SHADER_STAGES];
+@@ -2645,6 +2690,10 @@ struct d3d12_command_allocator
+     struct d3d12_command_allocator_command_pool primary_pool;
+     struct d3d12_command_allocator_command_pool fallback_pool;
+     struct d3d12_command_allocator_scratch_pool scratch_pools[VKD3D_SCRATCH_POOL_KIND_COUNT];
++    struct vkd3d_ibv_readbacks *indirect_readbacks;
++    struct vkd3d_indirect_block *indirect_blocks;
++    bool indirect_budget;
++    struct vkd3d_indirect_block *indirect_upload, *indirect_storage;
+ 
+     VkExtent3D transfer_granularity;
+ 
+@@ -3092,6 +3141,9 @@ struct d3d12_command_list_render_pass_suspend_resume
+ 
+ struct d3d12_command_list_sequence
+ {
++    struct vkd3d_scratch_allocation indirect_workspace, indirect_ranges;
++    uint32_t indirect_range_count, indirect_window, indirect_words;
++    bool indirect_drawing;
+     /* A command list can be split into multiple sequences of
+      * init -> command -> init -> command.
+      * This facilitates batching.
+@@ -3780,6 +3832,40 @@ enum vkd3d_patch_command_token
+     VKD3D_PATCH_COMMAND_INT_MAX = 0x7fffffff
+ };
+ 
++/* Stable numeric diagnostics. Entries from REFUSE_CAP onwards are refusals. */
++enum vkd3d_indirect_path
++{
++    VKD3D_INDIRECT_EMPTY,
++    VKD3D_INDIRECT_DGC,
++    VKD3D_INDIRECT_PLAIN,
++    VKD3D_INDIRECT_SKIP_OFFSET,
++    VKD3D_INDIRECT_ROOT,
++    VKD3D_INDIRECT_REFUSE_CAP,
++    VKD3D_INDIRECT_REFUSE_PREDICATION,
++    VKD3D_INDIRECT_REFUSE_VIEW,
++    VKD3D_INDIRECT_REFUSE_ACTION,
++    VKD3D_INDIRECT_REFUSE_LAYOUT,
++    VKD3D_INDIRECT_REFUSE_PARAMETER,
++    VKD3D_INDIRECT_REFUSE_DESCRIPTOR,
++    VKD3D_INDIRECT_REFUSE_RANGE,
++    VKD3D_INDIRECT_REFUSE_ALLOC,
++    VKD3D_INDIRECT_REFUSE_STATE,
++    VKD3D_INDIRECT_REFUSE_COUNT,
++    VKD3D_INDIRECT_REFUSE_META,
++    VKD3D_INDIRECT_REFUSE_PASS,
++    VKD3D_INDIRECT_REFUSE_SHADER,
++    VKD3D_INDIRECT_REFUSE_RESTART,
++    VKD3D_INDIRECT_REFUSE_BUDGET,
++    VKD3D_INDIRECT_PATH_COUNT,
++};
++
++struct vkd3d_indirect_stats
++{
++    uint64_t calls, sum, counted, refused;
++    uint64_t paths[VKD3D_INDIRECT_PATH_COUNT];
++    uint32_t peak;
++};
++
+ /* ID3D12CommandSignature */
+ struct d3d12_command_signature
+ {
+@@ -3788,6 +3874,9 @@ struct d3d12_command_signature
+ 
+     D3D12_COMMAND_SIGNATURE_DESC desc;
+     uint32_t argument_buffer_offset_for_command;
++    uint32_t indirect_id;
++    vkd3d_shader_hash_t indirect_root_hash;
++    struct vkd3d_indirect_stats indirect_stats;
+ 
+     /* Complex command signatures require some work to stamp out device generated commands. */
+     union
+@@ -4739,6 +4828,51 @@ struct vkd3d_multi_dispatch_indirect_info
+     VkPipeline vk_pipeline;
+ };
+ 
++struct vkd3d_ibv_args
++{
++    VkDeviceAddress input_va, count_va, root_va, ranges_va, output_va, indices_va;
++    uint32_t maximum, range_count, capacity, actions_offset, roots_offset, first, window, setup;
++};
++
++struct vkd3d_ibv_totals
++{
++    uint64_t calls, sum[13], vs, ps, dropped;
++    uint32_t peak, raw_peak, base_peak, word_peak;
++    uint64_t packed_indices, sample_ns, sample_calls, sample_indices;
++    uint64_t calls_per_sec, indices_per_sec;
++};
++
++void vkd3d_ibv_report(const struct vkd3d_ibv_totals *totals, bool final);
++
++struct vkd3d_indirect_pool
++{
++    struct vkd3d_indirect_block *idle, *shared;
++    uint64_t resident, active, high_water, created, reused, budget_hits, failures;
++};
++
++struct vkd3d_indirect_root_ops
++{
++    struct vkd3d_indirect_pool pool;
++    struct vkd3d_ibv_totals totals;
++    VkPipeline vk_ibv_pipeline;
++    uint32_t ibv_batch, window_shift, window_quiet;
++    bool requested;
++    VkPipelineLayout vk_layout;
++    VkPipeline vk_pipeline;
++};
++
++struct vkd3d_indirect_root_args
++{
++    VkDeviceAddress input_va;
++    VkDeviceAddress count_va;
++    VkDeviceAddress template_va;
++    VkDeviceAddress output_va;
++    uint32_t stride_words;
++    uint32_t action_offset_words;
++    uint32_t action_words;
++    uint32_t actions_base_words;
++};
++
+ struct vkd3d_multi_dispatch_indirect_args
+ {
+     VkDeviceAddress indirect_va;
+@@ -4920,6 +5054,7 @@ struct vkd3d_meta_ops
+     struct vkd3d_predicate_ops predicate;
+     struct vkd3d_execute_indirect_ops execute_indirect;
+     struct vkd3d_multi_dispatch_indirect_ops multi_dispatch_indirect;
++    struct vkd3d_indirect_root_ops indirect_root;
+     struct vkd3d_dstorage_ops dstorage;
+     struct vkd3d_sampler_feedback_resolve_ops sampler_feedback;
+     struct vkd3d_workgraph_indirect_ops workgraph;
+@@ -5666,6 +5801,11 @@ static inline struct d3d12_device *impl_from_ID3D12Device(d3d12_device_iface *if
+ 
+ bool d3d12_device_validate_shader_meta(struct d3d12_device *device, const struct vkd3d_shader_meta *meta);
+ 
++bool d3d12_indirect_allocate(struct d3d12_command_allocator *allocator, bool upload,
++        uint32_t size, uint32_t alignment, struct vkd3d_scratch_allocation *out);
++bool d3d12_indirect_workspace(struct d3d12_command_list *list);
++void d3d12_indirect_retire(struct d3d12_command_allocator *allocator);
++void d3d12_indirect_pool_report(struct d3d12_device *device);
+ HRESULT d3d12_device_get_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+         VkDeviceSize min_size, uint32_t memory_types, struct vkd3d_scratch_buffer *scratch);
+ void d3d12_device_return_scratch_buffer(struct d3d12_device *device, enum vkd3d_scratch_pool_kind kind,
+diff --git a/libs/vkd3d/vkd3d_shaders.h b/libs/vkd3d/vkd3d_shaders.h
+index ded6b46690b812637f84cf3f09ce239c6266e9e6..283ce2305403b750211fdc3aa1221cfa1eae30fd 100644
+--- a/libs/vkd3d/vkd3d_shaders.h
++++ b/libs/vkd3d/vkd3d_shaders.h
+@@ -50,6 +50,8 @@ enum vkd3d_meta_copy_mode
+ #include <cs_execute_indirect_patch.h>
+ #include <cs_execute_indirect_patch_debug_ring.h>
+ #include <cs_execute_indirect_multi_dispatch.h>
++#include <cs_execute_indirect_root.h>
++#include <cs_execute_indirect_ibv.h>
+ #include <vs_fullscreen_layer.h>
+ #include <vs_fullscreen.h>
+ #include <gs_fullscreen.h>
+diff --git a/tests/d3d12_command.c b/tests/d3d12_command.c
+index b771bb309f3beef7d6ddf7efe9ec497e0f32464b..52a72726307ab32a1a1e188cbef1b11275610dba 100644
+--- a/tests/d3d12_command.c
++++ b/tests/d3d12_command.c
+@@ -1468,7 +1468,7 @@ void test_execute_indirect_multi_dispatch_root_descriptors(void)
+     if (!init_compute_test_context(&context))
+         return;
+ 
+-    if (is_vkd3d_proton_device(context.device) &&
++    if (is_vkd3d_proton_device(context.device) && !test_indirect_root_enabled(context.device) &&
+         !is_vk_device_extension_supported(context.device, "VK_EXT_device_generated_commands"))
+     {
+         skip("DGC not supported.\n");
+@@ -1617,7 +1617,7 @@ void test_execute_indirect_multi_dispatch_root_constants(void)
+     if (!init_compute_test_context(&context))
+         return;
+ 
+-    if (is_vkd3d_proton_device(context.device) &&
++    if (is_vkd3d_proton_device(context.device) && !test_indirect_root_enabled(context.device) &&
+         !is_vk_device_extension_supported(context.device, "VK_EXT_device_generated_commands"))
+     {
+         skip("DGC not supported.\n");
+@@ -2359,6 +2359,198 @@ void test_execute_indirect_state_predication(void)
+     destroy_test_context(&context);
+ }
+ 
++void test_execute_indirect_ibv_root(void)
++{
++    enum { MAX_DRAWS = 88269, ACTIVE = 4081, TRIANGLES = 131071 };
++    static const D3D12_INDIRECT_ARGUMENT_DESC arguments[] =
++    {
++        { .Type = D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW },
++        { .Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT, .Constant = {0, 0, 4} },
++        { .Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED },
++    };
++    static const D3D12_COMMAND_SIGNATURE_DESC signature_desc = {52, 3, arguments, 0};
++    static const uint16_t indices16[] = {99, 0, 1, 2};
++    static const uint32_t indices32[] = {99, 99, 0, 1, 2};
++    static const uint32_t counts[] = {0, ACTIVE, UINT32_MAX, 3};
++    static const float black[4] = {0};
++    static const struct vec4 ordinary = {1, 2, 3, 4};
++    /* Additive blending makes every nonempty slot observable across windows.
++     * Blue starts with 2^25, -2^25, 1. Grouping by format would lose the 1
++     * to float rounding. A nonzero sentinel follows the GPU count. */
++    static const struct vec4 expected[] =
++    {
++        {2041, 2040, 3, ACTIVE}, {0, 0, 0, 0}, {1, 2, 3, 4}, {1, 1, 0, 2},
++    };
++    struct test_context_desc desc;
++    struct test_context context;
++    struct resource_readback rb;
++    D3D12_GRAPHICS_PIPELINE_STATE_DESC pso;
++    D3D12_RENDER_TARGET_BLEND_DESC *blend;
++    ID3D12GraphicsCommandList *list;
++    ID3D12CommandSignature *signature;
++    ID3D12Resource *ib16, *ib32, *args, *count;
++    D3D12_RECT rect = {0, 0, 1, 1};
++    static const struct vec4 volume = {TRIANGLES, TRIANGLES, TRIANGLES, 3 * TRIANGLES};
++    uint32_t *data, i, pass;
++    uint16_t *many;
++    HRESULT hr;
++
++#include "shaders/render_target/headers/ps_color.h"
++
++    memset(&desc, 0, sizeof(desc));
++    desc.rt_width = 4;
++    desc.rt_height = 1;
++    desc.rt_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
++    desc.no_root_signature = true;
++    if (!init_test_context(&context, &desc))
++        return;
++    if (!test_indirect_root_enabled(context.device))
++    {
++        skip("Requires the indirect root trial.\n");
++        destroy_test_context(&context);
++        return;
++    }
++
++    list = context.list;
++    context.root_signature = create_32bit_constants_root_signature(context.device, 0, 4, D3D12_SHADER_VISIBILITY_ALL);
++    init_pipeline_state_desc(&pso, context.root_signature, desc.rt_format, NULL, &ps_color_dxbc, NULL);
++    blend = &pso.BlendState.RenderTarget[0];
++    blend->BlendEnable = TRUE;
++    blend->SrcBlend = blend->DestBlend = D3D12_BLEND_ONE;
++    blend->SrcBlendAlpha = blend->DestBlendAlpha = D3D12_BLEND_ONE;
++    blend->BlendOp = blend->BlendOpAlpha = D3D12_BLEND_OP_ADD;
++    hr = ID3D12Device_CreateGraphicsPipelineState(context.device, &pso,
++            &IID_ID3D12PipelineState, (void **)&context.pipeline_state);
++    ok(hr == S_OK, "Failed to create PSO, hr %#x.\n", hr);
++    if (FAILED(hr))
++        goto done;
++    hr = ID3D12Device_CreateCommandSignature(context.device, &signature_desc,
++            context.root_signature, &IID_ID3D12CommandSignature, (void **)&signature);
++    ok(hr == S_OK, "Failed to create command signature, hr %#x.\n", hr);
++    if (FAILED(hr))
++        goto done;
++
++    /* 2 MiB each avoids the small-buffer suballocator. Pack DWORDs explicitly
++     * because a C array containing an aligned IBV would have stride 56. */
++    ib16 = create_upload_buffer(context.device, 2 * 1024 * 1024, NULL);
++    ib32 = create_upload_buffer(context.device, 2 * 1024 * 1024, NULL);
++    update_buffer_data(ib16, 0, sizeof(indices16), indices16);
++    update_buffer_data(ib32, 0, sizeof(indices32), indices32);
++    count = create_upload_buffer(context.device, sizeof(counts), counts);
++    data = calloc(1 + 13 * MAX_DRAWS, sizeof(*data));
++    for (i = 0; i <= ACTIVE; i++)
++    {
++        uint32_t *cmd = data + 1 + 13 * i;
++        D3D12_GPU_VIRTUAL_ADDRESS va = ID3D12Resource_GetGPUVirtualAddress(i & 1 ? ib32 : ib16);
++        struct vec4 color = {!(i & 1), i & 1, i >= 4079, 1};
++        if (i < 3)
++            color.z = !i ? 33554432.0f : i == 1 ? -33554432.0f : 1.0f;
++        if (i & 1)
++            va += 4;
++        memcpy(cmd, &va, sizeof(va));
++        cmd[2] = i & 1 ? 16 : 8;
++        cmd[3] = i & 1 ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R16_UINT;
++        memcpy(cmd + 4, &color, sizeof(color));
++        cmd[8] = 3;
++        cmd[9] = 1;
++        cmd[10] = 1;
++    }
++    args = create_upload_buffer(context.device, 4 + MAX_DRAWS * 52, data);
++    free(data);
++    ID3D12GraphicsCommandList_ClearRenderTargetView(list, context.rtv, black, 0, NULL);
++    ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &context.rtv, false, NULL);
++    ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, context.root_signature);
++    ID3D12GraphicsCommandList_SetPipelineState(list, context.pipeline_state);
++    ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++    ID3D12GraphicsCommandList_RSSetViewports(list, 1, &context.viewport);
++    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
++    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(list, 0, 4, &ordinary, 0);
++    ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, MAX_DRAWS, args, 4, count, 4);
++    rect.left++;
++    rect.right++;
++    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
++    ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
++    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(list, 0, 4, &ordinary, 0);
++    /* A null IB must not reuse the first valid triangle from gather scratch. */
++    ID3D12GraphicsCommandList_DrawIndexedInstanced(list, 3, 1, 0, 0, 0);
++    ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, 2, args, 4, count, 0);
++    ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
++    rect.left++;
++    rect.right++;
++    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
++    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(list, 0, 4, &ordinary, 0);
++    ID3D12GraphicsCommandList_DrawInstanced(list, 3, 1, 0, 0);
++    rect.left++;
++    rect.right++;
++    ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
++    ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, 2, args, 4, count, 8);
++    transition_resource_state(list, context.render_target, D3D12_RESOURCE_STATE_RENDER_TARGET,
++            D3D12_RESOURCE_STATE_COPY_SOURCE);
++    get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, list);
++    for (i = 0; i < ARRAY_SIZE(expected); i++)
++    {
++        const struct vec4 *v = get_readback_vec4(&rb, i, 0);
++        ok(compare_vec4(v, &expected[i], 0), "Pixel %u got (%f, %f, %f, %f).\n", i, v->x, v->y, v->z, v->w);
++    }
++    release_resource_readback(&rb);
++
++    /* Reuse the same allocation after each completed submission. More than
++     * 1 Mi indices even at maximum 3. Odd starts and lengths test both
++     * packed edges, including the final high-half-only load. */
++    many = calloc(1 + 3 * TRIANGLES, sizeof(*many));
++    for (i = 0; i < 3 * TRIANGLES; i++)
++        many[i + 1] = i % 3;
++    update_buffer_data(ib16, 0, (1 + 3 * TRIANGLES) * sizeof(*many), many);
++    free(many);
++    data = calloc(3 * 13, sizeof(*data));
++    for (i = 0; i < 3; i++)
++    {
++        D3D12_GPU_VIRTUAL_ADDRESS va = ID3D12Resource_GetGPUVirtualAddress(ib16);
++        struct vec4 color = {i == 0, i == 1, i == 2, 1};
++        uint32_t *cmd = data + 13 * i;
++        memcpy(cmd, &va, sizeof(va));
++        cmd[2] = (1 + 3 * TRIANGLES) * sizeof(uint16_t);
++        cmd[3] = DXGI_FORMAT_R16_UINT;
++        memcpy(cmd + 4, &color, sizeof(color));
++        cmd[8] = 3 * TRIANGLES;
++        cmd[9] = 1;
++        cmd[10] = 1;
++    }
++    update_buffer_data(args, 4, 3 * 52, data);
++    free(data);
++    for (pass = 0; pass < 2; pass++)
++    {
++        const struct vec4 *v;
++        reset_command_list(list, context.allocator);
++        transition_resource_state(list, context.render_target, D3D12_RESOURCE_STATE_COPY_SOURCE,
++                D3D12_RESOURCE_STATE_RENDER_TARGET);
++        ID3D12GraphicsCommandList_ClearRenderTargetView(list, context.rtv, black, 0, NULL);
++        ID3D12GraphicsCommandList_OMSetRenderTargets(list, 1, &context.rtv, false, NULL);
++        ID3D12GraphicsCommandList_SetGraphicsRootSignature(list, context.root_signature);
++        ID3D12GraphicsCommandList_SetPipelineState(list, context.pipeline_state);
++        ID3D12GraphicsCommandList_IASetPrimitiveTopology(list, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
++        ID3D12GraphicsCommandList_RSSetViewports(list, 1, &context.viewport);
++        ID3D12GraphicsCommandList_RSSetScissorRects(list, 1, &rect);
++        if (pass)
++            ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, 45478, args, 4, count, 12);
++        else
++            ID3D12GraphicsCommandList_ExecuteIndirect(list, signature, 3, args, 4, NULL, 0);
++        transition_resource_state(list, context.render_target, D3D12_RESOURCE_STATE_RENDER_TARGET,
++                D3D12_RESOURCE_STATE_COPY_SOURCE);
++        get_texture_readback_with_command_list(context.render_target, 0, &rb, context.queue, list);
++        v = get_readback_vec4(&rb, 3, 0);
++        ok(compare_vec4(v, &volume, 0), "Pass %u got (%f, %f, %f, %f).\n", pass, v->x, v->y, v->z, v->w);
++        release_resource_readback(&rb);
++    }
++    ID3D12Resource_Release(args);
++    ID3D12Resource_Release(count);
++    ID3D12Resource_Release(ib16);
++    ID3D12Resource_Release(ib32);
++    ID3D12CommandSignature_Release(signature);
++done:
++    destroy_test_context(&context);
++}
++
+ void test_execute_indirect_state(void)
+ {
+     static const struct vec4 values = { 1000.0f, 2000.0f, 3000.0f, 4000.0f };
+@@ -3104,8 +3296,9 @@ void test_execute_indirect_state_tier_11(void)
+     if (!init_test_context(&context, &context_desc))
+         return;
+ 
+-    if (FAILED(ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS21, &options21, sizeof(options21))) ||
+-        options21.ExecuteIndirectTier < D3D12_EXECUTE_INDIRECT_TIER_1_1)
++    if (!test_indirect_root_enabled(context.device) &&
++        (FAILED(ID3D12Device_CheckFeatureSupport(context.device, D3D12_FEATURE_D3D12_OPTIONS21, &options21, sizeof(options21))) ||
++        options21.ExecuteIndirectTier < D3D12_EXECUTE_INDIRECT_TIER_1_1))
+     {
+         skip("ExecuteIndirect tier 1.1 not supported.\n");
+         destroy_test_context(&context);
+diff --git a/tests/d3d12_crosstest.h b/tests/d3d12_crosstest.h
+index 054856c41ca82612de2869ecd86d4f9ca6b587f9..fd352b599d4b5697821b5501181de89ce95af083 100644
+--- a/tests/d3d12_crosstest.h
++++ b/tests/d3d12_crosstest.h
+@@ -822,6 +822,12 @@ static inline bool is_integrated_vulkan_device(ID3D12Device *device)
+ }
+ #endif
+ 
++static inline bool test_indirect_root_enabled(ID3D12Device *device)
++{
++    const char *env = getenv("VKD3D_INDIRECT_ROOT");
++    return env && !strcmp(env, "1") && is_vkd3d_proton_device(device);
++}
++
+ static inline void parse_args(int argc, char **argv)
+ {
+     int i;
+diff --git a/tests/d3d12_mesh_shader.c b/tests/d3d12_mesh_shader.c
+index 3c0bc650d23bc574bbfe289614704d10ed933884..90b79e1361eba7b109e7d6533ef4b6f662ecb8af 100755
+--- a/tests/d3d12_mesh_shader.c
++++ b/tests/d3d12_mesh_shader.c
+@@ -895,7 +895,7 @@ void test_mesh_shader_execute_indirect_state(void)
+     if (!init_test_context(&context, &desc))
+         return;
+ 
+-    if (is_vkd3d_proton_device(context.device) &&
++    if (is_vkd3d_proton_device(context.device) && !test_indirect_root_enabled(context.device) &&
+         !is_vk_device_extension_supported(context.device, "VK_EXT_device_generated_commands"))
+     {
+         skip("DGC not supported.\n");
+@@ -1348,7 +1348,7 @@ void test_amplification_shader_execute_indirect_state(void)
+     if (!init_test_context(&context, &desc))
+         return;
+ 
+-    if (is_vkd3d_proton_device(context.device) &&
++    if (is_vkd3d_proton_device(context.device) && !test_indirect_root_enabled(context.device) &&
+         !is_vk_device_extension_supported(context.device, "VK_EXT_device_generated_commands"))
+     {
+         skip("DGC not supported.\n");
+diff --git a/tests/d3d12_tests.h b/tests/d3d12_tests.h
+index 7f4f1f20a579179247c7608b30cffcefcc14bd61..ac2aa878d4c4443563f7010cebe3f58b14ebea4d 100644
+--- a/tests/d3d12_tests.h
++++ b/tests/d3d12_tests.h
+@@ -164,6 +164,7 @@ decl_test(test_resolve_non_issued_query_data);
+ decl_test(test_resolve_query_data_in_different_command_list);
+ decl_test(test_resolve_query_data_in_reordered_command_list);
+ decl_test(test_execute_indirect);
++decl_test(test_execute_indirect_ibv_root);
+ decl_test(test_execute_indirect_state);
+ decl_test(test_execute_indirect_state_predication);
+ decl_test(test_execute_indirect_state_tier_11);
+diff --git a/tests/test_indirect_root.py b/tests/test_indirect_root.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab3259a40557e47cd683cfcdf9ec946f5fe40874
+--- /dev/null
++++ b/tests/test_indirect_root.py
+@@ -0,0 +1,755 @@
++"""Host checks for ExecuteIndirect. Run with python3 -B tests/test_indirect_root.py."""
++import os
++from pathlib import Path
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++LIB = ROOT / "libs/vkd3d"
++
++
++def section(text, start, end):
++    pos = text.index(start)
++    return text[pos:text.index(end, pos)]
++
++
++def harness():
++    idl = (ROOT / "include/vkd3d_d3d12.idl").read_text()
++    private = (LIB / "vkd3d_private.h").read_text()
++    shader = (ROOT / "include/vkd3d_shader.h").read_text()
++    command = (LIB / "command.c").read_text()
++    kernel = (LIB / "shaders/cs_execute_indirect_root.comp").read_text()
++    # Compile the actual mapping, bounds and counter code against the pinned IDL.
++    # Run the scalar GLSL main body as C, with local/workgroup IDs supplied by loops.
++    return "\n".join([
++        PREAMBLE,
++        section(private, "#define VKD3D_IBV_MAX", "struct d3d12_graphics_pipeline_state\n"),
++        section(idl, "typedef enum D3D12_ROOT_PARAMETER_TYPE", "typedef enum D3D12_SHADER_VISIBILITY"),
++        section(idl, "typedef struct D3D12_DRAW_ARGUMENTS", "typedef struct D3D12_FEATURE_DATA_D3D12_OPTIONS"),
++        section(idl, "typedef enum D3D12_INDIRECT_ARGUMENT_TYPE", "\n["),
++        section(shader, "struct vkd3d_shader_descriptor_table\n", "struct vkd3d_shader_interface_local_info"),
++        section(private, "enum vkd3d_pipeline_type\n", "static inline VkPipelineBindPoint"),
++        section(private, "enum vkd3d_indirect_path\n", "/* ID3D12CommandSignature */"),
++        section(private, "union vkd3d_root_parameter_data\n", "void d3d12_command_list_fetch_root_parameter_data"),
++        section(private, "struct vkd3d_indirect_root_args\n", "struct vkd3d_multi_dispatch_indirect_args"),
++        STUBS,
++        section(command, "static void d3d12_command_signature_count_indirect(",
++                "/* Snapshot before the first gather"),
++        "static void run_lane(void)", kernel.split("void main()", 1)[1],
++        CASES,
++    ])
++
++
++PREAMBLE = r"""
++#include <assert.h>
++#include <inttypes.h>
++#include <pthread.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdio.h>
++#include <string.h>
++
++typedef uint32_t UINT, uint;
++typedef int32_t INT;
++typedef uint64_t VkDeviceAddress;
++#define D3D12_MAX_ROOT_COST 64
++#define STATIC_ASSERT(x) _Static_assert(x, #x)
++#define VKD3D_RESOURCE_RESERVED 4
++#define max(a, b) ((a) > (b) ? (a) : (b))
++#define FIXME(...) printf(__VA_ARGS__)
++"""
++
++STUBS = r"""
++struct d3d12_root_signature {
++    struct vkd3d_shader_root_parameter *parameters;
++    unsigned int parameter_count;
++    uint64_t root_descriptor_raw_va_mask;
++};
++struct d3d12_command_signature {
++    D3D12_COMMAND_SIGNATURE_DESC desc;
++    uint32_t argument_buffer_offset_for_command, indirect_id;
++    enum vkd3d_pipeline_type pipeline_type;
++    struct vkd3d_indirect_stats indirect_stats;
++};
++struct d3d12_resource {
++    struct { uint64_t Width; } desc;
++    struct { uint64_t va; } res;
++    unsigned int flags;
++};
++static bool d3d12_resource_is_buffer(const struct d3d12_resource *r) { return r != NULL; }
++
++static struct { uint x; } gl_WorkGroupID, gl_LocalInvocationID;
++static struct { uint *words; } args, count_buffer, root_template, result_buffer;
++static uint stride_words, action_offset_words, action_words, actions_base_words;
++"""
++
++CASES = r"""
++static D3D12_INDIRECT_ARGUMENT_DESC desc[] = {
++    {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT, .Constant = {1, 1, 1}},
++    {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_UNORDERED_ACCESS_VIEW, .UnorderedAccessView = {0}},
++    {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_INCREMENTING_CONSTANT, .IncrementingConstant = {1, 3}},
++    {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED},
++};
++static struct d3d12_command_signature sig = {
++    .desc = {36, 4, desc, 0}, .argument_buffer_offset_for_command = 12,
++    .indirect_id = 1, .pipeline_type = VKD3D_PIPELINE_TYPE_GRAPHICS,
++};
++
++static void test_mapping(void)
++{
++    struct vkd3d_shader_root_parameter params[] = {
++        {.parameter_type = D3D12_ROOT_PARAMETER_TYPE_UAV, .descriptor = {NULL, 0}},
++        {.parameter_type = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .constant = {2, 4}},
++    };
++    struct d3d12_root_signature rs = {params, 2, 1};
++    struct vkd3d_indirect_root_template t = {0};
++    uint input[] = {101, 10, 11, 3, 5, 0, UINT32_MAX, 9, 999, 201, 20, 21, 4, 6, 1, 2, 8};
++    uint output[3 * 69], template_words[128];
++    uint i, n, j;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_ROOT);
++    assert(t.source[0] == 1 && t.source[1] == 2 && t.source[3] == 0 && t.source[5] == UINT32_MAX - 1);
++    for (i = 0; i < 64; i++)
++        t.inherited.root_constants[i] = 1000 + i;
++    memcpy(template_words, &t, sizeof(template_words));
++    root_template.words = template_words;
++    stride_words = 9;
++    action_offset_words = 3;
++    action_words = 5;
++    actions_base_words = 3 * 64;
++    result_buffer.words = output;
++    count_buffer.words = &n;
++    for (n = 0; n <= 2; n++)
++    {
++        /* No input at count zero. The third masked record is outside the array. */
++        args.words = n ? input : NULL;
++        memset(output, 0xab, sizeof(output));
++        for (gl_WorkGroupID.x = 0; gl_WorkGroupID.x < 3; gl_WorkGroupID.x++)
++            for (gl_LocalInvocationID.x = 0; gl_LocalInvocationID.x < 64; gl_LocalInvocationID.x++)
++                run_lane();
++        for (i = 0; i < 3; i++)
++        {
++            for (j = 0; j < 64; j++)
++            {
++                uint expected = 0;
++                if (i < n)
++                    expected = j < 2 ? input[9*i + j + 1] : j == 3 ? input[9*i] : j == 5 ? i : 1000+j;
++                assert(output[64*i+j] == expected);
++            }
++            for (j = 0; j < 5; j++)
++                assert(output[192+5*i+j] == (i < n ? input[9*i+3+j] : 0));
++        }
++    }
++
++    /* A larger GPU count cannot dispatch more workgroups than the host supplied. */
++    n = UINT32_MAX;
++    for (gl_WorkGroupID.x = 0; gl_WorkGroupID.x < 2; gl_WorkGroupID.x++)
++        for (gl_LocalInvocationID.x = 0; gl_LocalInvocationID.x < 64; gl_LocalInvocationID.x++)
++            run_lane();
++    assert(output[64 + 3] == 201 && !output[128 + 3]);
++
++    /* The old unroll must also feed row zero to a specialized graphics PSO. */
++    {
++        uint wide[2 * 133];
++        result_buffer.words = wide;
++        actions_base_words = 256;
++        action_words = 5 | (4u << 8);
++        for (gl_WorkGroupID.x = 0; gl_WorkGroupID.x < 2; gl_WorkGroupID.x++)
++            for (gl_LocalInvocationID.x = 0; gl_LocalInvocationID.x < 64; gl_LocalInvocationID.x++)
++                run_lane();
++        assert(!wide[64] && !wide[192] && wide[68] == 101 && wide[196] == 201);
++        assert(!memcmp(wide + 68, wide + 3, 16) && !memcmp(wide + 196, wide + 131, 16));
++        assert(wide[256] == 3 && wide[261] == 4);
++    }
++
++    desc[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT_BUFFER_VIEW;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_REFUSE_PARAMETER);
++    params[0].parameter_type = D3D12_ROOT_PARAMETER_TYPE_CBV;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_ROOT);
++    desc[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_SHADER_RESOURCE_VIEW;
++    params[0].parameter_type = D3D12_ROOT_PARAMETER_TYPE_SRV;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_ROOT);
++    rs.root_descriptor_raw_va_mask = 0;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_REFUSE_DESCRIPTOR);
++    rs.root_descriptor_raw_va_mask = 1;
++    desc[0].Constant.Num32BitValuesToSet = UINT32_MAX;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_REFUSE_PARAMETER);
++    desc[0].Constant.Num32BitValuesToSet = 3; /* overlaps increment */
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_REFUSE_PARAMETER);
++    desc[0].Constant.RootParameterIndex = 64;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_REFUSE_PARAMETER);
++    desc[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW;
++    assert(d3d12_command_signature_map_root(&sig, NULL, &t) == VKD3D_INDIRECT_REFUSE_VIEW);
++    sig.desc.pArgumentDescs = &desc[2];
++    sig.desc.NumArgumentDescs = 2;
++    sig.argument_buffer_offset_for_command = 0;
++    assert(d3d12_command_signature_map_root(&sig, &rs, &t) == VKD3D_INDIRECT_ROOT);
++    assert(t.source[5] == UINT32_MAX - 1);
++}
++
++static void test_ranges(void)
++{
++    struct d3d12_resource buffer = {{72}, {4096}, 0};
++    uint32_t size;
++    #define CHECK(n, off, count, co, result) \
++        assert(d3d12_indirect_root_validate(&sig, n, &buffer, off, count, co, &size) == VKD3D_INDIRECT_##result)
++    CHECK(2, 4, &buffer, 68, ROOT);
++    assert(size == 20);
++    CHECK(2, 8, NULL, 0, REFUSE_RANGE);
++    CHECK(2, 4, &buffer, 72, REFUSE_RANGE);
++    CHECK(1, 0, &buffer, 2, REFUSE_RANGE);
++    CHECK(1, UINT64_MAX - 3, NULL, 0, REFUSE_RANGE);
++    desc[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
++    CHECK(1, 0, NULL, 0, ROOT);
++    assert(size == 16);
++    desc[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH;
++    CHECK(1, 0, NULL, 0, ROOT);
++    assert(size == 12);
++    sig.desc.ByteStride = 20;
++    CHECK(1, 0, NULL, 0, REFUSE_RANGE);
++    sig.desc.ByteStride = 25;
++    CHECK(1, 0, NULL, 0, REFUSE_RANGE);
++    sig.desc.ByteStride = 36;
++    buffer.res.va = 0;
++    CHECK(1, 0, NULL, 0, REFUSE_RANGE);
++    buffer.res.va = 4096;
++    buffer.flags = VKD3D_RESOURCE_RESERVED;
++    CHECK(1, 0, NULL, 0, REFUSE_RANGE);
++    buffer.flags = 0;
++    buffer.desc.Width = 1ull << 40;
++    CHECK(1024, 0, NULL, 0, ROOT);
++    CHECK(1025, 0, NULL, 0, REFUSE_CAP);
++    {
++        static const D3D12_INDIRECT_ARGUMENT_DESC ibv[] = {
++            {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_INDEX_BUFFER_VIEW},
++            {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT, .Constant = {0, 0, 4}},
++            {.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED},
++        };
++        D3D12_COMMAND_SIGNATURE_DESC old = sig.desc;
++        sig.desc = (D3D12_COMMAND_SIGNATURE_DESC){52, 3, ibv, 0};
++        sig.argument_buffer_offset_for_command = 32;
++        CHECK(16486, 4, &buffer, 4, ROOT);
++        CHECK(32768, 0, &buffer, 4, ROOT);
++        CHECK(32769, 0, &buffer, 4, ROOT);
++        CHECK(45478, 4, &buffer, 4, ROOT);
++        CHECK(262144, 4, &buffer, 4, ROOT);
++        CHECK(262145, 4, &buffer, 4, REFUSE_CAP);
++        sig.desc.ByteStride = 56;
++        CHECK(16486, 4, &buffer, 4, REFUSE_CAP);
++        sig.desc = old;
++        sig.argument_buffer_offset_for_command = 12;
++    }
++    sig.desc.ByteStride = 0xfffffffc;
++    CHECK(2, 0, NULL, 0, REFUSE_RANGE);
++    sig.desc.ByteStride = 36;
++    sig.pipeline_type = VKD3D_PIPELINE_TYPE_MESH_GRAPHICS;
++    desc[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
++    CHECK(128, 0, NULL, 0, ROOT);
++    assert(size == 12);
++    CHECK(129, 0, NULL, 0, REFUSE_CAP);
++    desc[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_RAYS;
++    CHECK(1, 0, NULL, 0, REFUSE_ACTION);
++    desc[3].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
++}
++
++static void test_stats(void)
++{
++    for (unsigned i = 0; i < 128; i++)
++        d3d12_command_signature_count_indirect(&sig, VKD3D_INDIRECT_SKIP_OFFSET, 11, i % 2);
++    d3d12_command_signature_count_indirect(&sig, VKD3D_INDIRECT_ROOT, 1, false);
++    d3d12_command_signature_count_indirect(&sig, VKD3D_INDIRECT_REFUSE_CAP, UINT32_MAX, true);
++    assert(sig.indirect_stats.calls == 130 && sig.indirect_stats.counted == 65);
++    assert(sig.indirect_stats.peak == UINT32_MAX && sig.indirect_stats.sum == 128ull * 11 + 1 + UINT32_MAX);
++    assert(sig.indirect_stats.refused == 1);
++}
++
++int main(void)
++{
++    test_stats();
++    test_ranges();
++    test_mapping();
++    return 0;
++}
++"""
++
++
++def readback_harness():
++    private = (LIB / "vkd3d_private.h").read_text()
++    command = (LIB / "command.c").read_text()
++    return "\n".join([
++        PREAMBLE,
++        section(private, "#define VKD3D_IBV_MAX", "struct d3d12_graphics_pipeline_state\n"),
++        ATOMICS,
++        section(private, "struct vkd3d_ibv_totals\n", "struct vkd3d_indirect_root_ops\n"),
++        r"""
++#include <stdlib.h>
++#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
++#define vkd3d_free free
++struct vkd3d_indirect_root_ops {struct vkd3d_ibv_totals totals; uint32_t window_shift, window_quiet;};
++struct device {struct {struct vkd3d_indirect_root_ops indirect_root;} meta_ops;};
++static uint64_t now = 1;
++static uint64_t vkd3d_get_current_time_ns(void) { return now; }
++static void d3d12_indirect_pool_report(struct device *device) { (void)device; }
++struct d3d12_command_allocator {
++    struct device *device;
++    struct vkd3d_ibv_readbacks *indirect_readbacks;
++};
++""",
++        section(command, "struct vkd3d_ibv_readbacks\n", "static void d3d12_command_allocator_free_resources("),
++        r"""
++int main(void)
++{
++    struct device device = {0};
++    struct d3d12_command_allocator allocator = {&device, NULL};
++    struct vkd3d_ibv_totals *t = &device.meta_ops.indirect_root.totals;
++    uint32_t rows[][16] = {
++        {4081,4081,2041,2040,0,0,0,0,0,2,12243,4081,16486},
++        {0,0,0,0,0,0,0,0,0,0,0,0,2},
++        {UINT32_MAX,2,1,1,0,0,0,0,0,2,6,2,2},
++        {0},
++    };
++    struct vkd3d_ibv_readbacks *r = calloc(1,sizeof(*r));
++    allocator.indirect_readbacks = r;
++    r->count = 4;
++    for (unsigned i = 0; i < 4; i++)
++    {
++        r->slots[i].words = rows[i];
++        r->slots[i].ps = true;
++    }
++    d3d12_command_allocator_read_ibv(&allocator);
++    assert(!allocator.indirect_readbacks);
++    d3d12_command_allocator_read_ibv(&allocator);
++    assert(t->calls == 3 && t->ps == 3 && t->raw_peak == UINT32_MAX && t->peak == 4081);
++    assert(t->sum[1] == 4083 && t->sum[11] == 4083 && t->sum[12] == 16490);
++    assert(t->base_peak == 2 && t->sum[9] == 4 && t->sum[10] == 12249);
++    vkd3d_ibv_report(t, true);
++    now += 2000000000;
++    allocator.indirect_readbacks = r = calloc(1,sizeof(*r));
++    r->count = 2;
++    rows[2][14] = 6;
++    rows[2][15] = 4;
++    r->slots[0].words = r->slots[1].words = rows[2];
++    d3d12_command_allocator_read_ibv(&allocator);
++    assert(t->calls_per_sec == 1 && t->indices_per_sec == 6);
++    assert(t->word_peak == 4 && t->packed_indices == 12);
++
++    /* The window: one step per retirement, only by calls recorded with the
++     * current window, never below 256 commands, back after a quiet run. */
++    struct vkd3d_indirect_root_ops *ops = &device.meta_ops.indirect_root;
++    const uint32_t cap = VKD3D_IBV_WORDS(VKD3D_IBV_SHARED);
++    uint32_t heavy[16] = {[12] = 1, [15] = cap - cap / 8 + 1}, half[16] = {[12] = 1, [15] = cap / 2};
++    uint32_t light[16] = {[12] = 1, [15] = cap / 8 * 3}, full[16] = {[7] = 1, [12] = 1, [15] = 9};
++    const struct {uint32_t *words, window, count, shift;} steps[] = {
++        {half,2048,1024,0}, {light,2048,1024,0}, {heavy,2048,1024,1}, {heavy,2048,1024,1}, {half,1024,1024,1},
++        {full,1024,2,2}, {full,512,1,3}, {heavy,256,9,3}, {light,2048,1024,3}};
++    for (unsigned s = 0; s < ARRAY_SIZE(steps); s++)
++    {
++        allocator.indirect_readbacks = r = calloc(1,sizeof(*r));
++        for (r->count = 0; r->count < steps[s].count; r->count++)
++        {
++            r->slots[r->count].words = steps[s].words;
++            r->slots[r->count].window = steps[s].window;
++        }
++        d3d12_command_allocator_read_ibv(&allocator);
++        assert(ops->window_shift == steps[s].shift);
++    }
++    for (unsigned n = 0; n < 3 * VKD3D_IBV_QUIET / 1024; n++)
++    {
++        assert(ops->window_shift == 3 - n / (VKD3D_IBV_QUIET / 1024));
++        allocator.indirect_readbacks = r = calloc(1,sizeof(*r));
++        for (r->count = 0; r->count < 1024; r->count++)
++        {
++            r->slots[r->count].words = light;
++            r->slots[r->count].window = VKD3D_IBV_BATCH >> ops->window_shift;
++        }
++        d3d12_command_allocator_read_ibv(&allocator);
++    }
++    assert(!ops->window_shift);
++}
++""",
++    ])
++
++
++ATOMICS = r"""
++#define vkd3d_memory_order_relaxed __ATOMIC_RELAXED
++#define vkd3d_atomic_uint32_load_explicit __atomic_load_n
++#define vkd3d_atomic_uint32_store_explicit __atomic_store_n
++"""
++
++
++def gather_harness():
++    kernel = (LIB / "shaders/cs_execute_indirect_ibv.comp").read_text()
++    kernel = kernel[kernel.index("shared uint dst"):]
++    kernel = kernel.replace("void main()", "static void run_lane(void)").replace("shared ", "static ")
++    # Serialize the parallel format reduction before lane zero publishes counts.
++    kernel = kernel.replace("uint i = lane; i < count; i += 64u", "uint i = 0; i < count; i++")
++    kernel = kernel.replace("if (args.w[13u", "if (lane == 0u && args.w[13u")
++    private = (LIB / "vkd3d_private.h").read_text()
++    limits = section(private, "#define VKD3D_IBV_MAX", "struct d3d12_graphics_pipeline_state\n")
++    return PREAMBLE + limits + GATHER_STUBS + kernel + GATHER_CASES
++
++
++GATHER_STUBS = r"""
++#include <stdlib.h>
++typedef struct { uint64_t x, y; } u64vec2;
++typedef struct { uint *w; } words, Words;
++static words args, counter, inherited, result, indices;
++static struct { u64vec2 ranges[3]; } bases;
++static struct { uint x; } gl_WorkGroupID, gl_LocalInvocationID;
++static uint maximum, range_count, capacity, actions_offset, roots_offset, first, window, setup;
++#define uint64_t(x) ((uint64_t)(x))
++#define uint(x) ((uint)(x))
++#define min(a,b) ((a)<(b)?(a):(b))
++#define Words(addr) ((words){(uint *)(uintptr_t)(addr)})
++#define barrier() ((void)0)
++static uint add(uint *p, uint v) { uint old = *p; *p += v; return old; }
++static uint bit_or(uint *p, uint v) { uint old = *p; *p |= v; return old; }
++static uint cas(uint *p, uint a, uint b) { uint old = *p; if (old == a) *p = b; return old; }
++#define atomicMax(p,v) ((p) = max((p),(v)))
++#define atomicAdd(p,v) add(&(p),v)
++#define atomicOr(p,v) bit_or(&(p),v)
++#define atomicCompSwap(p,a,b) cas(&(p),a,b)
++"""
++
++GATHER_CASES = r"""
++static void dispatch_window(void)
++{
++    setup = 1;
++    gl_WorkGroupID.x = 0;
++    for (gl_LocalInvocationID.x = 0; gl_LocalInvocationID.x < 64; gl_LocalInvocationID.x++)
++        run_lane();
++    assert(result.w[20] <= window && result.w[21] == 1 && result.w[22] == 1);
++    setup = 0;
++    for (gl_WorkGroupID.x = 0; gl_WorkGroupID.x < result.w[20]; gl_WorkGroupID.x++)
++        for (gl_LocalInvocationID.x = 0; gl_LocalInvocationID.x < 64; gl_LocalInvocationID.x++)
++            run_lane();
++}
++
++static void gather(uint batch, uint count, uint length, bool mixed, uint start)
++{
++    uint i, n, roots[64], *ib;
++    uint stride = length + 4;
++    maximum = VKD3D_IBV_MAX;
++    capacity = ((batch == VKD3D_IBV_BATCH ? VKD3D_IBV_SHARED : VKD3D_IBV_PRIVATE) - VKD3D_IBV_OUTPUT)/4;
++    range_count = 2;
++    ib = calloc(2 * stride, 4);
++    bases.ranges[0] = (u64vec2){(uintptr_t)ib, 2 * ((length+start+1)&~1u)};
++    bases.ranges[1] = (u64vec2){(uintptr_t)(ib+stride), 4 * (length+start)};
++    for (i = 0; i < length; i++)
++    {
++        ib[(i+start)/2] |= ((i*431u)&65535u) << (16*((i+start)&1));
++        ib[stride+i+start] = 0xabc00000u+i;
++    }
++    actions_offset = 33;
++    roots_offset = (actions_offset + batch * 5 + 63) & ~63u;
++    result.w = malloc(4*(roots_offset + 68 + batch * 4));
++    memset(result.w, 0xff, 4*(roots_offset + 68 + batch * 4));
++    indices.w = calloc(capacity, 4);
++    counter.w = &count;
++    n = min(count, maximum);
++    args.w = calloc(n * 13, 4); /* Poison everything past count with ASan. */
++    inherited.w = roots;
++    for (i = 0; i < 64; i++) roots[i] = i + 100;
++    for (i = 0; i < n; i++)
++    {
++        uint *a = args.w + 13*i;
++        uint big = mixed && (i & 1);
++        uint64_t va = bases.ranges[big].x;
++        memcpy(a, &va, 8);
++        a[2] = (length + start) * (big ? 4 : 2);
++        a[3] = big ? 42 : 57;
++        a[4] = i + 7;
++        a[7] = i + 19;
++        a[8] = length;
++        a[9] = 1;
++        a[10] = start;
++        a[11] = UINT32_MAX;
++        a[12] = i * 5;
++    }
++    uint total_packed = 0;
++    for (first = 0; first < maximum; first += batch)
++    {
++        window = min(maximum-first,batch);
++        uint live = min(window,n-min(n,first));
++        bool packed = !mixed || live < 2;
++        uint words_per_draw = packed ? (length+1)/2 : length;
++        dispatch_window();
++        uint *r = result.w + roots_offset;
++        assert(!memcmp(r, roots, 256) && r[64] == UINT32_MAX);
++        assert(result.w[16] == (packed ? live : 0) && result.w[17] == (packed ? 0 : live));
++        assert(result.w[20] == live && result.w[13] == words_per_draw * live);
++        if (packed) total_packed += length * live;
++        for (i = 0; i < live; i++)
++        {
++            uint *row = r + 68 + 4*i;
++            uint *d = result.w + actions_offset + 5*i;
++            assert(row[0] == first+i+7 && row[3] == first+i+19);
++            assert(d[0] == length && d[1] == 1 && d[2] == i*words_per_draw*(packed?2:1));
++            assert(d[3] == UINT32_MAX && d[4] == 5*(first+i));
++            for (uint j = 0; j < length; j++)
++            {
++                uint value = packed ? (indices.w[(d[2]+j)/2] >> (16*(j&1))) & 65535u : indices.w[d[2]+j];
++                assert(value == (mixed && (i&1) ? 0xabc00000u+j : (j*431u)&65535u));
++            }
++        }
++    }
++    assert(result.w[0] == count && result.w[1] == n && result.w[12] == maximum);
++    assert(result.w[2] == n-(mixed?n/2:0) && result.w[3] == (mixed?n/2:0));
++    assert(result.w[9] == min(n,mixed?2u:1u) && result.w[10] == length*n && result.w[11] == n);
++    assert(result.w[7] == 0 && result.w[14] == total_packed && result.w[15] <= capacity);
++    if (n && length == 3 && start == 1)
++    {
++        uint *a = args.w;
++        first = 0;
++        window = 1;
++        capacity = 1;
++        dispatch_window();
++        assert(result.w[7] == 1 && !result.w[13] && !result.w[10]);
++        assert(!result.w[actions_offset] && !result.w[roots_offset+68]);
++        capacity = 2;
++        dispatch_window();
++        assert(!result.w[7] && result.w[13] == 2);
++        assert(prepare(0) == 7 && result.w[13] == capacity);
++        a[9] = 0; assert(prepare(0) == 8); a[9] = 1;
++        a[10] = UINT32_MAX; assert(prepare(0) == 6); a[10] = 1;
++        a[8] = UINT32_MAX; assert(prepare(0) == 6); a[8] = 3;
++        a[2] = 7; assert(prepare(0) == 6);
++        a[2] = 9; assert(prepare(0) == 5);
++        a[2] = 6; a[0]++; assert(prepare(0) == 6);
++        a[0] = a[1] = 0; assert(prepare(0) == 5);
++        a[3] = 0; assert(prepare(0) == 4);
++        dispatch_window();
++        assert(result.w[4] == 1 && !result.w[actions_offset] && !result.w[roots_offset+68]);
++    }
++    free(ib);
++    free(args.w);
++    free(result.w);
++    free(indices.w);
++}
++int main(void)
++{
++    for (uint i = 0; i < 2; i++)
++    {
++        uint batch = i ? VKD3D_IBV_BATCH : VKD3D_IBV_PRIVATE_BATCH;
++        gather(batch,0,3,true,1);
++        gather(batch,1,3,true,1);
++        gather(batch,4081,3,true,1);
++        gather(batch,UINT32_MAX,3,true,1);
++        gather(batch,4014,6000,true,1);
++        gather(batch,4014,6001,false,0);
++        gather(batch,587,6000,false,1);
++        gather(batch,3,393213,false,1);
++        gather(batch,88269,3,true,1);
++    }
++}
++"""
++
++
++def pool_harness():
++    private = (LIB / "vkd3d_private.h").read_text()
++    device = (LIB / "device.c").read_text()
++    return "\n".join([
++        PREAMBLE,
++        section(private, "#define VKD3D_IBV_MAX", "struct d3d12_graphics_pipeline_state\n"),
++        ATOMICS,
++        section(private, "struct vkd3d_indirect_pool\n", "struct vkd3d_indirect_root_ops\n"),
++        POOL_STUBS,
++        section(device, "struct vkd3d_indirect_block\n", "HRESULT d3d12_device_get_scratch_buffer("),
++        POOL_CASES,
++    ])
++
++
++POOL_STUBS = r"""
++#include <stdlib.h>
++#define vkd3d_calloc calloc
++#define vkd3d_free free
++#define FAILED(hr) ((hr)<0)
++#define VKD3D_ALLOCATION_FLAG_EXACT_SIZE 256
++#define VKD3D_SCRATCH_POOL_KIND_DEVICE_STORAGE 0
++#define VKD3D_SCRATCH_POOL_KIND_UNIFORM_UPLOAD 1
++#define VKD3D_QUEUE_FAMILY_GRAPHICS 0
++#define align(n,a) (((n)+(a)-1)&~((a)-1))
++#define void_ptr_offset(p,o) ((char *)(p)+(o))
++struct vkd3d_memory_allocation {
++    struct { uint64_t va, vk_buffer, size; } resource;
++    struct { uint64_t size; } device_allocation;
++    uint64_t offset;
++    void *cpu_address;
++};
++struct vkd3d_scratch_buffer { struct vkd3d_memory_allocation allocation; uint64_t offset; };
++struct vkd3d_scratch_allocation { uint64_t buffer, offset, va; void *host_ptr; };
++struct vkd3d_queue_family_info { unsigned queue_count, out_of_band_queue, vk_family_index; };
++struct d3d12_device {
++    struct { struct { struct vkd3d_indirect_pool pool; uint32_t window_shift; } indirect_root; } meta_ops;
++    struct vkd3d_queue_family_info *queue_families[1];
++};
++struct d3d12_command_allocator {
++    struct d3d12_device *device;
++    struct vkd3d_indirect_block *indirect_blocks, *indirect_upload, *indirect_storage;
++    struct { unsigned vk_family_index; } primary_pool;
++    bool indirect_budget;
++};
++struct d3d12_command_list {
++    struct d3d12_device *device;
++    struct d3d12_command_allocator *allocator;
++    struct { struct vkd3d_scratch_allocation indirect_workspace; unsigned indirect_window, indirect_words; } cmd;
++};
++static unsigned serial, live;
++static bool fail;
++static int d3d12_device_create_scratch_buffer(struct d3d12_device *d, unsigned upload, unsigned size,
++        unsigned mask, unsigned flags, struct vkd3d_scratch_buffer *b)
++{
++    assert(d && mask == ~0u && flags == VKD3D_ALLOCATION_FLAG_EXACT_SIZE);
++    if (fail) return -1;
++    b->allocation.device_allocation.size = b->allocation.resource.size = size;
++    b->allocation.resource.va = (b->allocation.resource.vk_buffer = ++serial) << 24;
++    if (upload) b->allocation.cpu_address = malloc(size);
++    live++;
++    return 0;
++}
++static void d3d12_device_destroy_scratch_buffer(struct d3d12_device *d, const struct vkd3d_scratch_buffer *b)
++{
++    assert(d && live);
++    free(b->allocation.cpu_address);
++    live--;
++}
++"""
++
++POOL_CASES = r"""
++static void *record(void *arg)
++{
++    struct d3d12_command_list *list = arg;
++    struct vkd3d_scratch_allocation upload;
++    assert(d3d12_indirect_workspace(list));
++    assert(d3d12_indirect_allocate(list->allocator, true, 260,16,&upload));
++    return upload.host_ptr;
++}
++
++static void concurrent_recordings(void)
++{
++    struct vkd3d_queue_family_info family = {.queue_count = 1};
++    struct d3d12_device d = {.queue_families = {&family}};
++    struct vkd3d_indirect_pool *pool = &d.meta_ops.indirect_root.pool;
++    struct d3d12_command_allocator allocators[8] = {0};
++    struct d3d12_command_list lists[8] = {0};
++    pthread_t threads[8];
++    void *uploads[8];
++    unsigned i,j;
++    for (i = 0; i < 8; i++)
++    {
++        lists[i].device = allocators[i].device = &d;
++        lists[i].allocator = &allocators[i];
++        assert(!pthread_create(&threads[i], NULL, record, &lists[i]));
++    }
++    for (i = 0; i < 8; i++)
++    {
++        assert(!pthread_join(threads[i], &uploads[i]));
++        assert(lists[i].cmd.indirect_workspace.va == lists[0].cmd.indirect_workspace.va);
++        for (j = 0; j < i; j++) assert(uploads[i] != uploads[j]);
++    }
++    assert(pool->created == 1 && pool->reused == 7 && pool->active == VKD3D_IBV_SHARED + (1u<<20));
++    for (i = 0; i < 8; i++) d3d12_indirect_retire(&allocators[i]);
++    d3d12_indirect_pool_cleanup(&d);
++    assert(!live && !pool->active && !pool->resident);
++}
++
++int main(void)
++{
++    struct vkd3d_queue_family_info family = {.queue_count = 2};
++    struct d3d12_device d = {.queue_families = {&family}};
++    struct vkd3d_indirect_pool *pool = &d.meta_ops.indirect_root.pool;
++    struct d3d12_command_allocator a[16] = {0};
++    struct d3d12_command_list list = {.device = &d};
++    struct vkd3d_scratch_allocation first, next;
++    uint64_t address[15];
++    unsigned i;
++    for (i = 0; i < 16; i++) a[i].device = &d;
++    for (i = 0; i < 15; i++)
++    {
++        memset(&list.cmd,0,sizeof(list.cmd));
++        list.allocator = &a[i];
++        assert(d3d12_indirect_workspace(&list));
++        assert(list.cmd.indirect_window == VKD3D_IBV_PRIVATE_BATCH);
++        address[i] = list.cmd.indirect_workspace.va;
++        for (unsigned j = 0; j < i; j++) assert(address[i] != address[j]);
++        assert(d3d12_indirect_workspace(&list) && !pool->reused);
++    }
++    assert(pool->active == VKD3D_INDIRECT_BUDGET && pool->created == 15);
++    list.allocator = &a[15];
++    memset(&list.cmd,0,sizeof(list.cmd));
++    assert(!d3d12_indirect_workspace(&list) && !list.cmd.indirect_workspace.va);
++    assert(pool->budget_hits == 1 && a[15].indirect_budget && pool->high_water == pool->resident);
++    assert(!d3d12_indirect_allocate(&a[15], true, 64, 64, &first));
++    d3d12_indirect_retire(&a[4]);
++    assert(d3d12_indirect_workspace(&list) && list.cmd.indirect_workspace.va == address[4]);
++    assert(pool->reused == 1 && pool->created == 15);
++    for (i = 0; i < 16; i++) d3d12_indirect_retire(&a[i]);
++    assert(!pool->active && pool->resident == VKD3D_INDIRECT_BUDGET);
++
++    /* A different size evicts idle pages. No second shared block, even with
++     * independent recording allocators. Host pages must remain disjoint. */
++    family.queue_count = 1;
++    for (i = 0; i < 2; i++)
++    {
++        memset(&list.cmd,0,sizeof(list.cmd));
++        list.allocator = &a[i];
++        assert(d3d12_indirect_workspace(&list));
++        assert(list.cmd.indirect_window == VKD3D_IBV_BATCH >> i);
++        assert(list.cmd.indirect_words == VKD3D_IBV_WORDS(VKD3D_IBV_SHARED));
++        d.meta_ops.indirect_root.window_shift = !i;
++        address[i] = list.cmd.indirect_workspace.va;
++    }
++    assert(address[0] == address[1] && pool->created == 16 && pool->reused == 2);
++    assert(pool->resident <= VKD3D_INDIRECT_BUDGET && pool->active == VKD3D_IBV_SHARED);
++    assert(d3d12_indirect_allocate(&a[0], true, 260,16,&first));
++    assert(d3d12_indirect_allocate(&a[0], true, 288,256,&next));
++    assert(first.va + 512 == next.va && first.host_ptr != next.host_ptr);
++    assert(d3d12_indirect_allocate(&a[1], true, 64,64,&next) && first.buffer != next.buffer);
++    d3d12_indirect_retire(&a[0]);
++    assert(d3d12_indirect_allocate(&a[0], true, 64,64,&next) && first.va == next.va);
++    fail = true;
++    assert(!d3d12_indirect_allocate(&a[0], false, 4096,256,&next) && pool->failures == 1);
++    fail = false;
++    assert(d3d12_indirect_allocate(&a[0], false, 4096,256,&next));
++    d3d12_indirect_retire(&a[0]);
++    d3d12_indirect_retire(&a[1]);
++    assert(pool->active == VKD3D_IBV_SHARED);
++    d3d12_indirect_pool_cleanup(&d);
++    assert(!live && !pool->resident);
++    concurrent_recordings();
++}
++"""
++
++
++class IndirectRootTest(unittest.TestCase):
++    def run_c(self, source):
++        with tempfile.TemporaryDirectory(dir=ROOT) as temp:
++            binary = Path(temp) / "indirect"
++            env = dict(os.environ, TMPDIR=temp, CLANG_MODULE_CACHE_PATH=temp)
++            subprocess.run([os.environ.get("CC", "clang"), "-x", "c", "-std=c11",
++                            "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-fsanitize=address,undefined",
++                            "-fno-sanitize-recover=all", "-pthread", "-o", binary, "-"],
++                           input=source, text=True, env=env, check=True)
++            result = subprocess.run([binary], text=True, stdout=subprocess.PIPE, check=True, env=env)
++            return result.stdout
++
++    def test_host(self):
++        output = self.run_c(harness())
++        self.assertEqual(len(output.splitlines()), 5)
++        self.assertIn("skip=128 root=1 refused=1", output)
++
++    def test_ibv_readback(self):
++        output = self.run_c(readback_harness())
++        self.assertIn("gpu=3 final=1 raw=4294971376 rawpeak=4294967295 sum=4083 peak=4081", output)
++        self.assertIn("indices=12249 vs=0 ps=3 lost=0", output)
++
++    def test_ibv_pool(self):
++        output = self.run_c(pool_harness())
++        self.assertIn("high=125829120 created=16 reused=2 budget=2 failed=1 shared=1", output)
++
++    def test_ibv_gather(self):
++        self.run_c(gather_harness())
++
++
++if __name__ == "__main__":
++    unittest.main()

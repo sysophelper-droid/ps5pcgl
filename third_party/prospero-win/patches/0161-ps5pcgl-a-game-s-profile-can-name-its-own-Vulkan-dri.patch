@@ -1,0 +1,162 @@
+From f2326cc6a5b88adde9920334c5df4aff2a548dc9 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 24 Dec 2026 02:49:23 +0100
+Subject: [PATCH] ps5pcgl: a game's profile can name its own Vulkan driver
+
+PW_VK_DRIVER=<name> in a profile makes ntdll load libvulkan-<name>.prx where it would load libvulkan.prx, from the
+same folder. The name is lower-case letters and digits only, never a path. Without the variable, with a name that is
+not valid, or when the runtime has no such file, the default driver loads as before; the log names the outcome.
+
+For the two Northlight games (CONTROL Resonant, Alan Wake 2), whose sparse textures need a driver that every other
+game does not have to change to.
+
+Co-Authored-By: Codex <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tests/test_pw_wine_dl.c    | 19 +++++++++++++++++++
+ wine/ps5/pw_wine_dl.c      | 29 +++++++++++++++++++++++++++++
+ wine/ps5/pw_wine_dl.h      |  7 ++++++-
+ wine/ps5/pw_wine_dl_libc.c |  1 +
+ 4 files changed, 55 insertions(+), 1 deletion(-)
+
+diff --git a/tests/test_pw_wine_dl.c b/tests/test_pw_wine_dl.c
+index 9fefc48..0eccff6 100644
+--- a/tests/test_pw_wine_dl.c
++++ b/tests/test_pw_wine_dl.c
+@@ -31,6 +31,8 @@ static int32_t load_start(const char *path,size_t argc,const void *argv,uint32_t
+     if(!strcmp(path,"/app0/win/lib/bare.prx"))return 9;
+     if(!strcmp(path,"/mnt/app0/unix/libfreetype.prx"))return 10;
+     if(!strcmp(path,"/mnt/app0/unix/nodesc.prx"))return 9;
++    if(!strcmp(path,"/mnt/app0/unix/libvulkan-remedy.prx"))return 7;
++    if(!strcmp(path,"/mnt/app0/unix/libvulkan.prx"))return 8;
+     return (int32_t)0x80020002;
+ }
+ static int module_info(int32_t handle,void *info)
+@@ -138,6 +140,23 @@ int main(void)
+     assert(!pw_wine_dl_open("/opt/lib/absent.so") && reports==6);
+     assert(!strcmp(reported,"pw_wine_dl: cannot open /opt/lib/absent.so, tried "
+                             "/opt/lib/absent.prx /app0/sce_module/absent.prx: not found"));
++    /* A game's own Vulkan driver: only libvulkan, only by a plain name, and
++     * the default driver when the runtime does not have it. */
++    static const struct {const char *name,*file;int rc,reports;} drivers[]={
++        {NULL,"libvulkan.prx",0,0},{"","libvulkan.prx",0,0},{"remedy","libvulkan-remedy.prx",0,2},
++        {"absent","libvulkan.prx",0,2},{"../remedy","libvulkan.prx",-1,0},{"Remedy","libvulkan.prx",-1,0},
++        {"abcdefghijklmnop","libvulkan.prx",-1,0}};
++    for(size_t i=0;i<sizeof(drivers)/sizeof(drivers[0]);i++) {
++        char want[128]="/mnt/app0/unix/";strcat(want,drivers[i].file);before=reports;
++        assert(pw_wine_dl_vulkan_driver(drivers[i].name)==drivers[i].rc);
++        void *vulkan=pw_wine_dl_open("libvulkan.so");
++        assert(vulkan && !strcmp(last_path,want) && reports==before+drivers[i].reports);
++        assert(!pw_wine_dl_close(vulkan));
++    }
++    assert(!pw_wine_dl_vulkan_driver("remedy"));
++    void *sibling=pw_wine_dl_open("/app0/win/lib/win32u.so");
++    assert(sibling && !strcmp(last_path,"/app0/win/lib/win32u.prx") && !pw_wine_dl_close(sibling));
++    assert(!pw_wine_dl_vulkan_driver(NULL));reports=6;
+     /* Without a report callback a failure is still only dlerror. */
+     const PwWineDlOps quiet={load_start,module_info,stop_unload,NULL};
+     pw_wine_dl_configure(&quiet,"/app0/sce_module");
+diff --git a/wine/ps5/pw_wine_dl.c b/wine/ps5/pw_wine_dl.c
+index 817cfaa..d5bf197 100644
+--- a/wine/ps5/pw_wine_dl.c
++++ b/wine/ps5/pw_wine_dl.c
+@@ -3,6 +3,7 @@
+ #include "pw_wine_prx.h"
+ #include "crypto/pw_tls_keep.h"
+ #include <pthread.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ typedef struct Module {
+@@ -18,6 +19,7 @@ static Module modules[PW_WINE_DL_MAX_MODULES];
+ static uint32_t order[PW_WINE_DL_MAX_MODULES],loaded;
+ static PwWineDlOps ops;
+ static char module_dir[PW_WINE_DL_MAX_PATH];
++static char vk_driver[PW_WINE_DL_DRIVER];
+ /* The paths the last failed open tried, for the ops' report callback. */
+ static char report[PW_WINE_DL_REPORT];
+ static size_t report_used;
+@@ -42,6 +44,18 @@ void pw_wine_dl_configure(const PwWineDlOps *new_ops,const char *dir)
+     if(dir && strlen(dir)<sizeof(module_dir))strcpy(module_dir,dir);
+     pthread_mutex_unlock(&lock);
+ }
++int pw_wine_dl_vulkan_driver(const char *name)
++{
++    size_t length=name?strlen(name):0;
++    int ok=length<sizeof(vk_driver);
++    for(size_t i=0;ok && i<length;i++)
++        ok=(name[i]>='a' && name[i]<='z') || (name[i]>='0' && name[i]<='9');
++    pthread_mutex_lock(&lock);
++    vk_driver[0]=0;
++    if(ok && length)memcpy(vk_driver,name,length+1);
++    pthread_mutex_unlock(&lock);
++    return ok?0:-1;
++}
+ const char *pw_wine_dl_error(void)
+ {
+     pthread_once(&error_once,create_error_key);
+@@ -86,9 +100,24 @@ static Module *find(const char *path)
+     for(uint32_t i=0;i<loaded;i++)if(!strcmp(modules[order[i]].path,path))return &modules[order[i]];
+     return NULL;
+ }
++/* The driver the game's profile names, from the folder of the default one. */
++static int32_t try_driver(const char *path)
++{
++    static const char leaf[]="/libvulkan.prx";
++    char named[PW_WINE_DL_MAX_PATH],line[PW_WINE_DL_MAX_PATH+64];int result=0;
++    const char *slash=strrchr(path,'/');
++    if(!vk_driver[0] || !slash || strcmp(slash,leaf) || !ops.load_start ||
++       snprintf(named,sizeof(named),"%.*s/libvulkan-%s.prx",(int)(slash-path),path,vk_driver)>=(int)sizeof(named))return -1;
++    int32_t handle=ops.load_start(named,0,NULL,0,NULL,&result);
++    snprintf(line,sizeof(line),"pw_wine_dl: Vulkan driver %s: %s",vk_driver,handle<0?"not found":"loaded");
++    if(ops.report)ops.report(line);
++    return handle;
++}
+ static int32_t try_load(const char *path)
+ {
+     int result=0;
++    int32_t driver=try_driver(path);
++    if(driver>=0)return driver;
+     append(" ");append(path);
+     return ops.load_start?ops.load_start(path,0,NULL,0,NULL,&result):-1;
+ }
+diff --git a/wine/ps5/pw_wine_dl.h b/wine/ps5/pw_wine_dl.h
+index 7e0d900..e5a7386 100644
+--- a/wine/ps5/pw_wine_dl.h
++++ b/wine/ps5/pw_wine_dl.h
+@@ -13,7 +13,7 @@
+  * when exported, is called once after load because the firmware does not. Loads are reference counted by path;
+  * libgnutls stays loaded once loaded (crypto/pw_tls_keep.h).
+  * The kernel calls are injected so the logic is host-testable. */
+-enum { PW_WINE_DL_MAX_MODULES=32,PW_WINE_DL_MAX_PATH=512,PW_WINE_DL_REPORT=1024 };
++enum { PW_WINE_DL_MAX_MODULES=32,PW_WINE_DL_MAX_PATH=512,PW_WINE_DL_REPORT=1024,PW_WINE_DL_DRIVER=16 };
+ typedef struct PwWineDlOps {
+     int32_t (*load_start)(const char *path,size_t argc,const void *argv,uint32_t flags,
+                           const void *option,int *result);
+@@ -32,6 +32,11 @@ typedef struct PwWineDlInfo {
+ 
+ void pw_wine_dl_configure(const PwWineDlOps *ops,const char *module_dir);
+ void *pw_wine_dl_open(const char *path);
++/* A game's own Vulkan driver (PW_VK_DRIVER=<name>, a-z 0-9): libvulkan.so
++ * then loads libvulkan-<name>.prx from the folder where libvulkan.prx would
++ * be, and libvulkan.prx when that file is missing. NULL or "" is the default
++ * driver; -1 for a name that is not valid, which also means the default. */
++int pw_wine_dl_vulkan_driver(const char *name);
+ /* handle PW_WINE_DL_DEFAULT searches every loaded module in load order. */
+ void *pw_wine_dl_sym(void *handle,const char *name);
+ int pw_wine_dl_close(void *handle);
+diff --git a/wine/ps5/pw_wine_dl_libc.c b/wine/ps5/pw_wine_dl_libc.c
+index 3b098cb..03df587 100644
+--- a/wine/ps5/pw_wine_dl_libc.c
++++ b/wine/ps5/pw_wine_dl_libc.c
+@@ -30,6 +30,7 @@ static void configure(void)
+                            sceKernelStopUnloadModule,report};
+     const char *dir=getenv("WINE_PRX_DIR");
+     pw_wine_dl_configure(&ops,dir && *dir?dir:"/app0/sce_module");
++    (void)pw_wine_dl_vulkan_driver(getenv("PW_VK_DRIVER"));
+ }
+ /* The title's first call may be pw_wine_dl_adopt, which bypasses the
+  * wrappers below, so configure as the module starts as well. */
+-- 
+2.55.0
+

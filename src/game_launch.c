@@ -38,6 +38,7 @@
 #include "dotnet_heap.h"
 #include "install_script.h"
 #include "redist_install.h"
+#include "remedy_games.h"
 #include "private_store.h"
 #include "smp_client.h"
 #include "steamstub.h"
@@ -921,12 +922,20 @@ typedef struct {
                                * ignores them), NULL: none */
     const RecipeExe *exe;     /* 1.4.5: the start file's own traits as well (with program), NULL: its name is enough */
 } GameRecipe;
+/* The two Northlight games (src/remedy_games.h): the second Vulkan driver, the indirect draws of the runtime's own d3d12core.dll,
+ * and what each was played with on the console (runtime .44). Four lines: one slot stays for LC_ALL. */
+#define CONTROL_ENV "PW_VK_DRIVER=remedy\nVKD3D_INDIRECT_ROOT=1\nDXVK_CONFIG=dxgi.maxDeviceMemory=6144\nPW_CHILDREN=1"
+#define ALAN_ENV "PW_VK_DRIVER=remedy\nVKD3D_INDIRECT_ROOT=1\nVKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader\nPW_CHILDREN=1"
 #define DS_ENV "PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_PS5_VIRTUAL_LIMIT=1"
 /* Death Stranding and its Director's Cut (Decima, a large 64-bit start file): ds.exe named "DEATH STRANDING" in its version
  * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */
 static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
 static const char beam_engine[]="BeamNG.drive.x64.exe";
 static const GameRecipe recipes[]={
+    /* CONTROL Resonant (#14), Alan Wake 2 (#12): the engine only, from any library. Skipped as a whole (remedy_recipe) on a runtime
+     * without the two files, with game fixes off, and when the player chose other graphics than Direct3D 12. */
+    {0,"CONTROLResonant.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,CONTROL_ENV,NULL},
+    {0,"AlanWake2.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,ALAN_ENV,NULL},
     /* #8: CrashRpt waits for a handshake the completed CrashSender cannot send. Engine only, never the launcher. */
     {0,beam_engine,"crashrpt.dll",0,0,NULL,"-nocrashreport",NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
@@ -1021,6 +1030,12 @@ static const GameRecipe *recipe_for(uint32_t appid,const char *game,const char *
         return r;
     }
     return NULL;
+}
+/* 1.4.9: the recipe of a Northlight game holds on this runtime with this profile: 1 yes. */
+static int remedy_recipe(const GameProfile *p,const char *runtime)
+{
+    for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i) if(game_fixes_off(p->runtime.env[i])) return 0;
+    return p->arch==64&&!((p->overrides&GAME_OVERRIDE_GRAPHICS)&&p->graphics!=GAME_GRAPHICS_D3D12&&p->graphics!=GAME_GRAPHICS_AUTO)&&remedy_ready(runtime);
 }
 /* Arguments: the word (any case; "--name=value" counts by its name) is there: 1 yes. */
 static int args_have(const char *args,const char *word,size_t n)
@@ -1288,6 +1303,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     if(blackbox) s->graphics=RUNTIME_GFX_DXVK;
     /* Per-game recipe (A24): of the profile's start file (the player's or the detected one), every start. */
     const GameRecipe *recipe=recipe_for(appid,w->game,p->executable);unsigned took=0;
+    if(recipe&&remedy_game(p->executable)) {   /* w->runtime is empty when Epic builds its line again */
+        char buffer[PATH];if(!(caps&RUNTIME_CAP_VKD3D_ENV)||!remedy_recipe(p,w->runtime[0]?w->runtime:runtime_dir(o,buffer,sizeof(buffer)))) recipe=NULL;
+    }
     if(recipe&&recipe->graphics==RUNTIME_GFX_WINED3D&&!d3d_config) recipe=NULL;   /* B27 recipes need wine_d3d_config (.23) */
     if(recipe&&recipe->graphics&&!(p->overrides&GAME_OVERRIDE_GRAPHICS)){s->graphics=recipe->graphics;took|=RECIPE_GRAPHICS;}
     /* wined3d's renderer (B27): the player's mode, else the recipe's (never over the player's graphics). */
@@ -2371,6 +2389,13 @@ static void recipe_prefix(Work *w,uint32_t appid)
 {
     const GameProfile *p=&w->profile;const GameRecipe *r=recipe_for(appid,w->game,p->executable);unsigned took=0;
     if(!r) return;
+    const RemedyGame *remedy=remedy_game(p->executable);
+    if(remedy) {
+        int on=remedy_recipe(p,w->runtime),rc=on?remedy_settings(remedy,w->prefix):0;
+        if(rc>0) took|=RECIPE_FILE; else if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,errno);
+        char version[32];rc=remedy_core(w->runtime,w->tmpl,w->prefix,runtime_prefix_thin(w->prefix,version)==1,on);
+        if(rc==1) took|=RECIPE_FILE; else if(rc) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,rc==2?EEXIST:errno);
+    }
     char rel[PATH],dir[PATH];folder_of(p->executable,rel,sizeof(rel));
     if(join(dir,sizeof(dir),w->game,rel[0]?rel:".")) return;
     if(r->windows) {

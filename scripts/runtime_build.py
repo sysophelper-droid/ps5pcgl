@@ -890,7 +890,8 @@ def mono_extract(archive: Path, target: Path, spec: dict) -> dict[str, str]:
 def component_dirs() -> dict[str, Path]:
     return {"wine_mono": COMPONENTS / "wine-mono", "vkd3d_proton": COMPONENTS / "vkd3d-proton",
             "dotnet": COMPONENTS / "dotnet", "openal_soft": COMPONENTS / "openal-soft", "dxvk": COMPONENTS / "dxvk",
-            "dxvk3": COMPONENTS / "dxvk3", "beamng_dxvk": COMPONENTS / "beamng-dxvk", "zink": COMPONENTS / "zink", "liberation_fonts": COMPONENTS / "liberation-fonts"}
+            "dxvk3": COMPONENTS / "dxvk3", "beamng_dxvk": COMPONENTS / "beamng-dxvk", "remedy": COMPONENTS / "remedy",
+            "zink": COMPONENTS / "zink", "liberation_fonts": COMPONENTS / "liberation-fonts"}
 
 
 def deb_members(archive: Path) -> dict[str, bytes]:
@@ -1074,6 +1075,10 @@ def components_cmd(args) -> int:
         # 0.2.0-ps5pcgl.43: BeamNG's own x64 d3d11.dll beside the title; the launcher copies it into that game's prefix.
         stage_copy(source / beam["from"], dirs["beamng_dxvk"], beam["dlls"], "BeamNG DXVK")
         say(f"BeamNG DXVK {beam['build']}: {len(beam['dlls'])} DLL")
+    if (remedy := comps.get("remedy")):
+        # 0.2.0-ps5pcgl.44: d3d12core.dll and the Vulkan driver of two games (docker/runtime/remedy/build.sh).
+        stage_copy(source / remedy["from"], dirs["remedy"], {k: v["sha256"] for k, v in remedy["files"].items()}, "Remedy")
+        say(f"Remedy {remedy['build']}: {len(remedy['files'])} files")
     if (zink := comps.get("zink")):
         # 0.2.0-ps5steam.15: Mesa WGL/Zink at Playden's PS5_Mesa revision (runtime_build.py zink) in place of the release's.
         stage_copy(COMPONENTS / "zink-build/artifacts", dirs["zink"], zink["dlls"], "Zink")
@@ -1117,6 +1122,9 @@ def components_ready(pw: dict) -> dict[str, Path]:
         for rel, digest in comps.get("beamng_dxvk", {}).get("dlls", {}).items():
             if rm.sha256_file(dirs["beamng_dxvk"] / rel) != digest:
                 raise BuildError(f"BeamNG DXVK {rel} is not the pinned {digest}")
+        for rel, entry in comps.get("remedy", {}).get("files", {}).items():
+            if rm.sha256_file(dirs["remedy"] / rel) != entry["sha256"]:
+                raise BuildError(f"Remedy {rel} is not the pinned {entry['sha256']}")
         for rel, digest in comps.get("zink", {}).get("dlls", {}).items():
             if rm.sha256_file(dirs["zink"] / rel) != digest:
                 raise BuildError(f"Zink {rel} is not the pinned {digest}")
@@ -1223,6 +1231,8 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
         extras[f"{comps['dxvk3']['to']}/{rel}"] = dirs["dxvk3"] / rel    # <title>/dxvk3/{x64,x86}: src/dxvk_select.c
     for rel in comps.get("beamng_dxvk", {}).get("dlls", {}):
         extras[f"{comps['beamng_dxvk']['to']}/{rel}"] = dirs["beamng_dxvk"] / rel    # src/dxvk_select.c; DXVK's licence
+    for rel, entry in comps.get("remedy", {}).get("files", {}).items():
+        extras[entry["to"]] = dirs["remedy"] / rel      # src/remedy_games.c; VKD3D-Proton's and Mesa's licences
     for name in comps.get("dxvk3", {}).get("licenses", {}):
         extras[f"{WINE_LICENSE_DIR}/dxvk3/{name}"] = dirs["dxvk3"] / "licenses" / name
     licences = OUT / "wine-ps5/patched/licenses-ffmpeg"
@@ -1253,6 +1263,9 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
     if (beam := comps.get("beamng_dxvk")):
         notes.append(f"DXVK {beam['version']} as above with dxvk/0008-0009 of this folder too: {beam['to']}/x64/d3d11.dll, for\n"
                      f"BeamNG.drive's own prefix (the fork's tools/build_beamng_dxvk.sh);")
+    if comps.get("remedy"):
+        notes.append("remedy/d3d12core.dll (VKD3D-Proton as above with remedy/vkd3d-0003 too) and libvulkan-remedy.prx (RADV as\n"
+                     "libvulkan.prx with remedy/radv-0022 too), for CONTROL Resonant and Alan Wake 2 (remedy/build.sh);")
     if (zink := comps.get("zink")) and zink.get("patches"):
         # 0.2.0-ps5steam.23: Zink is no longer the unmodified pin (its patches ship as files_in_repo, as DXVK's).
         notes.append(f"Mesa WGL/Zink ({zink['repository']} {zink['commit']}, {zink['license']}) with\n"
@@ -1373,7 +1386,7 @@ def build_package(*, release_zip: Path, eboot: Path | None, gbe_dir: Path, out_d
                 raise BuildError(f"component file {rel} is not a new path of the title folder")
             (title / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, title / rel)
-            modes[rel] = 0o644
+            modes[rel] = 0o755 if rel.endswith(".prx") else 0o644      # a module of ours (libvulkan-remedy.prx), as the release's
         files, _dirs = rm.scan(title, exec_paths=lambda path, mode: bool(modes.get(path, 0o644) & 0o111))
         doc = rm.document(version, files, capabilities=capabilities, extra={
             "kind": "prospero-win", "title_id": IN_TITLE_ID if in_title else TITLE_ID,

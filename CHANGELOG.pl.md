@@ -2,6 +2,10 @@
 
 [English version](CHANGELOG.md)
 
+## 1.4.9 (nieopublikowane)
+
+- CONTROL Resonant i Alan Wake 2 rysują cały świat gry i nie zamykają się przy dużych lokacjach. Runtime `0.2.0-ps5pcgl.44` ma dla nich osobny sterownik i bibliotekę Direct3D 12, a aplikacja ustawia je sama. Pozostałe gry korzystają z tego samego sterownika co wcześniej.
+
 ## 1.4.7 (2026-12-19, wydanie testowe)
 
 **Ostrzeżenie.** Nie uruchamiaj [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Runtime `0.2.0-ps5pcgl.41` przeprowadza grę przez reporter awarii i uruchamia obraz D3D12 oraz procesy pomocnicze przeglądarki, ale renderer przeglądarki się zatrzymuje i menu zostaje czarne; gra zamyka się teraz sama w bezpieczny sposób. Nie da się jeszcze grać.

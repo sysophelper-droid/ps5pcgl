@@ -2,6 +2,10 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
+## 1.4.9 (unreleased)
+
+- CONTROL Resonant and Alan Wake 2 draw their whole world and no longer close in large areas. Runtime `0.2.0-ps5pcgl.44` carries a driver and a Direct3D 12 library for them alone, and the app sets both up by itself. Every other game keeps the driver it had.
+
 ## 1.4.7 (2026-12-19, prerelease)
 
 **Warning.** Avoid launching [BeamNG.drive](https://github.com/sysophelper-droid/ps5pcgl/issues/8). Runtime `0.2.0-ps5pcgl.41` gets it past the crash reporter and starts its D3D12 picture and browser helpers, then the browser renderer stops and the menu stays black; the game now closes cleanly by itself. It is not playable yet.

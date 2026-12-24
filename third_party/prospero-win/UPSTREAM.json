@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.43",
+    "runtime_version": "0.2.0-ps5pcgl.44",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "8a126b08f374db06c924b130cf9b93af2f2c15087a24c18f70c3824ddc259ab7",
-    "eboot_build_id": "5a29c02ed01b0d3ab5c1ea9b3c30d34635969c12",
+    "eboot_sha256": "613d24409518d5eb1f7ca8b6c06c27109747d65bbe35cdedda641797f766cc3f",
+    "eboot_build_id": "78b575a144f459b43add125b899f7693697443c9",
     "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1075,6 +1075,12 @@
         "sha256": "e6328b8783cfaca06f4e19be589760da17400e7df79dde3154b9b56c22224eff",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: one memory warning for a map load, not five",
         "capabilities": []
+      },
+      {
+        "file": "0161-ps5pcgl-a-game-s-profile-can-name-its-own-Vulkan-dri.patch",
+        "sha256": "3f05e0fb9cbd1a3d6362ed8d1884c11c15f6f8c3ecd2fd05e1f4c241d0fb2337",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: a game's profile can name its own Vulkan driver",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1134,7 +1140,8 @@
       "0.2.0-ps5pcgl.39",
       "0.2.0-ps5pcgl.40",
       "0.2.0-ps5pcgl.41",
-      "0.2.0-ps5pcgl.42"
+      "0.2.0-ps5pcgl.42",
+      "0.2.0-ps5pcgl.43"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1320,6 +1327,11 @@
         "eboot_sha256": "d723b84b743c81a1d341bd0c8d2ce2c9575d8ad8a8350c37bbea22fe439ae824",
         "eboot_build_id": "927e7d5dcc8ef783e8e0bb266c750e52d1addb26",
         "child_loader_sha256": "e8502b204fc1d830a7337e8dda7cb5f9a684d79342cf0db468bfe4ab505d75ed"
+      },
+      "0.2.0-ps5pcgl.43": {
+        "eboot_sha256": "8a126b08f374db06c924b130cf9b93af2f2c15087a24c18f70c3824ddc259ab7",
+        "eboot_build_id": "5a29c02ed01b0d3ab5c1ea9b3c30d34635969c12",
+        "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05"
       }
     }
   },
@@ -1377,7 +1389,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225",
+      "zip_sha256": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1419,7 +1431,8 @@
         "0.2.0-ps5pcgl.39": "61054e2735771d800c64f549012422f76ac08ea3b1bd5a0b97c6ec3ae4e93de9",
         "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
         "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
-        "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5"
+        "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
+        "0.2.0-ps5pcgl.43": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1503,7 +1516,9 @@
       "derivation_0.2.0-ps5pcgl.42": "template-overlay: the 0.2.0-ps5pcgl.41 template files under 0.2.0-ps5pcgl.42 (no prefix content changes)",
       "files_0.2.0-ps5pcgl.42": 1934,
       "derivation_0.2.0-ps5pcgl.43": "template-overlay: the 0.2.0-ps5pcgl.42 template files under 0.2.0-ps5pcgl.43 (no prefix content changes)",
-      "files_0.2.0-ps5pcgl.43": 1934
+      "files_0.2.0-ps5pcgl.43": 1934,
+      "derivation_0.2.0-ps5pcgl.44": "template-overlay: the files of .43 under the new version; nothing in the prefix template changed",
+      "files_0.2.0-ps5pcgl.44": 1934
     }
   },
   "files_sha256": {
@@ -1564,8 +1579,8 @@
       }
     ],
     "wine_series": {
-      "patches": 305,
-      "sha256": "98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55",
+      "patches": 306,
+      "sha256": "d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1776,6 +1791,10 @@
         "0.2.0-ps5pcgl.42": {
           "patches": 299,
           "sha256": "d60ff5cb63c7629044ef1ebcca0efb0d77639a5f2a8026667ac842c9744fb470"
+        },
+        "0.2.0-ps5pcgl.43": {
+          "patches": 305,
+          "sha256": "98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55"
         }
       },
       "control_patches": 88,
@@ -1957,7 +1976,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "1a2a885faec7c48491e65d6fbd2dfd86abf58fe4ce04744f95b060822d526bda",
+      "x86_64-unix/ntdll.prx": "fd98b07e45fd8ac5edb4d17c15c6ab41b09684b9aa3229f130ba404d8c7e7100",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2114,12 +2133,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "63f4297bb813330e277a1d94928778e795a555527c5a5988c452132c64a923f7",
+      "x86_64-unix/ntdll.prx.elf": "36af35868f6e7bb5f98fda24a8b908e7d855786481328523816f66e064c7470b",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 919090,
+      "x86_64-unix/ntdll.prx": 920258,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2276,7 +2295,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1046716,
+      "x86_64-unix/ntdll.prx.elf": 1046876,
       "x86_64-windows/resampledmo.dll": 2672013,
       "i386-windows/resampledmo.dll": 2230314
     },
@@ -2542,6 +2561,11 @@
         "changed_vs_0.2.0-ps5pcgl.42": "Fork 0144: review fixes for the BeamNG .42 memory and scan patches (page-table start guard for every game, safe partial unmaps and decommits, exact write watch, deduplicated sliced scans, BeamNG marker for section unpinning); fork 0145-0152: BeamNG direct memory made of pieces; 0153-0154: Spyro videos (resampledmo, mf); 0155-0156: BeamNG x64 DXVK, CEF refusals; 0157: image code on first use; 0158 with RADV 0017-0021: buffers made of several ranges; 0159: sound queue, small folder scans in turns; 0160: one Memory Guard warning for a map load",
         "wine_series": "305 patches, 98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55",
         "repinned": "2026-12-23: the title and module pins moved with fork 0145-0159 under the same number (the user's decision for app 1.4.8); .43 was only ever on the developer's console, never published"
+      },
+      "runtime_0.2.0-ps5pcgl.44": {
+        "date": "2026-12-24",
+        "changed_vs_0.2.0-ps5pcgl.43": "fork 0161-0162, ntdll.prx and the remedy component only; the prefix template has the same files",
+        "wine_series": "306 patches, d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561"
       }
     },
     "previous_modules_sha256": {
@@ -3487,6 +3511,10 @@
         "i386-windows/mf.dll": "30c162ae4e5b9b01abd047430409b734c893ffb9ade93666544c191c1723776e",
         "x86_64-windows/resampledmo.dll": null,
         "i386-windows/resampledmo.dll": null
+      },
+      "0.2.0-ps5pcgl.43": {
+        "x86_64-unix/ntdll.prx": "1a2a885faec7c48491e65d6fbd2dfd86abf58fe4ce04744f95b060822d526bda",
+        "x86_64-unix/ntdll.prx.elf": "63f4297bb813330e277a1d94928778e795a555527c5a5988c452132c64a923f7"
       }
     },
     "not_shipped_changed": {
@@ -4360,6 +4388,58 @@
           "path": "third_party/prospero-win/patches/beamng-dxvk/0009-beamng-review.patch",
           "sha256": "a005fed7eedb5162386761813af144697fbcac61040ed9a1267082d6db0c1611",
           "to": "ps5steam-source/dxvk/0009-beamng-review.patch"
+        }
+      ]
+    },
+    "remedy": {
+      "version": "VKD3D-Proton 3.0.1, RADV of wine_ps5.radv",
+      "build": "ps5pcgl.1",
+      "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (libvulkan-remedy.prx, as libvulkan.prx; Mesa itself MIT)",
+      "patches": [
+        {
+          "file": "remedy/vkd3d-0003-execute-indirect-root.patch",
+          "sha256": "b5fc9c537e0f76a92ca1390a9a236a8da590d8970c3c311c3dcd1b0c10d0138f",
+          "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later"
+        },
+        {
+          "file": "remedy/radv-0022-reclaim-idle-sparse-pieces.patch",
+          "sha256": "74c7023fb4e46594acc3cec50ff6a2021420f8d0a7d8876dabf832ed527f8c2b",
+          "origin": "leolobato/PS5_Mesa e9b8b93203c171494853d0f98063f09f04ac5e50 (Leonardo Lobato, Playden), adapted to the runtime's RADV with counters (MIT)"
+        }
+      ],
+      "built_by": "docker/runtime/remedy/build.sh: VKD3D-Proton 0001-0002 + remedy/vkd3d-0003 in the vkd3d build image; the pinned RADV (0001-0021) + remedy/radv-0022 linked as libvulkan.prx is",
+      "from": "dlls/remedy",
+      "files": {
+        "d3d12core.dll": {
+          "sha256": "5bfe0f299e7eb440e87dfdc6bc79fb86d506b0c4e7cc9e265b6156faf79d7c1c",
+          "to": "remedy/d3d12core.dll"
+        },
+        "libvulkan-remedy.prx": {
+          "sha256": "46feb8fd4674dd6229c57025c3828d4bd1b88bafe94dda4066f5de2c4e5e9b94",
+          "to": "win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx"
+        }
+      },
+      "note": "CONTROL Resonant and Alan Wake 2 only (src/remedy_games.c): the launcher copies d3d12core.dll into the game's own prefix and names the driver with PW_VK_DRIVER=remedy (fork 0161); every other game keeps the shared driver and the template's VKD3D-Proton",
+      "files_in_repo": [
+        {
+          "path": "third_party/prospero-win/patches/remedy/vkd3d-0003-execute-indirect-root.patch",
+          "sha256": "b5fc9c537e0f76a92ca1390a9a236a8da590d8970c3c311c3dcd1b0c10d0138f",
+          "to": "ps5steam-source/remedy/vkd3d-0003-execute-indirect-root.patch"
+        },
+        {
+          "path": "third_party/prospero-win/patches/remedy/radv-0022-reclaim-idle-sparse-pieces.patch",
+          "sha256": "74c7023fb4e46594acc3cec50ff6a2021420f8d0a7d8876dabf832ed527f8c2b",
+          "to": "ps5steam-source/remedy/radv-0022-reclaim-idle-sparse-pieces.patch"
+        },
+        {
+          "path": "docker/runtime/remedy/build.sh",
+          "sha256": "be7e1046c03e3e4aa2c0fe689076ca75c6541ec47a970a0adb43f12b4a0aaedb",
+          "to": "ps5steam-source/remedy/build.sh"
+        },
+        {
+          "path": "docker/runtime/remedy/core.sh",
+          "sha256": "fb74668276f97a9a6498b2979c44a44ab5cbe20dc2abeda44adebf9087148d30",
+          "to": "ps5steam-source/remedy/core.sh"
         }
       ]
     }

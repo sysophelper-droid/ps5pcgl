@@ -1,0 +1,65 @@
+# Runtime 0.2.0-ps5pcgl.44: CONTROL Resonant i Alan Wake 2
+
+[English version](en/RUNTIME_44.md)
+
+Runtime dla aplikacji 1.4.9, zmiany względem [`.43`](RUNTIME_43.md). Dotyczy dwóch gier na silniku Northlight: CONTROL Resonant
+([#14](https://github.com/sysophelper-droid/ps5pcgl/issues/14)) i Alan Wake 2 ([#12](https://github.com/sysophelper-droid/ps5pcgl/issues/12)).
+Pozostałe gry ładują ten sam sterownik i tę samą bibliotekę Direct3D 12 co na `.43`.
+
+## 1. Zawartość
+
+| Zmiana | Plik | Kto korzysta |
+|---|---|---|
+| Łatka forka 0161: `PW_VK_DRIVER=<nazwa>` w profilu wybiera `libvulkan-<nazwa>.prx` | `ntdll.prx` | wszyscy, bez zmiennej działa jak wcześniej |
+| Osobny sterownik: RADV z `.43` i łatka `remedy/radv-0022` | `win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx` | te dwie gry |
+| Osobny rdzeń: VKD3D-Proton z `.43` i łatka `remedy/vkd3d-0003` | `remedy/d3d12core.dll` | te dwie gry |
+
+## 2. Brakujące postacie i otoczenie
+
+Silnik rysuje świat jednym wywołaniem `ExecuteIndirect`, w którym każde polecenie ma własny bufor indeksów i cztery stałe. Wymaga to
+poleceń generowanych przez GPU, których RADV na PS5 nie ma, więc VKD3D-Proton pomijał całe wywołanie.
+
+Łatka (włączana przez `VKD3D_INDIRECT_ROOT=1`) dzieli wywołanie na okna po najwyżej 2048 poleceń. Dla każdego okna krótki program na GPU
+zbiera indeksy do wspólnego bufora 64 MiB i zapisuje zwykłe polecenia rysowania.
+
+- Limit wywołania to 262 144 polecenia. W próbach było 65 535, a gry prosiły o maksymalnie 88 269, więc część wywołań wypadała.
+- Gdy okno wypełnia ponad 7/8 bufora, kolejne nagrania dostają okna o połowę mniejsze (najmniej 256 poleceń). Wracają do większych po
+  262 144 lekkich wywołaniach. W Alan Wake 2 pełny bufor raz pominął 96 obiektów.
+
+## 3. Zamykanie w dużych lokacjach
+
+Tytuł na PS5 ma ok. 16 380 tablic stron, po jednej na każde 2 MiB adresów, w których coś jest podpięte. Sterownik podpinał wspólny pusty
+blok pod całe tekstury strumieniowane, więc limit kończył się przed pamięcią. CONTROL Resonant zamykał się w windzie.
+
+Rozwiązanie jest autorstwa Leonardo Lobato (Playden, PS5_Mesa `e9b8b93`): po przekroczeniu 10 240 tablic puste kawałki 2 MiB są tylko
+rezerwowane. Dodaliśmy liczniki i zachowaliśmy odroczone zwalnianie z `.43`. **Ryzyko:** odczyt przez GPU z całkiem pustego kawałka może
+skończyć się błędem. W próbach się to nie zdarzyło.
+
+## 4. Co ustawia aplikacja
+
+Aplikacja rozpoznaje `CONTROLResonant.exe` i `AlanWake2.exe` z każdej biblioteki ([GAME_PROFILES.md](GAME_PROFILES.md)). Kopiuje rdzeń do
+prefiksu gry, zapisuje brakujący `renderer.ini` i dodaje zmienne. Istniejących ustawień, zapisów i obcego `d3d12core.dll` nie zmienia.
+Na runtime bez tych plików nie robi nic, a swoją kopię rdzenia zabiera.
+
+## 5. Próby na PS5
+
+Próbne pliki, kopie lokalne z USB, 2026-12-24. Sterownik był ten sam co w tym runtime. Rdzeń D3D12 i `ntdll.prx` były wcześniejsze.
+
+| Gra | Sesja | Zwolnione kawałki | Odmowy podpięcia | Wynik |
+|---|---|---|---|---|
+| CONTROL Resonant | 17,5 min | 9103 | 0 | winda i miasto, normalne wyjście |
+| Alan Wake 2 | 19 min | 9171 | 0 | normalne wyjście, najmniej wolnej pamięci 971 MiB |
+
+Pierwszy start testowanej kopii Alan Wake 2 zamykał się przed menu, następny działał. Runtime nie ponawia startu sam.
+
+## 6. Testy
+
+`tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl` w forku. Rdzeń sprawdzono na lavapipe: 54
+sprawdzenia bez błędów, także z wywołaniem na 88 269 poleceń i z wymuszonym oknem 512.
+
+## 7. Do sprawdzenia na konsoli
+
+1. Obie gry na złożonym runtime `.44`: `Vulkan driver remedy: loaded` w logu i brak pominiętych wywołań (`refused=0`, `full=0`).
+2. Pierwszy start na świeżym prefiksie oraz aktualizacja z `.43`.
+3. Inna gra D3D12 i jedna gra na DXVK, bo zmienił się wspólny `ntdll.prx`.
+4. Wersje ze sklepów: CONTROL Resonant ze Steama, Alan Wake 2 z Epic.
