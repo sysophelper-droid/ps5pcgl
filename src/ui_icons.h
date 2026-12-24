@@ -2,6 +2,7 @@
 #ifndef PS5PCGL_UI_ICONS_H
 #define PS5PCGL_UI_ICONS_H
 #include "draw_list.h"
+#include "ui_theme.h"
 #include <stdint.h>
 /* DualSense button marks drawn as vectors on the draw list (no font glyphs,
  * any size, identical on the CPU and GPU backends). Letters on L1/R1/... are a
@@ -61,7 +62,7 @@ float ui_icon_width(UiIcon icon, float size);
 /* Draws the icon in the box (x, y, ui_icon_width(icon, size), size).
  * 0, or -1 with errno ENOSPC (list full) or EINVAL (icon/style/size, or the
  * box out of range after the current transform). */
-int ui_icon_draw(DrawList *dl, UiIcon icon, float x, float y, float size, int style);
+int ui_icon_draw(DrawList *dl, const UiPalette *colors, UiIcon icon, float x, float y, float size, int style);
 /* Stable identifier ("cross", "l1", ...) for logs/tests, NULL if invalid. */
 const char *ui_icon_id(UiIcon icon);
 /* Polish button name for help screens ("Krzyżyk", "Kółko", ...), NULL if invalid. */
@@ -73,8 +74,8 @@ const char *ui_icon_label(UiIcon icon);
  * and help). ui_provider_logo draws the logo on its disc in the box (x, y, size, size) with the icon styles (MONO,
  * INVERSE, COLOR = MONO, DISABLED flag); ui_provider_badge draws the cover badge: the light symbol on a translucent
  * dark disc (grid, carousel). 0, or -1 with errno EINVAL/ENOSPC as ui_icon_draw. */
-int ui_provider_logo(DrawList *dl, unsigned provider, float x, float y, float size, int style);
-int ui_provider_badge(DrawList *dl, unsigned provider, float x, float y, float size);
+int ui_provider_logo(DrawList *dl, const UiPalette *colors, unsigned provider, float x, float y, float size, int style);
+int ui_provider_badge(DrawList *dl, const UiPalette *colors, unsigned provider, float x, float y, float size);
 /* Stable identifier ("steam", "epic", "gog", "local") and Polish label ("Steam", "Epic Games", "GOG",
  * "Instalacja lokalna"); NULL for an unknown provider. */
 const char *ui_provider_id(unsigned provider);
@@ -87,6 +88,6 @@ struct FontAtlas;
  * the number of glyphs missing from the font (0 = all present) or -1 with
  * errno ENOSPC (list full) or EINVAL (arguments, or the row out of range
  * after the current transform). Measure only: pass dl == NULL. */
-int ui_hint_bar(DrawList *dl, const UiHint *hints, unsigned count, const struct FontAtlas *atlas, float x, float y,
+int ui_hint_bar(DrawList *dl, const UiPalette *colors, const UiHint *hints, unsigned count, const struct FontAtlas *atlas, float x, float y,
                 int align, int style, float *width);
 #endif

@@ -229,7 +229,7 @@ static void scene_icons(DrawList *dl)
     for (int s = 0; s < 4; ++s) {
         float x = 10;
         for (int i = 1; i < UI_ICON_COUNT; ++i) {
-            ui_icon_draw(dl, (UiIcon)i, x, 10 + 66.0f * (float)s, 48, styles[s]);
+            ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), (UiIcon)i, x, 10 + 66.0f * (float)s, 48, styles[s]);
             x += ui_icon_width((UiIcon)i, 48) + 4;
         }
     }
@@ -242,19 +242,19 @@ static void scene_provider_logos(DrawList *dl)
     int styles[3] = {UI_ICON_STYLE_MONO, UI_ICON_STYLE_INVERSE, UI_ICON_STYLE_MONO | UI_ICON_STYLE_DISABLED};
     for (int s = 0; s < 3; ++s)
         for (unsigned p = 0; p < 4; ++p)
-            ui_provider_logo(dl, p, 10 + 58.0f * (float)p, 10 + 58.0f * (float)s, 48, styles[s]);
+            ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), p, 10 + 58.0f * (float)p, 10 + 58.0f * (float)s, 48, styles[s]);
     dl_gradient(dl, dl_make_rect(250, 10, 220, 160), 12, C(0xd8c49a), C(0x6a4f2c));
     dl_gradient(dl, dl_make_rect(480, 10, 220, 160), 12, C(0x0b0f14), C(0x2b3a4a));
     for (unsigned p = 0; p < 4; ++p) {
-        ui_provider_badge(dl, p, 262 + 50.0f * (float)p, 22, 36);
-        ui_provider_badge(dl, p, 492 + 50.0f * (float)p, 22, 36);
-        ui_provider_badge(dl, p, 262 + 50.0f * (float)p, 110, 20);
-        ui_provider_logo(dl, p, 492 + 50.0f * (float)p, 104, 28, UI_ICON_STYLE_MONO);
+        ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), p, 262 + 50.0f * (float)p, 22, 36);
+        ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), p, 492 + 50.0f * (float)p, 22, 36);
+        ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), p, 262 + 50.0f * (float)p, 110, 20);
+        ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), p, 492 + 50.0f * (float)p, 104, 28, UI_ICON_STYLE_MONO);
     }
     float x = 10;
     float sizes[] = {16, 24, 32, 64};
     for (int i = 0; i < 4; ++i) {
-        ui_provider_logo(dl, (unsigned)i, x, 186, sizes[i], UI_ICON_STYLE_MONO);
+        ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), (unsigned)i, x, 186, sizes[i], UI_ICON_STYLE_MONO);
         x += sizes[i] + 12;
     }
 }
@@ -265,8 +265,8 @@ static void scene_icon_sizes(DrawList *dl)
     float sizes[] = {16, 24, 32, 64, 120};
     float x = 8;
     for (int i = 0; i < 5; ++i) {
-        ui_icon_draw(dl, UI_ICON_CROSS, x, 8, sizes[i], UI_ICON_STYLE_COLOR);
-        ui_icon_draw(dl, UI_ICON_R2, x, 8 + sizes[i] + 4 > 140 ? 8 : 8 + sizes[i] + 4, sizes[i], UI_ICON_STYLE_MONO);
+        ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, x, 8, sizes[i], UI_ICON_STYLE_COLOR);
+        ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_R2, x, 8 + sizes[i] + 4 > 140 ? 8 : 8 + sizes[i] + 4, sizes[i], UI_ICON_STYLE_MONO);
         x += sizes[i] * 1.4f + 8;
     }
 }
@@ -283,11 +283,11 @@ static const UiHint library_hints[] = {
 static void scene_hints(DrawList *dl)
 {
     dl_rect(dl, dl_make_rect(0, 960, 1920, 120), C(UI_COLOR_BACKGROUND));
-    ui_hint_bar(dl, library_hints, 6, atlas, 120, 975, UI_ALIGN_LEFT, UI_ICON_STYLE_MONO, NULL);
+    ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 6, atlas, 120, 975, UI_ALIGN_LEFT, UI_ICON_STYLE_MONO, NULL);
     static const UiHint dialog[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, "Potwierdź"},
                                     {{UI_ICON_CIRCLE, UI_ICON_NONE}, "Anuluj"},
                                     {{UI_ICON_OPTIONS, UI_ICON_NONE}, "Menu"}};
-    ui_hint_bar(dl, dialog, 3, atlas, 1800, 1025, UI_ALIGN_RIGHT, UI_ICON_STYLE_COLOR, NULL);
+    ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), dialog, 3, atlas, 1800, 1025, UI_ALIGN_RIGHT, UI_ICON_STYLE_COLOR, NULL);
 }
 
 static const char *const names[] = {"Hollow Knight", "Celeste", "Wiedźmin 3: Dziki Gon — Edycja Kompletna",
@@ -305,7 +305,7 @@ static void scene_library(DrawList *dl)
     dl_arc(dl, 1780, 114, 16, 4, 0.8f, 4.2f, C(UI_COLOR_ACCENT), 1);
     static const char *const tabs[] = {"Wszystkie", "Zainstalowane", "Ulubione", "DLC i inne"};
     float x = 190;
-    ui_icon_draw(dl, UI_ICON_L1, 120, 150, 40, UI_ICON_STYLE_MONO);
+    ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_L1, 120, 150, 40, UI_ICON_STYLE_MONO);
     for (int i = 0; i < 4; ++i) {
         int w = font_atlas_text_width(atlas, FONT_ROLE_SMALL, tabs[i]) + 40;
         if (i == 1)
@@ -313,7 +313,7 @@ static void scene_library(DrawList *dl)
         dl_text(dl, atlas, FONT_ROLE_SMALL, tabs[i], x + 20, 180, C(i == 1 ? UI_COLOR_OVERLAY : UI_COLOR_TEXT), NULL);
         x += (float)w + 12;
     }
-    ui_icon_draw(dl, UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO);
+    ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO);
     dl_push_clip(dl, dl_make_rect(0, 210, 1920, 750));
     int focus = 7;
     for (int pass = 0; pass < 2; ++pass)
@@ -357,7 +357,7 @@ static void scene_library(DrawList *dl)
     dl_rounded_rect(dl, dl_make_rect(1840, 236, 8, 700), 4, dl_rgba(UI_COLOR_TEXT, 0.12f));
     dl_rounded_rect(dl, dl_make_rect(1840, 236, 8, 180), 4, dl_rgba(UI_COLOR_TEXT, 0.6f));
     dl_rect(dl, dl_make_rect(0, 960, 1920, 1), dl_rgba(UI_COLOR_DIVIDER, 0.8f));
-    ui_hint_bar(dl, library_hints, 6, atlas, 1800, UI_HINT_BAR_Y, UI_ALIGN_RIGHT, UI_ICON_STYLE_MONO, NULL);
+    ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 6, atlas, 1800, UI_HINT_BAR_Y, UI_ALIGN_RIGHT, UI_ICON_STYLE_MONO, NULL);
 }
 
 static const Scene scenes[] = {
@@ -877,9 +877,9 @@ static int box_check(UiIcon icon, int provider, int style, float size, int *outs
         goto done;
     DrawCpuTarget t = {pixels, (uint32_t)W, (uint32_t)H, (uint32_t)W, 1, 0, 0};
     float x = 20.25f, y = 30.5f, w = provider >= 0 ? size : ui_icon_width(icon, size);
-    int drawn = provider < 0 ? ui_icon_draw(dl, icon, x, y, size, style) :
-                style < 0 ? ui_provider_badge(dl, (unsigned)provider, x, y, size) :
-                ui_provider_logo(dl, (unsigned)provider, x, y, size, style);
+    int drawn = provider < 0 ? ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), icon, x, y, size, style) :
+                style < 0 ? ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), (unsigned)provider, x, y, size) :
+                ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), (unsigned)provider, x, y, size, style);
     if (drawn || draw_cpu_render(dl, &t, &sources, NULL, NULL))
         goto done;
     *outside = *inside = 0;
@@ -926,15 +926,15 @@ static void check_provider_logos(int *total_outside, int *empty)
     CHECK(!ui_provider_id(4) && !ui_provider_label(99) && !strcmp(ui_provider_label(1), "Epic Games"));
     DrawList *dl = dl_create(64, 8);
     CHECK(dl != NULL);
-    CHECK(ui_provider_logo(dl, 4, 0, 0, 40, 0) == -1 && errno == EINVAL);
-    CHECK(ui_provider_logo(NULL, 0, 0, 0, 40, 0) == -1 && ui_provider_logo(dl, 0, 0, 0, 2, 0) == -1);
-    CHECK(ui_provider_logo(dl, 0, 0, 0, 40, 3) == -1 && ui_provider_badge(dl, 9, 0, 0, 40) == -1);
-    CHECK(ui_provider_badge(dl, 0, 0.0f / 0.0f, 0, 40) == -1 && ui_provider_badge(dl, 0, 0, 0, 600) == -1);
+    CHECK(ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), 4, 0, 0, 40, 0) == -1 && errno == EINVAL);
+    CHECK(ui_provider_logo(NULL, ui_palette(UI_THEME_STEAM), 0, 0, 0, 40, 0) == -1 && ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), 0, 0, 0, 2, 0) == -1);
+    CHECK(ui_provider_logo(dl, ui_palette(UI_THEME_STEAM), 0, 0, 0, 40, 3) == -1 && ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), 9, 0, 0, 40) == -1);
+    CHECK(ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), 0, 0.0f / 0.0f, 0, 40) == -1 && ui_provider_badge(dl, ui_palette(UI_THEME_STEAM), 0, 0, 0, 600) == -1);
     DlStats s;
     dl_stats(dl, &s);
     CHECK(s.instances == 0 && s.depth == 0);
     DrawList *tiny = dl_create(2, 8);
-    CHECK(tiny && ui_provider_badge(tiny, 1, 0, 0, 40) == -1 && errno == ENOSPC);
+    CHECK(tiny && ui_provider_badge(tiny, ui_palette(UI_THEME_STEAM), 1, 0, 0, 40) == -1 && errno == ENOSPC);
     dl_destroy(tiny);
     dl_destroy(dl);
 }
@@ -964,13 +964,13 @@ static void check_icons(void)
     /* Invalid arguments. */
     DrawList *dl = dl_create(512, 64);
     CHECK(dl != NULL);
-    CHECK(ui_icon_draw(dl, UI_ICON_NONE, 0, 0, 40, 0) == -1 && errno == EINVAL);
-    CHECK(ui_icon_draw(dl, UI_ICON_COUNT, 0, 0, 40, 0) == -1 && errno == EINVAL);
-    CHECK(ui_icon_draw(dl, (UiIcon)-3, 0, 0, 40, 0) == -1);
-    CHECK(ui_icon_draw(dl, UI_ICON_CROSS, 0, 0, 4, 0) == -1 && ui_icon_draw(dl, UI_ICON_CROSS, 0, 0, 600, 0) == -1);
-    CHECK(ui_icon_draw(dl, UI_ICON_CROSS, 0, 0, 0.0f / 0.0f, 0) == -1);
-    CHECK(ui_icon_draw(dl, UI_ICON_CROSS, 0.0f / 0.0f, 0, 40, 0) == -1);
-    CHECK(ui_icon_draw(dl, UI_ICON_CROSS, 0, 0, 40, 3) == -1 && ui_icon_draw(NULL, UI_ICON_CROSS, 0, 0, 40, 0) == -1);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_NONE, 0, 0, 40, 0) == -1 && errno == EINVAL);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_COUNT, 0, 0, 40, 0) == -1 && errno == EINVAL);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), (UiIcon)-3, 0, 0, 40, 0) == -1);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 4, 0) == -1 && ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 600, 0) == -1);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 0.0f / 0.0f, 0) == -1);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0.0f / 0.0f, 0, 40, 0) == -1);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 40, 3) == -1 && ui_icon_draw(NULL, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 40, 0) == -1);
     CHECK(ui_icon_width(UI_ICON_NONE, 40) < 0 && ui_icon_width(UI_ICON_L1, 2) < 0 && !ui_icon_id(UI_ICON_COUNT) &&
           !ui_icon_label(UI_ICON_NONE));
     CHECK(!strcmp(ui_icon_label(UI_ICON_CROSS), "Krzyżyk") && !strcmp(ui_icon_id(UI_ICON_R3), "r3"));
@@ -978,12 +978,12 @@ static void check_icons(void)
     dl_stats(dl, &s);
     CHECK(s.instances == 0 && s.depth == 0);
     /* Disabled style leaves no opacity pushed. */
-    CHECK(!ui_icon_draw(dl, UI_ICON_TOUCHPAD, 0, 0, 40, UI_ICON_STYLE_DISABLED));
+    CHECK(!ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_TOUCHPAD, 0, 0, 40, UI_ICON_STYLE_DISABLED));
     dl_stats(dl, &s);
     CHECK(s.depth == 0 && s.instances > 0);
     /* Full list: ENOSPC, still balanced. */
     DrawList *tiny = dl_create(3, 8);
-    CHECK(tiny && ui_icon_draw(tiny, UI_ICON_DPAD, 0, 0, 40, UI_ICON_STYLE_DISABLED) == -1 && errno == ENOSPC);
+    CHECK(tiny && ui_icon_draw(tiny, ui_palette(UI_THEME_STEAM), UI_ICON_DPAD, 0, 0, 40, UI_ICON_STYLE_DISABLED) == -1 && errno == ENOSPC);
     dl_stats(tiny, &s);
     CHECK(s.depth == 0 && s.dropped > 0);
     dl_destroy(tiny);
@@ -991,17 +991,17 @@ static void check_icons(void)
     dl_reset(dl);
     for (int i = 0; i < 3; ++i)
         CHECK(!dl_push_transform(dl, 64.0f, 0, 0, 0, 0));
-    CHECK(ui_icon_draw(dl, UI_ICON_CROSS, 0, 0, 40, 0) == -1 && errno == EINVAL);
-    CHECK(ui_hint_bar(dl, library_hints, 2, atlas, 0, 0, UI_ALIGN_LEFT, 0, NULL) == -1 && errno == EINVAL);
+    CHECK(ui_icon_draw(dl, ui_palette(UI_THEME_STEAM), UI_ICON_CROSS, 0, 0, 40, 0) == -1 && errno == EINVAL);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 2, atlas, 0, 0, UI_ALIGN_LEFT, 0, NULL) == -1 && errno == EINVAL);
     for (int i = 0; i < 3; ++i)
         dl_pop_transform(dl);
     dl_stats(dl, &s);
     CHECK(s.depth == 0 && s.dropped == 0 && s.invalid > 0);
     /* Hint bar: measurement, alignment, limits, missing glyphs. */
     float width = 0, width2 = 0;
-    CHECK(ui_hint_bar(NULL, library_hints, 6, atlas, 0, 0, UI_ALIGN_LEFT, 0, &width) == 0 && width > 600);
+    CHECK(ui_hint_bar(NULL, ui_palette(UI_THEME_STEAM), library_hints, 6, atlas, 0, 0, UI_ALIGN_LEFT, 0, &width) == 0 && width > 600);
     dl_reset(dl);
-    CHECK(ui_hint_bar(dl, library_hints, 6, atlas, 1800, 978, UI_ALIGN_RIGHT, 0, &width2) == 0 && width2 == width);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 6, atlas, 1800, 978, UI_ALIGN_RIGHT, 0, &width2) == 0 && width2 == width);
     uint32_t count;
     const DlInstance *in = dl_instances(dl, &count);
     float left = 1e9f, right = -1e9f;
@@ -1016,23 +1016,23 @@ static void check_icons(void)
     }
     CHECK(right <= 1800.5f && right > 1790.0f && left >= 1800.0f - width - 0.5f && left < 1800.0f - width + 10.0f);
     dl_reset(dl);
-    CHECK(ui_hint_bar(dl, library_hints, 6, atlas, 960, 978, UI_ALIGN_CENTER, UI_ICON_STYLE_COLOR, NULL) == 0);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 6, atlas, 960, 978, UI_ALIGN_CENTER, UI_ICON_STYLE_COLOR, NULL) == 0);
     UiHint many[UI_HINT_LIMIT + 1];
     for (int i = 0; i <= (int)UI_HINT_LIMIT; ++i)
         many[i] = library_hints[0];
-    CHECK(ui_hint_bar(dl, many, UI_HINT_LIMIT + 1, atlas, 0, 0, 0, 0, NULL) == -1 && errno == EINVAL);
-    CHECK(ui_hint_bar(dl, many, UI_HINT_LIMIT, atlas, 0, 0, 0, 0, NULL) == 0);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), many, UI_HINT_LIMIT + 1, atlas, 0, 0, 0, 0, NULL) == -1 && errno == EINVAL);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), many, UI_HINT_LIMIT, atlas, 0, 0, 0, 0, NULL) == 0);
     UiHint broken[] = {{{UI_ICON_NONE, UI_ICON_NONE}, NULL}};
-    CHECK(ui_hint_bar(dl, broken, 1, atlas, 0, 0, 0, 0, NULL) == -1);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), broken, 1, atlas, 0, 0, 0, 0, NULL) == -1);
     UiHint bad_icon[] = {{{(UiIcon)99, UI_ICON_NONE}, "x"}};
-    CHECK(ui_hint_bar(dl, bad_icon, 1, atlas, 0, 0, 0, 0, NULL) == -1);
-    CHECK(ui_hint_bar(dl, library_hints, 1, NULL, 0, 0, 0, 0, NULL) == -1);
-    CHECK(ui_hint_bar(dl, NULL, 1, atlas, 0, 0, 0, 0, NULL) == -1 && ui_hint_bar(dl, NULL, 0, atlas, 0, 0, 0, 0, NULL) == 0);
-    CHECK(ui_hint_bar(dl, library_hints, 1, atlas, 0, 0, 5, 0, NULL) == -1);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), bad_icon, 1, atlas, 0, 0, 0, 0, NULL) == -1);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 1, NULL, 0, 0, 0, 0, NULL) == -1);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), NULL, 1, atlas, 0, 0, 0, 0, NULL) == -1 && ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), NULL, 0, atlas, 0, 0, 0, 0, NULL) == 0);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), library_hints, 1, atlas, 0, 0, 5, 0, NULL) == -1);
     UiHint euro[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, "Kup €"}};
-    CHECK(ui_hint_bar(dl, euro, 1, atlas, 0, 0, 0, 0, NULL) == 1);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), euro, 1, atlas, 0, 0, 0, 0, NULL) == 1);
     UiHint text_only[] = {{{UI_ICON_NONE, UI_ICON_NONE}, "Tylko tekst"}};
-    CHECK(ui_hint_bar(dl, text_only, 1, atlas, 0, 0, 0, UI_ICON_STYLE_DISABLED, NULL) == 0);
+    CHECK(ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), text_only, 1, atlas, 0, 0, 0, UI_ICON_STYLE_DISABLED, NULL) == 0);
     dl_stats(dl, &s);
     CHECK(s.depth == 0);
     /* Every Polish label of the planned hint bars renders without missing glyphs. */
@@ -1043,7 +1043,7 @@ static void check_icons(void)
     for (unsigned i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i) {
         UiHint h = {{UI_ICON_CROSS, UI_ICON_NONE}, labels[i]};
         dl_reset(dl);
-        missing += ui_hint_bar(dl, &h, 1, atlas, 0, 0, 0, 0, NULL);
+        missing += ui_hint_bar(dl, ui_palette(UI_THEME_STEAM), &h, 1, atlas, 0, 0, 0, 0, NULL);
     }
     CHECK(missing == 0);
     printf("\"icons\":{\"count\":%d,\"outside\":%d,\"empty\":%d,\"hint_width\":%.0f},", UI_ICON_COUNT - 1,

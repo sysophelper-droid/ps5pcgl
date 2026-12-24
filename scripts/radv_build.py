@@ -387,7 +387,7 @@ def lavapipe(platform=None):
                    input=stream.getvalue(), check=True)
 
 
-VIEWS_SOURCES = ["tests/draw_vk_views_lavapipe.c", "src/ui_screens.c", "src/ui_screens_system.c", "src/ui_widgets.c",
+VIEWS_SOURCES = ["tests/draw_vk_views_lavapipe.c", "src/ui_screens.c", "src/ui_forest.c", "src/cover_image.c", "src/performance.c", "src/ui_screens_system.c", "src/ui_widgets.c",
                  "src/ui_render.c", "src/app_shell.c", "src/navigation.c", "src/draw_list.c", "src/draw_cpu.c",
                  "src/draw_vk.c", "src/font_atlas.c", "src/ui_icons.c", "src/memory_budget.c", "src/library_search.c",
                  "src/library_sort.c", "src/game_details.c", "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c",
@@ -406,7 +406,7 @@ def lavapipe_views(platform=None, dump=None, negative=False, budget_mib=None):
     platform = docker_platform(platform)
     names = sorted({str(p.relative_to(ROOT)) for pattern in ("src/*.c", "src/*.h", "src/shaders/*.spv.inc")
                     for p in ROOT.glob(pattern)})
-    names += ["assets/font_data.h", "tests/ui_screens_harness.c", "tests/draw_vk_views_lavapipe.c",
+    names += ["assets/font_data.h", "assets/forest_jpeg.h", "third_party/stb/stb_image.h", "tests/ui_screens_harness.c", "tests/draw_vk_views_lavapipe.c",
               "third_party/qrcodegen/qrcodegen.c", "third_party/qrcodegen/qrcodegen.h"]
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as tar:

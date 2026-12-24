@@ -1488,9 +1488,24 @@ static int wave4(void)
         light.value = 2; CHECK(ui_bridge_intent(b, &light, clock_ms) == -1 && errno == EINVAL, 4369);
         ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
         CHECK(m->prefs.ext_flags == (UI_EXT_LIGHTBAR_OFF | 0x80u), 4370);
+        UiIntent theme = {UI_INTENT_PREF_THEME, 0, UI_THEME_COUNT};
+        CHECK(ui_prefs_theme(&m->prefs) == UI_THEME_STEAM && ui_bridge_intent(b, &theme, clock_ms) == -1 && errno == EINVAL, 4390);
+        int writes = 1;
+        for (unsigned i = 1; i <= UI_THEME_COUNT; ++i) {
+            theme.value = i % UI_THEME_COUNT;
+            CHECK(!ui_bridge_intent(b, &theme, clock_ms) && ui_prefs_theme(&m->prefs) == theme.value, 4391);
+            pthread_mutex_lock(&io_lock);
+            ok = !io_wait_count(&ext_writes, ++writes) && !ui_prefs_ext_decode(ext_data, ext_size, &e) &&
+                 e.ext_flags == (UI_EXT_LIGHTBAR_OFF | 0x80u | (theme.value << UI_EXT_THEME_SHIFT)) &&
+                 prefs_writes == prefs_before && perf_writes == perf_before && hz_writes == hz_before;
+            pthread_mutex_unlock(&io_lock);
+            CHECK(ok, 4392);
+            ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);
+            CHECK(m->prefs.ext_flags == e.ext_flags && ui_prefs_theme(&m->prefs) == theme.value, 4393);
+        }
         light.value = 1; CHECK(!ui_bridge_intent(b, &light, clock_ms) && ui_bridge_model(b)->prefs.ext_flags == 0x80u, 4371);
         pthread_mutex_lock(&io_lock); memset(&e, 0, sizeof(e));
-        ok = !io_wait_count(&ext_writes, 2) && !ui_prefs_ext_decode(ext_data, ext_size, &e) && e.ext_flags == 0x80u;
+        ok = !io_wait_count(&ext_writes, writes + 1) && !ui_prefs_ext_decode(ext_data, ext_size, &e) && e.ext_flags == 0x80u;
         ext_data[20] ^= 1; pthread_mutex_unlock(&io_lock);
         CHECK(ok, 4372);
         ui_bridge_destroy(b); b = ui_bridge_create(&o); m = settle(b, 0, 12, 0);   /* corrupt: the default (on), still writable */

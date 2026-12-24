@@ -44,7 +44,7 @@ settings.group.library = Biblioteka i pobieranie
 settings.group.games = Domyślne ustawienia gier
 settings.group.runtime = Runtime
 settings.group.app = Aplikacja
-settings.group.general_help = Język aplikacji, dźwięki interfejsu i wygląd: ekran startowy, renderer, zakładka DLC, podświetlenie pada.
+settings.group.general_help = Język aplikacji, dźwięki interfejsu, ekran startowy, renderer, zakładka DLC, podświetlenie pada i motyw.
 settings.group.library_help = Domyślny nośnik instalacji, instalatory offline, aktualizacje gier, kafelki, synchronizacja bibliotek, okładki i czyszczenie danych.
 settings.group.games_help = Ustawienia każdej gry, której profil zostawia je na wartości domyślnej: język gier, wyjście 120 Hz, limit klatek, nakładka wydajności, klawisze po Create + trójkąt, zapisy w chmurze.
 settings.group.games_extra = Wybór w profilu gry (“Profil gry”) ma pierwszeństwo przed tymi ustawieniami.
@@ -65,6 +65,13 @@ settings.cloud_extra = Gry z “Domyślnie” w profilu stosują to ustawienie; 
 # 1.4.3 (przegląd): ui-perf.bin istnieje, ale nie da się go odczytać — wartość wiersza i opis; synchronizacja gier na „Domyślnie” wstrzymana
 settings.cloud_paused = Wstrzymane (błąd odczytu)
 settings.cloud_help_unknown = Nie udało się odczytać tego ustawienia. Automatyczna synchronizacja gier z “Domyślnie” w profilu jest wstrzymana, a aplikacja próbuje odczytać je ponownie. Wybierz wartość, żeby zapisać ją od nowa.
+settings.theme = Motyw
+settings.theme_steam = Steam-like
+settings.theme_epic = Epic-like
+settings.theme_gog = GOG-like
+settings.theme_christmas = Christmas
+settings.theme_help = Zmień wygląd całej aplikacji przyciskami w lewo i w prawo. Wybrany motyw będzie używany także po ponownym uruchomieniu.
+settings.theme_extra = Domyślny motyw to Steam-like. W motywie Christmas w tle pada śnieg.
 # 1.4.5 Ustawienia > Ogólne > „Podświetlenie pada” (docs/LIGHT_BAR.md): etykieta wiersza, opis dla Włączone / Wyłączone i druga linia
 settings.lightbar = Podświetlenie pada
 settings.lightbar_help_on = Włączone: pasek świetlny DualSense przyjmuje kolor okładki gry wybranej w menu aplikacji. Gra bez okładki albo z szarą okładką: kolor systemu.

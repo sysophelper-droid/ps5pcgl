@@ -5,6 +5,7 @@
 ## 1.4.9 (unreleased)
 
 - CONTROL Resonant and Alan Wake 2 draw their whole world and no longer close in large areas. Runtime `0.2.0-ps5pcgl.44` carries a driver and a Direct3D 12 library for them alone, and the app sets both up by itself. Every other game keeps the driver it had.
+- Interface themes in **Settings → General → Theme**: Steam-like (the default), Epic-like, GOG-like and Christmas with a winter forest and falling snow.
 
 ## 1.4.7 (2026-12-19, prerelease)
 

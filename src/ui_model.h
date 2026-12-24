@@ -3,6 +3,7 @@
 #define PS5PCGL_UI_MODEL_H
 #include <stdint.h>
 #include "game_updates.h"
+#include "ui_theme.h"
 #include "library_search.h"
 #include "storage_targets.h"
 #include "game_id.h"
@@ -329,7 +330,12 @@ typedef struct {
 } UiPrefs;
 #define UI_EXT_LIGHTBAR_OFF 1u   /* "Podświetlenie pada" off (docs/LIGHT_BAR.md; default on) */
 #define UI_EXT_HUD_XL 2u   /* larger digits on the 128 px cursor (runtime .40) */
-#define UI_EXT_KNOWN (UI_EXT_LIGHTBAR_OFF | UI_EXT_HUD_XL)
+/* ui-ext.bin bits 2..3. An absent file selects Steam and older builds preserve both bits. */
+#define UI_EXT_THEME_SHIFT 2u
+#define UI_EXT_THEME_MASK (3u << UI_EXT_THEME_SHIFT)
+#define UI_EXT_KNOWN (UI_EXT_LIGHTBAR_OFF | UI_EXT_HUD_XL | UI_EXT_THEME_MASK)
+_Static_assert(UI_THEME_COUNT == (UI_EXT_THEME_MASK >> UI_EXT_THEME_SHIFT) + 1, "ui-ext theme field");
+static inline unsigned ui_prefs_theme(const UiPrefs *p) { return (p->ext_flags & UI_EXT_THEME_MASK) >> UI_EXT_THEME_SHIFT; }
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
 /* Cloud saves of a game: its mode (GAME_CLOUD_DEFAULT / OFF / ON, game_profile.h) over Ustawienia's default; 1 = no download before
  * the launch and no upload after the session (Steam Cloud, Epic, GOG alike; the manual sync of the details stays). */
@@ -909,6 +915,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_MEMORY_FIX,       /* 1.4.5: the result screen's memory fix answer for appid, value = 1 Yes / 0 No */
        UI_INTENT_PREF_LIGHTBAR,    /* 1.4.5 (ui-ext.bin): value = 1 on / 0 off: "Podświetlenie pada" (docs/LIGHT_BAR.md) */
        UI_INTENT_LAN_WEB,          /* 1.4.5 (docs/LAN_ACCESS.md): value = 1 start / 0 stop the "Dostęp przez sieć" server */
+       UI_INTENT_PREF_THEME,       /* UI_THEME_* in ui-ext.bin */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

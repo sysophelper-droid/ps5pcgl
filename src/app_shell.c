@@ -202,7 +202,8 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         push(s,APP_ITEM_SET_START,1);
         push(s,APP_ITEM_SET_RENDERER,prefs);
         push(s,APP_ITEM_SET_DLC_TAB,prefs);
-        push(s,APP_ITEM_SET_LIGHTBAR,prefs);   /* 1.4.5 (docs/LIGHT_BAR.md): last, the rows above keep their places */
+        push(s,APP_ITEM_SET_LIGHTBAR,prefs);
+        push(s,APP_ITEM_SET_THEME,prefs);
         break;
     case APP_GROUP_LIBRARY:
         push(s,APP_ITEM_SET_TARGET,prefs&&m->storage_ready);
@@ -458,7 +459,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
@@ -607,6 +608,10 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             put(value,capacity,t[m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0]);
         }else if(it->item==APP_ITEM_SET_HZ&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* 1.4.4 (ui-hz.bin) */
             put(value,capacity,m->prefs.refresh_120?I18N_SHELL_VALUE_ON:I18N_SHELL_VALUE_OFF);
+        else if(it->item==APP_ITEM_SET_THEME&&m&&m->prefs.state!=UI_PREFS_LOADING){
+            static const unsigned names[UI_THEME_COUNT]={I18N_SETTINGS_THEME_STEAM,I18N_SETTINGS_THEME_EPIC,I18N_SETTINGS_THEME_GOG,I18N_SETTINGS_THEME_CHRISTMAS};
+            put(value,capacity,names[ui_prefs_theme(&m->prefs)]);
+        }
         else if(it->item==APP_ITEM_SET_LIGHTBAR&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* 1.4.5 (ui-ext.bin) */
             put(value,capacity,m->prefs.ext_flags&UI_EXT_LIGHTBAR_OFF?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
         else if(it->item==APP_ITEM_SET_LAN_WEB&&m)   /* 1.4.5: the server of this run */
@@ -1592,6 +1597,8 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
         ((m->prefs.switch_keys<UI_SWITCH_KEYS_COUNT?m->prefs.switch_keys:0u)+(step<0?UI_SWITCH_KEYS_COUNT-1u:1u))%UI_SWITCH_KEYS_COUNT);break;
     case APP_ITEM_SET_CLOUD:add_intent(a,UI_INTENT_PREF_CLOUD,0,m->prefs.cloud_off?1u:0u);break;   /* value 1 = on */
     case APP_ITEM_SET_HZ:add_intent(a,UI_INTENT_PREF_HZ,0,m->prefs.refresh_120?0u:1u);break;   /* 1.4.4: value 1 = on */
+    case APP_ITEM_SET_THEME:add_intent(a,UI_INTENT_PREF_THEME,0,
+        (ui_prefs_theme(&m->prefs)+(step<0?UI_THEME_COUNT-1u:1u))%UI_THEME_COUNT);break;
     case APP_ITEM_SET_LIGHTBAR:add_intent(a,UI_INTENT_PREF_LIGHTBAR,0,m->prefs.ext_flags&UI_EXT_LIGHTBAR_OFF?1u:0u);break;   /* 1.4.5: value 1 = on */
     case APP_ITEM_SET_LAN_WEB:add_intent(a,UI_INTENT_LAN_WEB,0,m->lan_web.state==UI_LAN_WEB_ON?0u:1u);break;   /* 1.4.5: 1 = start (also after a failure) */
     /* The scan starts with the dialog, which shows "N gier, X GB" when it is done (docs/GAME_DATA_CLEANUP.md). */

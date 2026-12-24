@@ -21,6 +21,7 @@
 #include "session_reason.h"
 #include "ui_render.h"
 #include "ui_screens.h"
+#include "ui_forest.h"
 #include "ui_screens_internal.h"
 #include "i18n.h"
 #ifdef UI_SCREENS_LANGUAGE_TEXTS
@@ -45,6 +46,7 @@ static Navigation nav;
 static AppShell shell;
 static UiViewState view;
 static UiRender *render;
+static UiForest forest;
 static uint32_t catalog_total = 60;
 static SettingsStatus fake_settings;
 static unsigned settings_draft;
@@ -289,7 +291,7 @@ static Frame frame(uint64_t now)
     requested_count = ui_view_covers(&view, &nav, &shell, &model, requested, 48u);
     uint64_t t0 = now_us();
     DrawList *dl = ui_render_begin(render);
-    UiFrameInput in = {.dl = dl, .atlas = ui_render_atlas(render), .nav = &nav, .shell = &shell, .model = &model,
+    UiFrameInput in = {.dl = dl, .forest_texture = ui_forest_prepare(&forest, ui_prefs_theme(&model.prefs)), .atlas = ui_render_atlas(render), .nav = &nav, .shell = &shell, .model = &model,
                        .cover = cover_lookup, .cover_context = NULL, .cover_large = large_lookup, .build = "abcdef123456", .now = now,
                        .controller = controller, .network = &net, .settings = &fake_settings,
                        .settings_draft = settings_draft, .wall_seconds = 1761300000u, .transitions = transitions, .report = report};
@@ -297,6 +299,7 @@ static Frame frame(uint64_t now)
     if (ui_screen_draw(&view, &in, &res)) { fprintf(stderr, "draw failed %d\n", errno); exit(3); }
     uint64_t t1 = now_us();
     DrawCpuSources sources = {ui_render_atlas(render), texture_lookup, NULL};
+    ui_forest_sources(&forest, &sources);
     if (ui_render_cpu(render, pixels, W, H, &sources) < 0) { fprintf(stderr, "raster failed\n"); exit(4); }
     uint64_t t2 = now_us();
     DlStats ds;
@@ -587,12 +590,12 @@ static void runtime_launch(void)   /* the start of the installed game 1006 faile
     model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 208   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 212   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1310,6 +1313,11 @@ static int views(const char *dir)
                 if (step == 206) { name = "runtime-auto-library"; nav_open(&nav, NAV_LICENSES); nav_grid(&nav, 60, 6); nav_focus(&nav, 59); }
                 else { name = "runtime-auto-settings"; nav_open(&nav, NAV_SETTINGS); nav_list(&nav, APP_GROUP_COUNT); nav_focus(&nav, APP_GROUP_RUNTIME); }
             }
+        }
+        else if (step >= 208 && step <= 211) {
+            static const char *const themes[] = {"theme-steam", "theme-epic", "theme-gog", "theme-christmas"};
+            name = themes[step-208]; full_state(); open_group(APP_GROUP_GENERAL); focus_item = APP_ITEM_SET_THEME;
+            model.prefs.ext_flags = (uint32_t)(step-208) << UI_EXT_THEME_SHIFT;
         }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */
@@ -2394,6 +2402,32 @@ static int report_screen(const char *dir, const char *url)
     return 0;
 }
 
+static int theme_frames(void)
+{
+    setup(60);
+    model.download_count = 0;
+    (void)frame(1000);
+    Frame f = frame(1500);
+    if (check(&f, "base") || f.animating || forest.pixels) return 1;
+    memcpy(reference, pixels, sizeof(pixels));
+    for (unsigned i = 1; i < UI_THEME_COUNT; ++i) {
+        model.prefs.ext_flags = i << UI_EXT_THEME_SHIFT;
+        f = frame(2000 + i * 500);
+        if (check(&f, "theme") || !memcmp(reference, pixels, sizeof(pixels))) return 2;
+        if ((i == UI_THEME_CHRISTMAS) != !!(f.animating & UI_ANIMATING_AMBIENT)) return 3;
+    }
+    if (!forest.pixels) return 4;
+    uint32_t *saved = forest.pixels;
+    uint32_t at[W];
+    memcpy(at, pixels + 30 * W, sizeof(at));
+    f = frame(3750);
+    if (check(&f, "snow") || saved != forest.pixels || !memcmp(at, pixels + 30 * W, sizeof(at))) return 5;
+    model.prefs.ext_flags = 0;
+    f = frame(4100);
+    if (check(&f, "return") || f.animating || forest.pixels || memcmp(reference, pixels, sizeof(pixels))) return 6;
+    puts("{\"themes\":true}");
+    return 0;
+}
 int main(int argc, char **argv)
 {
     if (argc < 2) return 2;
@@ -2402,6 +2436,7 @@ int main(int argc, char **argv)
     if (!render) { fprintf(stderr, "render: %d\n", errno); return 2; }
     int rc;
     if (!strcmp(argv[1], "views")) rc = views(argc > 2 ? argv[2] : NULL);
+    else if (!strcmp(argv[1], "themes")) rc = theme_frames();
     else if (!strcmp(argv[1], "virtual")) rc = virtual_cost();
     else if (!strcmp(argv[1], "perf")) rc = perf(argc > 2 ? (uint32_t)atoi(argv[2]) : 20000, argc > 3 ? (unsigned)atoi(argv[3]) : 120);
     else if (!strcmp(argv[1], "damage")) rc = damage();
@@ -2435,6 +2470,7 @@ int main(int argc, char **argv)
     }
     else if (!strcmp(argv[1], "report") && argc == 4) rc = report_screen(argv[2], argv[3]);
     else rc = 2;
+    ui_forest_prepare(&forest, UI_THEME_STEAM);
     ui_render_destroy(render);
     MemoryStats ms;
     memory_stats(&ms);

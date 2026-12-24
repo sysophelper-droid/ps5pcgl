@@ -104,6 +104,7 @@ enum {
     APP_ITEM_MEMFIX_YES, APP_ITEM_MEMFIX_NO,   /* 1.4.5: the result screen's memory fix question (UiLaunch.memory_fix ASK) */
     APP_ITEM_SET_LIGHTBAR,   /* 1.4.5: Ogólne > "Podświetlenie pada" (ui-ext.bin, docs/LIGHT_BAR.md) */
     APP_ITEM_SET_LAN_WEB,   /* 1.4.5: "Dostęp przez sieć" of Biblioteka i pobieranie (docs/LAN_ACCESS.md; this run only) */
+    APP_ITEM_SET_THEME,
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */

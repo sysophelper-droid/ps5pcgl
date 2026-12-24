@@ -139,25 +139,25 @@ typedef struct {DlColor disc, symbol, dim;} Palette;
 /* Opaque colours only: overlapping parts (d-pad arms, stroke joints) never
  * show double blending. Disabled marks are mixed towards the theme
  * background instead of being drawn translucent. */
-static Palette palette(int style, UiIcon icon)
+static Palette palette(const UiPalette *colors, int style, UiIcon icon)
 {
     Palette p;
     int base = style & 0xff;
     if (base == UI_ICON_STYLE_INVERSE) {
-        p.disc = dl_rgb(UI_COLOR_TEXT);
-        p.symbol = dl_rgb(UI_COLOR_ICON_INK);
+        p.disc = dl_rgb(colors->text);
+        p.symbol = dl_rgb(colors->icon_ink);
     } else {
-        p.disc = dl_rgb(UI_COLOR_ICON_DISC);
-        p.symbol = dl_rgb(UI_COLOR_TEXT);
+        p.disc = dl_rgb(colors->icon_disc);
+        p.symbol = dl_rgb(colors->text);
     }
-    p.dim = dl_mix(dl_rgb(UI_COLOR_MUTED), p.disc, 0.45f);
+    p.dim = dl_mix(dl_rgb(colors->muted), p.disc, 0.45f);
     if (base == UI_ICON_STYLE_COLOR) {
         static const uint32_t face[] = {0, UI_PAD_CROSS, UI_PAD_CIRCLE, UI_PAD_TRIANGLE, UI_PAD_SQUARE};
         if (icon >= UI_ICON_CROSS && icon <= UI_ICON_SQUARE)
             p.symbol = dl_rgb(face[icon]);
     }
     if (style & UI_ICON_STYLE_DISABLED) {
-        DlColor bg = dl_rgb(UI_COLOR_BACKGROUND);
+        DlColor bg = dl_rgb(colors->background);
         p.disc = dl_mix(p.disc, bg, 0.5f);
         p.symbol = dl_mix(p.symbol, bg, 0.6f);
         p.dim = dl_mix(p.dim, bg, 0.6f);
@@ -278,7 +278,7 @@ static int full_since(const DrawList *dl, const DlStats *before)
     return now.dropped != before->dropped;
 }
 
-int ui_icon_draw(DrawList *dl, UiIcon icon, float x, float y, float size, int style)
+int ui_icon_draw(DrawList *dl, const UiPalette *colors, UiIcon icon, float x, float y, float size, int style)
 {
     int base = style & ~UI_ICON_STYLE_DISABLED;
     if (!dl || !icon_valid(icon) || !size_valid(size) || base < UI_ICON_STYLE_MONO || base > UI_ICON_STYLE_INVERSE ||
@@ -287,7 +287,7 @@ int ui_icon_draw(DrawList *dl, UiIcon icon, float x, float y, float size, int st
         errno = EINVAL;
         return -1;
     }
-    Palette p = palette(style, icon);
+    Palette p = palette(colors, style, icon);
     DlStats before;
     dl_stats(dl, &before);
     if (draw_icon(dl, icon, x, y, size, &p)) {
@@ -364,14 +364,14 @@ static int logo_result(DrawList *dl, const DlStats *before, int rc)
     return -1;
 }
 
-int ui_provider_logo(DrawList *dl, unsigned provider, float x, float y, float size, int style)
+int ui_provider_logo(DrawList *dl, const UiPalette *colors, unsigned provider, float x, float y, float size, int style)
 {
     int base = style & ~UI_ICON_STYLE_DISABLED;
     if (!logo_args(dl, provider, x, y, size) || base < UI_ICON_STYLE_MONO || base > UI_ICON_STYLE_INVERSE) {
         errno = EINVAL;
         return -1;
     }
-    Palette p = palette(base == UI_ICON_STYLE_COLOR ? (style & UI_ICON_STYLE_DISABLED) : style, UI_ICON_NONE);
+    Palette p = palette(colors, base == UI_ICON_STYLE_COLOR ? (style & UI_ICON_STYLE_DISABLED) : style, UI_ICON_NONE);
     DlStats before;
     dl_stats(dl, &before);
     float cx = x + 0.5f * size, cy = y + 0.5f * size;
@@ -380,7 +380,7 @@ int ui_provider_logo(DrawList *dl, unsigned provider, float x, float y, float si
     return logo_result(dl, &before, rc);
 }
 
-int ui_provider_badge(DrawList *dl, unsigned provider, float x, float y, float size)
+int ui_provider_badge(DrawList *dl, const UiPalette *colors, unsigned provider, float x, float y, float size)
 {
     if (!logo_args(dl, provider, x, y, size)) {
         errno = EINVAL;
@@ -389,10 +389,10 @@ int ui_provider_badge(DrawList *dl, unsigned provider, float x, float y, float s
     DlStats before;
     dl_stats(dl, &before);
     float cx = x + 0.5f * size, cy = y + 0.5f * size;
-    int rc = dl_circle(dl, cx, cy, 0.5f * size, dl_rgba(UI_COLOR_OVERLAY, 0.82f));
-    rc |= dl_ring(dl, cx, cy, 0.5f * size, 0.06f * size > 1.0f ? 0.06f * size : 1.0f, dl_rgba(UI_COLOR_TEXT, 0.22f)); /* edge on dark covers */
+    int rc = dl_circle(dl, cx, cy, 0.5f * size, dl_rgba(colors->overlay, 0.82f));
+    rc |= dl_ring(dl, cx, cy, 0.5f * size, 0.06f * size > 1.0f ? 0.06f * size : 1.0f, dl_rgba(colors->text, 0.22f)); /* edge on dark covers */
     /* Cut-outs in the opaque overlay colour: the symbol reads the same over any cover. */
-    rc |= draw_logo(dl, provider, cx, cy, 0.8f * size, dl_rgb(UI_COLOR_TEXT), dl_rgb(UI_COLOR_OVERLAY));
+    rc |= draw_logo(dl, provider, cx, cy, 0.8f * size, dl_rgb(colors->text), dl_rgb(colors->overlay));
     return logo_result(dl, &before, rc);
 }
 
@@ -416,7 +416,7 @@ static float hint_width(const struct FontAtlas *atlas, const UiHint *h, int *tex
     return w;
 }
 
-int ui_hint_bar(DrawList *dl, const UiHint *hints, unsigned count, const struct FontAtlas *atlas, float x, float y,
+int ui_hint_bar(DrawList *dl, const UiPalette *colors, const UiHint *hints, unsigned count, const struct FontAtlas *atlas, float x, float y,
                 int align, int style, float *width)
 {
     if (width)
@@ -465,7 +465,7 @@ int ui_hint_bar(DrawList *dl, const UiHint *hints, unsigned count, const struct 
                 continue;
             if (icons_drawn)
                 pen += 6.0f;
-            if (ui_icon_draw(dl, h->icons[k], pen, icon_y, (float)UI_HINT_ICON_SIZE, style))
+            if (ui_icon_draw(dl, colors, h->icons[k], pen, icon_y, (float)UI_HINT_ICON_SIZE, style))
                 failed = 1;
             pen += ui_icon_width(h->icons[k], (float)UI_HINT_ICON_SIZE);
             ++icons_drawn;
@@ -473,8 +473,8 @@ int ui_hint_bar(DrawList *dl, const UiHint *hints, unsigned count, const struct 
         if (h->label && *h->label) {
             if (icons_drawn)
                 pen += (float)UI_HINT_LABEL_GAP;
-            DlColor ink = disabled ? dl_mix(dl_rgb(UI_COLOR_TEXT), dl_rgb(UI_COLOR_BACKGROUND), 0.6f)
-                                   : dl_rgb(UI_COLOR_TEXT);
+            DlColor ink = disabled ? dl_mix(dl_rgb(colors->text), dl_rgb(colors->background), 0.6f)
+                                   : dl_rgb(colors->text);
             int m = dl_text(dl, atlas, UI_FONT_SMALL, h->label, pen, baseline, ink, NULL);
             if (m < 0)
                 failed = 1;

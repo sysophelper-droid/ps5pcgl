@@ -175,44 +175,84 @@ void ui_format_plural(unsigned key, uint32_t n, char out[48])
 
 /* ---------- shapes ---------- */
 static void rec(UiCanvas *c, int rc) { if (rc) ++c->errors; }
-void ui_background(UiCanvas *c)
+/* Stable positions from a fixed seed and monotonic time. Integer wrapping keeps
+ * the motion smooth across long sessions. No state or per-frame allocation. */
+static uint32_t snow_next(uint32_t *seed)
 {
-    rec(c, dl_gradient(c->dl, dl_make_rect(0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT), 0, rgb(UI_COLOR_BACKGROUND_TOP),
-                       rgb(UI_COLOR_BACKGROUND_BOTTOM)));
+    *seed = *seed * 1664525u + 1013904223u;
+    return *seed >> 8;
+}
+/* Ease into the quieter regions over 40 px instead of blinking at the boundary. */
+static float snow_band(float point, float lo, float hi)
+{
+    float distance = point < lo ? lo - point : point > hi ? point - hi : 0;
+    return distance < 40 ? 1 - distance * 0.025f : 0;
+}
+static void snowfall(UiCanvas *c)
+{
+    uint32_t seed = 2412;
+    for (unsigned i = 0; i < 490; ++i) {
+        float depth = (float)(snow_next(&seed) & 255u) / 255.0f;
+        depth *= depth;
+        unsigned speed = 22u + (unsigned)(59 * depth) + snow_next(&seed) % 13u;
+        uint64_t phase = snow_next(&seed);
+        float y = (float)((c->now * speed + phase) % 1120000u) * 0.001f - 20;
+        float sway;
+        dl_sincos((float)((c->now + phase) % 8000u) * 0.00078539816f, &sway, NULL);
+        float x = (float)((c->now * 11u + snow_next(&seed)) % 1920000u) * 0.001f + (5 + 21 * depth) * sway;
+        if (x < 0) x += 1920;
+        if (x >= 1920) x -= 1920;
+        float alpha = 0.27f + 0.52f * depth;
+        /* Keep the header, footer and central text quiet. */
+        float header = snow_band(y, 80, 238) + snow_band(y, 950, 1030);
+        alpha *= 1 - 0.86f * snow_band(x, 105, 1815) * header;
+        alpha *= 1 - 0.62f * snow_band(x, 530, 1300) * snow_band(y, 240, 835);
+        rec(c, dl_circle(c->dl, x, y, 0.9f + 2.9f * depth, dl_rgba(0xfffcf6, alpha)));
+    }
+    c->animating |= UI_ANIMATING_AMBIENT;
+}
+void ui_background(UiCanvas *c, unsigned theme, uint32_t forest_texture)
+{
+    DlRect screen = dl_make_rect(0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT);
+    rec(c, dl_gradient(c->dl, screen, 0, rgb(c->colors->background_top), rgb(c->colors->background_bottom)));
+    if (theme == UI_THEME_CHRISTMAS) {
+        if (forest_texture) rec(c, dl_image(c->dl, forest_texture, screen, dl_make_rect(0, 0, 1, 1), rgb(0xffffff), 0));
+        snowfall(c);
+    }
 }
 void ui_scrim(UiCanvas *c, float alpha)
 {
-    rec(c, dl_rect(c->dl, dl_make_rect(0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT), dl_rgba(UI_COLOR_OVERLAY, alpha)));
+    rec(c, dl_rect(c->dl, dl_make_rect(0, 0, DL_VIRTUAL_WIDTH, DL_VIRTUAL_HEIGHT), dl_rgba(c->colors->overlay, alpha)));
 }
 void ui_panel(UiCanvas *c, DlRect r, float radius, uint32_t color, float alpha)
 {
     rec(c, dl_shadow(c->dl, dl_make_rect(r.x, r.y + UI_SHADOW_OFFSET_Y, r.w, r.h), radius, UI_SHADOW_SOFTNESS,
-                     dl_rgba(UI_COLOR_SHADOW, UI_ALPHA_SHADOW)));
+                     dl_rgba(c->colors->shadow, UI_ALPHA_SHADOW)));
     rec(c, dl_rounded_rect(c->dl, r, radius, dl_rgba(color, alpha)));
 }
 void ui_focus_ring(UiCanvas *c, DlRect r, float radius)
 {
     float g = (float)UI_FOCUS_GAP + (float)UI_FOCUS_RING;
     DlRect ring = dl_make_rect(r.x - g, r.y - g, r.w + 2 * g, r.h + 2 * g);
-    rec(c, dl_glow(c->dl, r, radius, UI_GLOW_SPREAD, dl_rgba(UI_COLOR_ACCENT, UI_ALPHA_GLOW)));
-    rec(c, dl_bordered_rect(c->dl, ring, radius + g, dl_rgba(0, 0), UI_FOCUS_RING, rgb(UI_COLOR_ACCENT)));
+    rec(c, dl_glow(c->dl, r, radius, UI_GLOW_SPREAD, dl_rgba(c->colors->accent, c->colors->glow)));
+    rec(c, dl_bordered_rect(c->dl, ring, radius + g, dl_rgba(0, 0), UI_FOCUS_RING, rgb(c->colors->focus)));
 }
 void ui_button(UiCanvas *c, DlRect r, const char *label, const char *value, int focused, int enabled)
 {
     if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
-    rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
-    uint32_t ink = enabled ? UI_COLOR_TEXT : UI_COLOR_MUTED;
+    rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, rgb(focused ? c->colors->selected : c->colors->panel)));
+    uint32_t ink = enabled ? c->colors->text : c->colors->muted;
     float baseline = r.y + 0.5f * r.h + 14.0f;
     float value_w = value && *value ? ui_text_measure(c, UI_FONT_SMALL, value) : 0.0f;
     if (label) (void)ui_text_fit(c, UI_FONT_BODY, label, r.x + 28, baseline, r.w - 56 - (value_w ? value_w + 24 : 0), ink);
     if (value_w) (void)ui_text_aligned(c, UI_FONT_SMALL, value, r.x + r.w - 28, baseline - 2, UI_ALIGN_RIGHT,
-                                       UI_COLOR_MUTED);
-    if (!enabled) rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgba(UI_COLOR_OVERLAY, 0.25f)));
+                                       c->colors->muted);
+    if (!enabled) rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgba(c->colors->overlay, 0.25f)));
 }
 void ui_progress(UiCanvas *c, DlRect r, float fraction, uint32_t color)
 {
     float radius = 0.5f * r.h;
-    rec(c, dl_rounded_rect(c->dl, r, radius, dl_rgba(UI_COLOR_OVERLAY, 0.85f)));
+    rec(c, dl_rounded_rect(c->dl, r, radius, dl_rgba(c->colors->overlay, 0.85f)));
     if (fraction >= 0.0f) {
         if (fraction > 1.0f) fraction = 1.0f;
         float w = r.w * fraction;
@@ -229,8 +269,8 @@ void ui_progress(UiCanvas *c, DlRect r, float fraction, uint32_t color)
 void ui_spinner(UiCanvas *c, float cx, float cy, float radius)
 {
     float turn = (float)(c->now % UI_ANIM_SPINNER_PERIOD_MS) / (float)UI_ANIM_SPINNER_PERIOD_MS * 6.2831853f;
-    rec(c, dl_ring(c->dl, cx, cy, radius, 4, dl_rgba(UI_COLOR_TEXT, 0.12f)));
-    rec(c, dl_arc(c->dl, cx, cy, radius, 4, turn, 4.2f, rgb(UI_COLOR_ACCENT), 1));
+    rec(c, dl_ring(c->dl, cx, cy, radius, 4, dl_rgba(c->colors->text, 0.12f)));
+    rec(c, dl_arc(c->dl, cx, cy, radius, 4, turn, 4.2f, rgb(c->colors->accent), 1));
     c->animating |= UI_ANIMATING_AMBIENT;
 }
 float ui_badge(UiCanvas *c, float x, float y, const char *text, uint32_t text_rgb, uint32_t fill, float alpha)
@@ -246,29 +286,29 @@ void ui_toast(UiCanvas *c, const char *text)
     float w = ui_text_measure(c, UI_FONT_BODY, text) + 64.0f;
     if (w > 1400.0f) w = 1400.0f;
     DlRect r = dl_make_rect(0.5f * (DL_VIRTUAL_WIDTH - w), 870, w, 72);
-    ui_panel(c, r, UI_RADIUS_LARGE, UI_COLOR_SELECTED, 0.96f);
-    rec(c, dl_rect(c->dl, dl_make_rect(r.x + 20, r.y + 18, 4, 36), rgb(UI_COLOR_ACCENT)));
-    (void)ui_text_fit(c, UI_FONT_BODY, text, r.x + 40, r.y + 50, w - 64, UI_COLOR_TEXT);
+    ui_panel(c, r, UI_RADIUS_LARGE, c->colors->selected, 0.96f);
+    rec(c, dl_rect(c->dl, dl_make_rect(r.x + 20, r.y + 18, 4, 36), rgb(c->colors->accent)));
+    (void)ui_text_fit(c, UI_FONT_BODY, text, r.x + 40, r.y + 50, w - 64, c->colors->text);
 }
 void ui_message(UiCanvas *c, DlRect area, const char *title, const char *body, int spinner)
 {
     float cx = area.x + 0.5f * area.w, y = area.y + 0.5f * area.h - (body ? 40.0f : 0.0f);
     if (spinner) { ui_spinner(c, cx, y - 90, 30); }
-    if (title) (void)ui_text_aligned(c, UI_FONT_POLISH, title, cx, y, UI_ALIGN_CENTER, UI_COLOR_TEXT);
-    if (body) (void)ui_text_aligned(c, UI_FONT_BODY, body, cx, y + 70, UI_ALIGN_CENTER, UI_COLOR_MUTED);
+    if (title) (void)ui_text_aligned(c, UI_FONT_POLISH, title, cx, y, UI_ALIGN_CENTER, c->colors->text);
+    if (body) (void)ui_text_aligned(c, UI_FONT_BODY, body, cx, y + 70, UI_ALIGN_CENTER, c->colors->muted);
 }
 
 /* ---------- cover ---------- */
 void ui_cover(UiCanvas *c, DlRect r, uint32_t texture, int state, const char *name, float radius)
 {
     rec(c, dl_shadow(c->dl, dl_make_rect(r.x, r.y + UI_SHADOW_OFFSET_Y, r.w, r.h), radius, UI_SHADOW_SOFTNESS,
-                     dl_rgba(UI_COLOR_SHADOW, UI_ALPHA_SHADOW)));
+                     dl_rgba(c->colors->shadow, UI_ALPHA_SHADOW)));
     if (state == COVER_READY && texture) {
         rec(c, dl_image(c->dl, texture, r, dl_make_rect(0, 0, 1, 1), rgb(0xffffff), radius));
         return;
     }
     /* Placeholder: theme gradient + first letter of the (untrusted) name. */
-    rec(c, dl_gradient(c->dl, r, radius, rgb(UI_COLOR_SELECTED), rgb(UI_COLOR_PANEL)));
+    rec(c, dl_gradient(c->dl, r, radius, rgb(c->colors->selected), rgb(c->colors->panel)));
     char letter[8] = "";
     if (name && *name) {
         const char *p = name, *start = name;
@@ -278,23 +318,23 @@ void ui_cover(UiCanvas *c, DlRect r, uint32_t texture, int state, const char *na
     int role = r.w >= 200.0f ? UI_FONT_HEADING : UI_FONT_POLISH;
     float w = ui_text_measure(c, role, letter);
     float baseline = r.y + 0.5f * r.h + 0.35f * (float)font_atlas_ascent(role);
-    (void)ui_text_alpha(c, role, letter, r.x + 0.5f * (r.w - w), baseline, dl_rgba(UI_COLOR_TEXT, 0.35f));
+    (void)ui_text_alpha(c, role, letter, r.x + 0.5f * (r.w - w), baseline, dl_rgba(c->colors->text, 0.35f));
     if (state == COVER_LOADING)
         rec(c, dl_rounded_rect(c->dl, dl_make_rect(r.x + 0.5f * r.w - 24, r.y + r.h - 28, 48, 6), 3,
-                               dl_rgba(UI_COLOR_ACCENT, 0.7f)));
+                               dl_rgba(c->colors->accent, 0.7f)));
 }
 
 /* ---------- hints ---------- */
 void ui_hints(UiCanvas *c, const UiHint *hints, unsigned count, const char *build)
 {
-    rec(c, dl_rect(c->dl, dl_make_rect(0, 960, DL_VIRTUAL_WIDTH, 1), dl_rgba(UI_COLOR_DIVIDER, 0.8f)));
+    rec(c, dl_rect(c->dl, dl_make_rect(0, 960, DL_VIRTUAL_WIDTH, 1), dl_rgba(c->colors->divider, 0.8f)));
     if (count > UI_HINT_LIMIT) count = UI_HINT_LIMIT;
-    if (count) account(c, ui_hint_bar(c->dl, hints, count, c->atlas, DL_VIRTUAL_WIDTH - UI_MARGIN_X, UI_HINT_BAR_Y,
+    if (count) account(c, ui_hint_bar(c->dl, c->colors, hints, count, c->atlas, DL_VIRTUAL_WIDTH - UI_MARGIN_X, UI_HINT_BAR_Y,
                                       UI_ALIGN_RIGHT, UI_ICON_STYLE_MONO, NULL));
     if (build && *build) {
         char text[48];
         snprintf(text, sizeof(text), "Build %.24s", build);
-        (void)ui_text(c, UI_FONT_SMALL, text, UI_MARGIN_X, UI_HINT_BAR_Y + 32, UI_COLOR_DIVIDER);
+        (void)ui_text(c, UI_FONT_SMALL, text, UI_MARGIN_X, UI_HINT_BAR_Y + 32, c->colors->divider);
     }
 }
 

@@ -5,6 +5,7 @@
 ## 1.4.9 (nieopublikowane)
 
 - CONTROL Resonant i Alan Wake 2 rysują cały świat gry i nie zamykają się przy dużych lokacjach. Runtime `0.2.0-ps5pcgl.44` ma dla nich osobny sterownik i bibliotekę Direct3D 12, a aplikacja ustawia je sama. Pozostałe gry korzystają z tego samego sterownika co wcześniej.
+- Motywy interfejsu w **Ustawienia → Ogólne → Motyw**: Steam-like (domyślny), Epic-like, GOG-like i Christmas z zimowym lasem i padającym śniegiem.
 
 ## 1.4.7 (2026-12-19, wydanie testowe)
 

@@ -23,6 +23,7 @@ typedef struct {
     int missing;       /* glyphs missing from the font (sum) */
     int errors;        /* rejected primitives (EINVAL/ENOSPC) */
     int animating;     /* UI_ANIMATING_* bits: the frame changes with time, redraw again */
+    const UiPalette *colors;
 } UiCanvas;
 /* UiCanvas.animating / UiFrameResult.animating: MOTION a transition (ui_anim_step, letter
  * overlay) drawn at the display rate; AMBIENT a slow periodic change (caret blink, spinner,
@@ -62,7 +63,7 @@ void ui_format_rate(uint64_t bytes_per_second, char out[32]);
 void ui_format_plural(unsigned key, uint32_t count, char out[48]);
 
 /* ---- shapes ---- */
-void ui_background(UiCanvas *c);
+void ui_background(UiCanvas *c, unsigned theme, uint32_t forest_texture);
 void ui_scrim(UiCanvas *c, float alpha);
 void ui_panel(UiCanvas *c, DlRect r, float radius, uint32_t rgb, float alpha);
 /* Focus ring around r (accent outline + glow). */

@@ -1798,6 +1798,9 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_HZ) {   /* 1.4.4: the next launches of games on Domyślne (perf_poll) */
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.refresh_120 = (uint8_t)in->value;
+    } else if (in->kind == UI_INTENT_PREF_THEME) {
+        if (in->value >= UI_THEME_COUNT) { errno = EINVAL; return -1; }
+        next.ext_flags = (next.ext_flags & ~UI_EXT_THEME_MASK) | (in->value << UI_EXT_THEME_SHIFT);
     } else if (in->kind == UI_INTENT_PREF_LIGHTBAR) {   /* 1.4.5: the frame loop follows it at once (docs/LIGHT_BAR.md) */
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.ext_flags = in->value ? next.ext_flags & ~UI_EXT_LIGHTBAR_OFF : next.ext_flags | UI_EXT_LIGHTBAR_OFF;
@@ -1810,7 +1813,8 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || (size_change && in->value != 2) ||
                      in->kind == UI_INTENT_PREF_CLOUD || in->kind == UI_INTENT_PREF_SWITCH_KEYS;
     const int hz = in->kind == UI_INTENT_PREF_HZ;   /* 1.4.4: ui-hz.bin alone (ui-perf.bin stays what 1.4.3 reads) */
-    const int ext = in->kind == UI_INTENT_PREF_LIGHTBAR || (size_change && (in->value == 2 || (b->prefs.ext_flags & UI_EXT_HUD_XL)));
+    const int ext = in->kind == UI_INTENT_PREF_LIGHTBAR || in->kind == UI_INTENT_PREF_THEME ||
+                    (size_change && (in->value == 2 || (b->prefs.ext_flags & UI_EXT_HUD_XL)));
     /* 1.4.3 review: a ui-perf.bin written while "Zapisy w chmurze" was unknown holds the paused value (off) unless chosen now */
     if (perf) next.cloud_unknown = 0;
     unsigned char out[UI_PREFS_FILE_SIZE];
@@ -3160,7 +3164,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
     case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS:
     case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS:
-    case UI_INTENT_PREF_HZ: case UI_INTENT_PREF_LIGHTBAR: {
+    case UI_INTENT_PREF_HZ: case UI_INTENT_PREF_LIGHTBAR: case UI_INTENT_PREF_THEME: {
         int rc = prefs_change(b, in);
         if (!rc) { m->prefs = b->prefs; language_poll(b); perf_poll(b); }
         return rc;

@@ -78,10 +78,10 @@ static const char *install_text(int state)
         I18N_STATE_INSTALL_BROKEN, I18N_STATE_INSTALL_REMOVING, I18N_STATE_INSTALL_UNKNOWN};
     return i18n_text(state >= 0 && state < UI_INSTALL_STATE_COUNT ? texts[state] : I18N_STATE_INSTALL_UNKNOWN);
 }
-static uint32_t install_color(int state)
+static uint32_t install_color(const UiCanvas *c, int state)
 {
-    return state == UI_INSTALL_INSTALLED ? UI_COLOR_SUCCESS : state == UI_INSTALL_BROKEN ? UI_COLOR_DANGER :
-           state == UI_INSTALL_UPDATE || state == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT;
+    return state == UI_INSTALL_INSTALLED ? c->colors->success : state == UI_INSTALL_BROKEN ? c->colors->danger :
+           state == UI_INSTALL_UPDATE || state == UI_INSTALL_PAUSED ? c->colors->warning : c->colors->accent;
 }
 static const char *type_text(int type)
 {
@@ -174,10 +174,10 @@ const char *ui_scr_badge_text(int badge)
                                                    I18N_STATE_BADGE_LOGOUT, I18N_STATE_BADGE_ERROR, I18N_STATE_BADGE_SIGNED_OUT};
     return badge >= 0 && badge < UI_BADGE_COUNT ? i18n_text(texts[badge]) : "";
 }
-static uint32_t badge_color(int badge)
+static uint32_t badge_color(const UiCanvas *c, int badge)
 {
-    return badge == UI_BADGE_ONLINE ? UI_COLOR_SUCCESS : badge == UI_BADGE_ERROR ? UI_COLOR_DANGER :
-           badge == UI_BADGE_SIGNED_OUT ? UI_COLOR_MUTED : UI_COLOR_WARNING;
+    return badge == UI_BADGE_ONLINE ? c->colors->success : badge == UI_BADGE_ERROR ? c->colors->danger :
+           badge == UI_BADGE_SIGNED_OUT ? c->colors->muted : c->colors->warning;
 }
 /* The connected platforms ("Steam, Epic Games"), else the state of the accounts. */
 static void accounts_line(const UiModel *m, char *out, size_t capacity)
@@ -453,22 +453,22 @@ unsigned ui_scr_focus(const UiFrameInput *in, unsigned view)
 static float top_bar_status(UiCanvas *c, const UiFrameInput *in, const char *title, float reserve)
 {
     const UiModel *m = in->model;
-    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(UI_COLOR_ACCENT)));
-    float x = 145.0f + ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, UI_COLOR_TEXT);
+    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(c->colors->accent)));
+    float x = 145.0f + ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, c->colors->text);
     if (title && *title) {
-        (void)ui_text(c, UI_FONT_SMALL, "·", x + 14, 124, UI_COLOR_MUTED);
-        x += 36.0f + ui_text(c, UI_FONT_SMALL, title, x + 36, 124, UI_COLOR_MUTED);
+        (void)ui_text(c, UI_FONT_SMALL, "·", x + 14, 124, c->colors->muted);
+        x += 36.0f + ui_text(c, UI_FONT_SMALL, title, x + 36, 124, c->colors->muted);
     }
     /* Right side, from the right edge: accounts (B2: GOG, Epic, then Steam - Steam reads first), downloads, controller. */
     float right = DL_VIRTUAL_WIDTH - UI_MARGIN_X, w;
     for (int p = PROVIDER_GOG; p >= PROVIDER_STEAM; --p) {
         int badge = ui_scr_account_badge(m, (unsigned)p);
         if (badge == UI_BADGE_HIDDEN) continue;
-        w = ui_text_aligned(c, UI_FONT_SMALL, ui_scr_badge_text(badge), right, 124, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        w = ui_text_aligned(c, UI_FONT_SMALL, ui_scr_badge_text(badge), right, 124, UI_ALIGN_RIGHT, c->colors->muted);
         float lx = right - w - 42;   /* 30 px logo, 12 px to the text */
-        rec(c, ui_provider_logo(c->dl, (unsigned)p, lx, 99, 30, UI_ICON_STYLE_MONO));
-        rec(c, dl_circle(c->dl, lx + 27, 126, 8, dl_rgb(UI_COLOR_BACKGROUND_TOP)));   /* cut-out edge on the logo's corner */
-        rec(c, dl_circle(c->dl, lx + 27, 126, 6, dl_rgb(badge_color(badge))));
+        rec(c, ui_provider_logo(c->dl, c->colors, (unsigned)p, lx, 99, 30, UI_ICON_STYLE_MONO));
+        rec(c, dl_circle(c->dl, lx + 27, 126, 8, dl_rgb(c->colors->background_top)));   /* cut-out edge on the logo's corner */
+        rec(c, dl_circle(c->dl, lx + 27, 126, 6, dl_rgb(badge_color(c, badge))));
         right = lx - 28;
     }
     right -= 28;
@@ -480,10 +480,10 @@ static float top_bar_status(UiCanvas *c, const UiFrameInput *in, const char *tit
             I18N_FORMAT(text, sizeof(text), I18N_UI_PHASE_PROGRESS, I18N_ARG_STR("phase", ui_download_local_text(d->local)), I18N_ARG_UINT("percent", d->progress));
         else if (d->state == UI_INSTALL_DOWNLOADING && d->progress <= 100) I18N_FORMAT(text, sizeof(text), I18N_UI_DOWNLOADING, I18N_ARG_UINT("percent", d->progress));
         else ui_format_plural(I18N_UI_TASKS, m->download_count, text);
-        w = ui_text_aligned(c, UI_FONT_SMALL, text, right, 124, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        w = ui_text_aligned(c, UI_FONT_SMALL, text, right, 124, UI_ALIGN_RIGHT, c->colors->muted);
         float sweep = d->progress <= 100 ? 6.2831853f * (float)d->progress / 100.0f : 1.5f;
-        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(UI_COLOR_TEXT, 0.15f)));
-        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(UI_COLOR_ACCENT), 1));
+        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(c->colors->text, 0.15f)));
+        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(c->colors->accent), 1));
         right -= w + 64;
     }
     /* 1.4.3 (docs/RUNTIME_FETCH.md): the runtime job on every screen, left of the games' downloads - phase, percent and bytes, the
@@ -496,17 +496,17 @@ static float top_bar_status(UiCanvas *c, const UiFrameInput *in, const char *tit
         float room = right - x - 48.0f - 34.0f - warning_w - reserve;   /* a gap after the title, the ring, the warning, the search */
         w = ui_text_measure(c, UI_FONT_SMALL, line);
         for (int compact = 1; w > room && compact <= 2; ++compact) { (void)app_shell_runtime_line(m, compact, line, sizeof(line), &fraction); w = ui_text_measure(c, UI_FONT_SMALL, line); }
-        uint32_t color = rt == APP_RT_LINE_READY ? UI_COLOR_SUCCESS : rt == APP_RT_LINE_RUNNING ? UI_COLOR_TEXT : UI_COLOR_WARNING;
+        uint32_t color = rt == APP_RT_LINE_READY ? c->colors->success : rt == APP_RT_LINE_RUNNING ? c->colors->text : c->colors->warning;
         w = ui_text_aligned(c, UI_FONT_SMALL, line, right, 124, UI_ALIGN_RIGHT, color);
         float sweep = rt != APP_RT_LINE_RUNNING ? 6.2831853f : fraction >= 0.0f ? 6.2831853f * fraction : 1.5f;
-        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(UI_COLOR_TEXT, 0.15f)));
-        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(rt == APP_RT_LINE_RUNNING ? UI_COLOR_ACCENT : color), 1));
+        rec(c, dl_ring(c->dl, right - w - 22, 114, 12, 3, dl_rgba(c->colors->text, 0.15f)));
+        rec(c, dl_arc(c->dl, right - w - 22, 114, 12, 3, 0, sweep < 0.1f ? 0.1f : sweep, dl_rgb(rt == APP_RT_LINE_RUNNING ? c->colors->accent : color), 1));
         right -= w + 64;
     }
     if (warning[0]) {   /* never under the title: cut when the room left is shorter */
         float room = right - x - 48.0f;
-        if (room > 0.0f && warning_w - 28.0f <= room) (void)ui_text_aligned(c, UI_FONT_SMALL, warning, right, 124, UI_ALIGN_RIGHT, UI_COLOR_WARNING);
-        else if (room > 60.0f) (void)ui_text_fit(c, UI_FONT_SMALL, warning, right - room, 124, room, UI_COLOR_WARNING);
+        if (room > 0.0f && warning_w - 28.0f <= room) (void)ui_text_aligned(c, UI_FONT_SMALL, warning, right, 124, UI_ALIGN_RIGHT, c->colors->warning);
+        else if (room > 60.0f) (void)ui_text_fit(c, UI_FONT_SMALL, warning, right - room, 124, room, c->colors->warning);
         right -= warning_w;
     }
     return right;
@@ -575,16 +575,16 @@ static void card(UiCanvas *c, const UiFrameInput *in, DlRect r, const UiGame *g,
         char text[32];
         if (s == UI_INSTALL_DOWNLOADING && g->progress <= 100) snprintf(text, sizeof(text), "%u%%", g->progress);
         else snprintf(text, sizeof(text), "%s", install_text(s));
-        (void)ui_badge(c, r.x + 10, r.y + 10, text, install_color(s), UI_COLOR_OVERLAY, 0.85f);
+        (void)ui_badge(c, r.x + 10, r.y + 10, text, install_color(c, s), c->colors->overlay, 0.85f);
         if (bar)
             ui_progress(c, dl_make_rect(r.x + 12, r.y + r.h - 26, r.w - 24, 10),
-                        g->progress <= 100 ? (float)g->progress / 100.0f : -1.0f, s == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT);
+                        g->progress <= 100 ? (float)g->progress / 100.0f : -1.0f, s == UI_INSTALL_PAUSED ? c->colors->warning : c->colors->accent);
     } else bar = 0;
     /* Item 66: platform logo of every game in the lower left corner (the top left holds the install state), above
      * the progress bar while one is shown. */
     if (GAME_ID_PROVIDER(g->appid) < PROVIDER_COUNT)
-        rec(c, ui_provider_badge(c->dl, GAME_ID_PROVIDER(g->appid), r.x + 10, r.y + r.h - 10 - UI_PROVIDER_BADGE - (bar ? 30 : 0), UI_PROVIDER_BADGE));
-    if (g->favorite) rec(c, dl_star(c->dl, r.x + r.w - 26, r.y + 26, 14, dl_rgb(UI_COLOR_WARNING), 0));
+        rec(c, ui_provider_badge(c->dl, c->colors, GAME_ID_PROVIDER(g->appid), r.x + 10, r.y + r.h - 10 - UI_PROVIDER_BADGE - (bar ? 30 : 0), UI_PROVIDER_BADGE));
+    if (g->favorite) rec(c, dl_star(c->dl, r.x + r.w - 26, r.y + 26, 14, dl_rgb(c->colors->warning), 0));
 }
 static void push_zoom(UiCanvas *c, DlRect r, float zoom)
 {
@@ -631,11 +631,11 @@ static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     const char *kind = m->carousel_kind >= 1 && m->carousel_kind <= 4 ? i18n_text(kinds[m->carousel_kind]) : "";
     DlRect area = dl_make_rect(UI_MARGIN_X, UI_CAROUSEL_Y, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_COVER_CAROUSEL_H);
     unsigned count = m->carousel_count < UI_CAROUSEL_MAX ? m->carousel_count : UI_CAROUSEL_MAX;
-    if (*kind && count) (void)ui_text(c, UI_FONT_BODY, kind, UI_MARGIN_X, 204, UI_COLOR_TEXT);
+    if (*kind && count) (void)ui_text(c, UI_FONT_BODY, kind, UI_MARGIN_X, 204, c->colors->text);
     int focus_on_carousel = selected >= NAV_CAROUSEL_FOCUS && !overlay;
     unsigned focus_card = n->carousel_focus;
     if (!count) {
-        ui_panel(c, area, UI_RADIUS_LARGE, UI_COLOR_PANEL, 0.55f);
+        ui_panel(c, area, UI_RADIUS_LARGE, c->colors->panel, 0.55f);
         const char *title = i18n_text(I18N_START_EMPTY), *body = i18n_text(I18N_START_EMPTY_BODY);
         int spinner = 0;
         if (m->library == UI_LIBRARY_SIGNED_OUT) {
@@ -665,11 +665,11 @@ static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         if (focus_card < count) {
             const UiGame *g = &m->carousel[focus_card];
             (void)ui_text_fit(c, UI_FONT_BODY, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), UI_MARGIN_X, 740, 1100,
-                              focus_on_carousel ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+                              focus_on_carousel ? c->colors->text : c->colors->muted);
             char line[PLAYTIME_TEXT_BYTES + 48], time[PLAYTIME_TEXT_BYTES];
             (void)playtime_display_format(g->has_playtime ? 1 : 0, g->playtime_minutes, time);
             I18N_FORMAT(line, sizeof(line), I18N_START_CAROUSEL_LINE, I18N_ARG_STR("state", install_text(g->install)), I18N_ARG_STR("time", time));
-            (void)ui_text_aligned(c, UI_FONT_SMALL, line, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 740, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+            (void)ui_text_aligned(c, UI_FONT_SMALL, line, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 740, UI_ALIGN_RIGHT, c->colors->muted);
         }
     }
     /* Tiles */
@@ -693,10 +693,10 @@ static void draw_start(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         DlRect r = dl_make_rect(UI_MARGIN_X + (float)i * (tile_w + UI_SPACE_M), ty, tile_w, th);
         int focused = !overlay && selected == i;
         if (focused) ui_focus_ring(c, r, UI_RADIUS_LARGE);
-        rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_LARGE, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
-        tile_icon(c, (int)i, r.x + r.w - 72, r.y + 30, focused ? UI_COLOR_ACCENT : UI_COLOR_MUTED);
-        (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(titles[i]), r.x + 28, r.y + 66, r.w - 104, UI_COLOR_TEXT);
-        (void)ui_text_fit(c, UI_FONT_SMALL, sub, r.x + 28, r.y + 112, r.w - 52, UI_COLOR_MUTED);
+        rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_LARGE, dl_rgb(focused ? c->colors->selected : c->colors->panel)));
+        tile_icon(c, (int)i, r.x + r.w - 72, r.y + 30, focused ? c->colors->accent : c->colors->muted);
+        (void)ui_text_fit(c, UI_FONT_BODY, i18n_text(titles[i]), r.x + 28, r.y + 66, r.w - 104, c->colors->text);
+        (void)ui_text_fit(c, UI_FONT_SMALL, sub, r.x + 28, r.y + 112, r.w - 52, c->colors->muted);
     }
     if (overlay) return;
     UiHint hints[5];
@@ -756,33 +756,33 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
           pad = 40.0f, gap = 12.0f;
     if (shown && tabs_w + (float)shown * (pad + gap) > room - sort_w) { pad = 24.0f; gap = 6.0f; }
     if (tabs_w + (float)shown * (pad + gap) > room - sort_w) { sort = ""; sort_w = 0.0f; }
-    rec(c, ui_icon_draw(c->dl, UI_ICON_L1, UI_MARGIN_X, 150, 40, UI_ICON_STYLE_MONO));
+    rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_L1, UI_MARGIN_X, 150, 40, UI_ICON_STYLE_MONO));
     float x = 190;
     for (unsigned at = 0; at < UI_TAB_COUNT; ++at) {
         int i = ui_tab_order(at);
         if (!ui_tab_visible(m, i)) continue;
         float logo = UI_TAB_PLATFORM(i) ? 34.0f : 0.0f, w = label_w[i] + number_w[i] + pad + logo, inset = 0.5f * pad;
-        if (i == m->tab) rec(c, dl_rounded_rect(c->dl, dl_make_rect(x, 148, w, 44), 22, dl_rgb(UI_COLOR_ACCENT)));
+        if (i == m->tab) rec(c, dl_rounded_rect(c->dl, dl_make_rect(x, 148, w, 44), 22, dl_rgb(c->colors->accent)));
         if (logo > 0.0f)
-            rec(c, ui_provider_logo(c->dl, (unsigned)(i - UI_TAB_STEAM), x + inset - 8, 155, 30, i == m->tab ? UI_ICON_STYLE_MONO : UI_ICON_STYLE_INVERSE));
-        (void)ui_text(c, UI_FONT_SMALL, app_shell_tab_label(i), x + inset + logo, 180, i == m->tab ? UI_COLOR_OVERLAY : UI_COLOR_TEXT);
+            rec(c, ui_provider_logo(c->dl, c->colors, (unsigned)(i - UI_TAB_STEAM), x + inset - 8, 155, 30, i == m->tab ? UI_ICON_STYLE_MONO : UI_ICON_STYLE_INVERSE));
+        (void)ui_text(c, UI_FONT_SMALL, app_shell_tab_label(i), x + inset + logo, 180, i == m->tab ? c->colors->overlay : c->colors->text);
         if (numbers[i][0])
-            (void)ui_text(c, UI_FONT_SMALL, numbers[i], x + inset + logo + label_w[i] + 10, 180, i == m->tab ? UI_COLOR_PANEL : UI_COLOR_MUTED);
+            (void)ui_text(c, UI_FONT_SMALL, numbers[i], x + inset + logo + label_w[i] + 10, 180, i == m->tab ? c->colors->panel : c->colors->muted);
         x += w + gap;
     }
-    rec(c, ui_icon_draw(c->dl, UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO));
-    if (sort[0]) (void)ui_text_aligned(c, UI_FONT_SMALL, sort, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 180, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+    rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_R1, x + 8, 150, 40, UI_ICON_STYLE_MONO));
+    if (sort[0]) (void)ui_text_aligned(c, UI_FONT_SMALL, sort, DL_VIRTUAL_WIDTH - UI_MARGIN_X, 180, UI_ALIGN_RIGHT, c->colors->muted);
     if (m->query[0] && qw >= 200.0f) {
-        rec(c, dl_rounded_rect(c->dl, dl_make_rect(qx - 16, 94, qw, 40), 20, dl_rgba(UI_COLOR_PANEL, 0.9f)));
-        (void)ui_text_fit(c, UI_FONT_SMALL, query, qx, 124, qw - 32, UI_COLOR_TEXT);
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(qx - 16, 94, qw, 40), 20, dl_rgba(c->colors->panel, 0.9f)));
+        (void)ui_text_fit(c, UI_FONT_SMALL, query, qx, 124, qw - 32, c->colors->text);
     } else if (m->query[0]) {   /* 1.4.3 review: the header is full (status) - the pill moves to the tab row, after R1 (before the sort) */
         float px = x + 8.0f + 40.0f + 24.0f, end = (sort[0] ? DL_VIRTUAL_WIDTH - UI_MARGIN_X - sort_w : DL_VIRTUAL_WIDTH - UI_MARGIN_X) - 12.0f,
               pw = ui_text_measure(c, UI_FONT_SMALL, query) + 32.0f;
         if (pw > 640.0f) pw = 640.0f;
         if (pw > end - px) pw = end - px;
         if (pw >= 120.0f) {   /* narrower than a few letters: left out (the search keyboard and the results say it) */
-            rec(c, dl_rounded_rect(c->dl, dl_make_rect(px, 150, pw, 40), 20, dl_rgba(UI_COLOR_PANEL, 0.9f)));
-            (void)ui_text_fit(c, UI_FONT_SMALL, query, px + 16, 179, pw - 32, UI_COLOR_TEXT);
+            rec(c, dl_rounded_rect(c->dl, dl_make_rect(px, 150, pw, 40), 20, dl_rgba(c->colors->panel, 0.9f)));
+            (void)ui_text_fit(c, UI_FONT_SMALL, query, px + 16, 179, pw - 32, c->colors->text);
         }
     }
     int bar = app_shell_runtime_reminder(in->shell, m) ? RUNTIME_BAR_SPACE : 0;
@@ -821,7 +821,7 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
                 if (focused) { push_zoom(c, r, zoom); ui_focus_ring(c, r, UI_RADIUS_COVER); }
                 card(c, in, r, g, COVER_KIND_THUMB);
                 if (g) (void)ui_text_fit(c, UI_FONT_SMALL, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), cx, cy + UI_COVER_GRID_H + 40,
-                                         UI_COVER_GRID_W, focused ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+                                         UI_COVER_GRID_W, focused ? c->colors->text : c->colors->muted);
                 if (focused) dl_pop_transform(c->dl);
             }
         dl_pop_clip(c->dl);
@@ -834,9 +834,9 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             if (thumb < 40.0f) thumb = 40.0f;
             float pos = scroll / max;
             if (pos > 1.0f) pos = 1.0f;
-            rec(c, dl_rounded_rect(c->dl, dl_make_rect(1840, UI_GRID_TOP, 8, track), 4, dl_rgba(UI_COLOR_TEXT, 0.12f)));
+            rec(c, dl_rounded_rect(c->dl, dl_make_rect(1840, UI_GRID_TOP, 8, track), 4, dl_rgba(c->colors->text, 0.12f)));
             rec(c, dl_rounded_rect(c->dl, dl_make_rect(1840, UI_GRID_TOP + (track - thumb) * pos, 8, thumb), 4,
-                                   dl_rgba(UI_COLOR_TEXT, 0.6f)));
+                                   dl_rgba(c->colors->text, 0.6f)));
         }
         /* Letter / position overlay after L2/R2 */
         if (v->letter_at && in->now - v->letter_at < UI_LETTER_MS) {
@@ -853,19 +853,19 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             float w = ui_text_measure(c, role, text) + 96;
             if (w < 200) w = 200;
             rec(c, dl_push_opacity(c->dl, alpha));
-            ui_panel(c, dl_make_rect(0.5f * (DL_VIRTUAL_WIDTH - w), 440, w, 200), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.92f);
+            ui_panel(c, dl_make_rect(0.5f * (DL_VIRTUAL_WIDTH - w), 440, w, 200), UI_RADIUS_LARGE, c->colors->overlay, 0.92f);
             (void)ui_text_aligned(c, role, text, 0.5f * DL_VIRTUAL_WIDTH, 540 + 0.35f * (float)font_atlas_ascent(role),
-                                  UI_ALIGN_CENTER, UI_COLOR_TEXT);
+                                  UI_ALIGN_CENTER, c->colors->text);
             dl_pop_opacity(c->dl);
             c->animating |= UI_ANIMATING_MOTION;
         }
     }
     if (bar) {
         float y = UI_GRID_CLIP_BOTTOM - bar + 8;
-        ui_panel(c, dl_make_rect(UI_MARGIN_X, y, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, bar - 16), UI_RADIUS_SMALL, UI_COLOR_PANEL, 0.9f);
-        rec(c, ui_icon_draw(c->dl, UI_ICON_L3, UI_MARGIN_X + 16, y + 4, 40, UI_ICON_STYLE_MONO));
+        ui_panel(c, dl_make_rect(UI_MARGIN_X, y, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, bar - 16), UI_RADIUS_SMALL, c->colors->panel, 0.9f);
+        rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_L3, UI_MARGIN_X + 16, y + 4, 40, UI_ICON_STYLE_MONO));
         (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_RUNTIME_FETCH_AUTO_BAR), UI_MARGIN_X + 72, y + 34,
-                          DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - 96, UI_COLOR_TEXT);
+                          DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X - 96, c->colors->text);
     }
     if (overlay) return;
     int by_name = m->sort == SORT_NAME_ASC || m->sort == SORT_NAME_DESC;
@@ -879,7 +879,7 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
 /* ---------- Game details ---------- */
 static void info_block(UiCanvas *c, float x, float y, const char *label, const char *value, uint32_t color)
 {
-    (void)ui_text(c, UI_FONT_SMALL, label, x, y, UI_COLOR_MUTED);
+    (void)ui_text(c, UI_FONT_SMALL, label, x, y, c->colors->muted);
     /* Long values switch to the small role before they are shortened. */
     int role = ui_text_measure(c, UI_FONT_BODY, value) > 300.0f ? UI_FONT_SMALL : UI_FONT_BODY;
     (void)ui_text_fit(c, role, value, x, y + 46, 300, color);
@@ -905,9 +905,9 @@ static void draw_menu_rows(UiCanvas *c, const UiFrameInput *in, float x, float y
     }
     if (bottom == UI_HINT_BAR_Y && count > fit) {
         float track = (float)(fit - 1) * pitch + 62, thumb = track * (float)fit / (float)count;
-        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + w + 12, y, 6, track), 3, dl_rgb(UI_COLOR_PANEL)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + w + 12, y, 6, track), 3, dl_rgb(c->colors->panel)));
         rec(c, dl_rounded_rect(c->dl, dl_make_rect(x + w + 12, y + (track - thumb) * (float)first / (float)(count - fit), 6, thumb), 3,
-                              dl_rgb(UI_COLOR_MUTED)));
+                              dl_rgb(c->colors->muted)));
     }
 }
 /* Texts of the details tabs (docs/GAME_DESCRIPTIONS.md section 5), in one place for the later translation catalogue. */
@@ -925,11 +925,11 @@ static void desc_tabs(UiCanvas *c, int open)
     float w1 = ui_text_measure(c, UI_FONT_SMALL, desc_texts(DESC_TAB_INFO)), w2 = ui_text_measure(c, UI_FONT_SMALL, desc_texts(DESC_TAB_TEXT));
     float r1 = ui_icon_width(UI_ICON_R1, 36), l1 = ui_icon_width(UI_ICON_L1, 36);
     float x2 = right - r1 - 14 - w2, x1 = x2 - gap - w1, xl = x1 - 14 - l1;
-    rec(c, ui_icon_draw(c->dl, UI_ICON_L1, xl, y - 28, 36, UI_ICON_STYLE_MONO));
-    rec(c, ui_icon_draw(c->dl, UI_ICON_R1, right - r1, y - 28, 36, UI_ICON_STYLE_MONO));
-    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_INFO), x1, y, open ? UI_COLOR_MUTED : UI_COLOR_TEXT);
-    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_TEXT), x2, y, open ? UI_COLOR_TEXT : UI_COLOR_MUTED);
-    rec(c, dl_rounded_rect(c->dl, dl_make_rect(open ? x2 : x1, y + 10, open ? w2 : w1, 4), 2, dl_rgb(UI_COLOR_ACCENT)));
+    rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_L1, xl, y - 28, 36, UI_ICON_STYLE_MONO));
+    rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_R1, right - r1, y - 28, 36, UI_ICON_STYLE_MONO));
+    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_INFO), x1, y, open ? c->colors->muted : c->colors->text);
+    (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_TAB_TEXT), x2, y, open ? c->colors->text : c->colors->muted);
+    rec(c, dl_rounded_rect(c->dl, dl_make_rect(open ? x2 : x1, y + 10, open ? w2 : w1, 4), 2, dl_rgb(c->colors->accent)));
 }
 /* The tab "Opis": the full description in a scrolling panel (AppShell.desc_moves, clamped here), or its state. 1 when the
  * text is longer than the panel. */
@@ -938,7 +938,7 @@ static int desc_panel(UiViewState *v, UiCanvas *c, const UiFrameInput *in, uint3
     const UiGameDetail *d = &in->model->detail;
     const AppShell *s = in->shell;
     DlRect r = dl_make_rect(580, 372, 1240, 568);
-    ui_panel(c, r, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 1.0f);   /* opaque: the facts of "Informacje" stay underneath */
+    ui_panel(c, r, UI_RADIUS_LARGE, c->colors->overlay, 1.0f);   /* opaque: the facts of "Informacje" stay underneath */
     int state = d->game.appid == appid ? d->full_state : UI_DESC_LOADING;
     if (state != UI_DESC_READY || !d->full_description[0]) {
         DlRect m = dl_make_rect(r.x + 40, r.y + 40, r.w - 80, r.h - 80);
@@ -960,13 +960,13 @@ static int desc_panel(UiViewState *v, UiCanvas *c, const UiFrameInput *in, uint3
     v->desc_top = top < 0 ? 0 : top > max_top ? max_top : top;
     rec(c, dl_push_clip(c->dl, dl_make_rect(r.x, r.y + 12, r.w, r.h - 24)));
     for (int i = 0; i < visible && v->desc_top + i < lines; ++i)
-        ui_text_line(c, UI_FONT_BODY, d->full_description, v->desc_line, (unsigned)(v->desc_top + i), x, first + DESC_LINE_HEIGHT * (float)i, width, UI_COLOR_TEXT);
+        ui_text_line(c, UI_FONT_BODY, d->full_description, v->desc_line, (unsigned)(v->desc_top + i), x, first + DESC_LINE_HEIGHT * (float)i, width, c->colors->text);
     dl_pop_clip(c->dl);
     if (max_top > 0) {   /* scroll bar: track and the visible part */
         float track = r.h - 64, ty = r.y + 32, tx = r.x + r.w - 30;
         float h = track * (float)visible / (float)lines, at = ty + (track - h) * (float)v->desc_top / (float)max_top;
-        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, ty, 6, track), 3, dl_rgb(UI_COLOR_DIVIDER)));
-        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, at, 6, h < 24 ? 24 : h), 3, dl_rgb(UI_COLOR_ACCENT)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, ty, 6, track), 3, dl_rgb(c->colors->divider)));
+        rec(c, dl_rounded_rect(c->dl, dl_make_rect(tx, at, 6, h < 24 ? 24 : h), 3, dl_rgb(c->colors->accent)));
     }
     return max_top > 0;
 }
@@ -991,58 +991,58 @@ static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         /* Item 66: platform of the game (logo + name) above its title. */
         unsigned provider = GAME_ID_PROVIDER(g->appid);
         if (provider < PROVIDER_COUNT) {
-            rec(c, ui_provider_logo(c->dl, provider, 600, 186, UI_PROVIDER_LOGO_DETAIL, UI_ICON_STYLE_MONO));
-            (void)ui_text(c, UI_FONT_SMALL, ui_provider_label(provider), 600 + UI_PROVIDER_LOGO_DETAIL + 10, 210, UI_COLOR_MUTED);
+            rec(c, ui_provider_logo(c->dl, c->colors, provider, 600, 186, UI_PROVIDER_LOGO_DETAIL, UI_ICON_STYLE_MONO));
+            (void)ui_text(c, UI_FONT_SMALL, ui_provider_label(provider), 600 + UI_PROVIDER_LOGO_DETAIL + 10, 210, c->colors->muted);
         }
-        (void)ui_text_wrap(c, UI_FONT_POLISH, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), 600, 272, 1200, 2, 74, UI_COLOR_TEXT);
-        if (g->favorite) rec(c, dl_star(c->dl, 1790, 236, 16, dl_rgb(UI_COLOR_WARNING), 0));
+        (void)ui_text_wrap(c, UI_FONT_POLISH, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), 600, 272, 1200, 2, 74, c->colors->text);
+        if (g->favorite) rec(c, dl_star(c->dl, 1790, 236, 16, dl_rgb(c->colors->warning), 0));
         char time[PLAYTIME_TEXT_BYTES], files[160], size[32], line[96], date[32];
         (void)playtime_display_format(g->has_playtime ? 1 : 0, g->playtime_minutes, time);
         /* Four rows of facts (90 px apart), then the dates, the warning line and the description (docs/GAME_DESCRIPTIONS.md). */
-        info_block(c, 600, 410, i18n_text(I18N_DETAILS_LABEL_PLAYTIME), time, UI_COLOR_TEXT);
-        info_block(c, 920, 410, i18n_text(I18N_DETAILS_LABEL_TYPE), type_text(g->app_type), UI_COLOR_TEXT);
+        info_block(c, 600, 410, i18n_text(I18N_DETAILS_LABEL_PLAYTIME), time, c->colors->text);
+        info_block(c, 920, 410, i18n_text(I18N_DETAILS_LABEL_TYPE), type_text(g->app_type), c->colors->text);
         const char *where = "";
         for (uint32_t i = 0; i < m->target_count && i < UI_TARGET_MAX; ++i) if (m->targets[i].id == d->target_id) where = m->targets[i].label;
         if (g->install == UI_INSTALL_DOWNLOADING && g->progress <= 100) I18N_FORMAT(files, sizeof(files), I18N_UI_DOWNLOADING, I18N_ARG_UINT("percent", g->progress));
         else if (d->target_id && *where)
             I18N_FORMAT(files, sizeof(files), I18N_DETAILS_FILES_WHERE, I18N_ARG_STR("state", install_text(g->install)), I18N_ARG_STR("drive", where));
         else snprintf(files, sizeof(files), "%s", install_text(g->install));
-        info_block(c, 600, 500, i18n_text(I18N_DETAILS_LABEL_FILES), files, install_color(g->install));
+        info_block(c, 600, 500, i18n_text(I18N_DETAILS_LABEL_FILES), files, install_color(c, g->install));
         if (d->size_on_disk) ui_format_bytes(d->size_on_disk, size);
         else if (d->required_bytes) ui_format_bytes(d->required_bytes, size);
         else snprintf(size, sizeof(size), "%s", i18n_text(d->size_pending ? I18N_DETAILS_SIZE_CHECKING : d->size_unknown ? I18N_DETAILS_SIZE_UNKNOWN : I18N_DETAILS_SIZE_NO_DATA));
-        info_block(c, 920, 500, i18n_text(d->size_on_disk ? I18N_DETAILS_LABEL_ON_DISK : I18N_DETAILS_LABEL_INSTALL_SIZE), size, UI_COLOR_TEXT);
+        info_block(c, 920, 500, i18n_text(d->size_on_disk ? I18N_DETAILS_LABEL_ON_DISK : I18N_DETAILS_LABEL_INSTALL_SIZE), size, c->colors->text);
         info_block(c, 600, 590, i18n_text(I18N_DETAILS_LABEL_COMPAT), d->has_profile ? compat_text(d->compat) : compat_text(0),
-                   d->compat == 1 ? UI_COLOR_SUCCESS : d->compat == 3 ? UI_COLOR_DANGER : d->compat == 2 ? UI_COLOR_WARNING : UI_COLOR_TEXT);
-        info_block(c, 920, 590, i18n_text(I18N_DETAILS_LABEL_DRM), drm_text(d->has_profile ? d->drm : 0), UI_COLOR_TEXT);
+                   d->compat == 1 ? c->colors->success : d->compat == 3 ? c->colors->danger : d->compat == 2 ? c->colors->warning : c->colors->text);
+        info_block(c, 920, 590, i18n_text(I18N_DETAILS_LABEL_DRM), drm_text(d->has_profile ? d->drm : 0), c->colors->text);
         /* A running sync of this game first; else an upload left from an earlier session, else the profile's switch. */
         const char *cloud = d->cloud == 4 || d->cloud == 2 ? cloud_text(d->cloud) : d->cloud_pending ? i18n_text(I18N_STATE_CLOUD_PENDING) :
                             d->cloud_off ? i18n_text(I18N_STATE_CLOUD_OFF) : cloud_text(d->cloud);
-        if (provider == PROVIDER_LOCAL) info_block(c, 600, 680, i18n_text(I18N_DETAILS_LABEL_CLOUD), i18n_text(I18N_STATE_CLOUD_LOCAL), UI_COLOR_MUTED);   /* local games: no Cloud */
+        if (provider == PROVIDER_LOCAL) info_block(c, 600, 680, i18n_text(I18N_DETAILS_LABEL_CLOUD), i18n_text(I18N_STATE_CLOUD_LOCAL), c->colors->muted);   /* local games: no Cloud */
         else info_block(c, 600, 680, ui_cloud_name(GAME_ID(provider, 1)), cloud,
-                        d->cloud == 2 || (d->cloud_pending && d->cloud != 4) ? UI_COLOR_WARNING : UI_COLOR_TEXT);
+                        d->cloud == 2 || (d->cloud_pending && d->cloud != 4) ? c->colors->warning : c->colors->text);
         char controls[64];
         if (d->input_auto) I18N_FORMAT(controls, sizeof(controls), I18N_STATE_INPUT_AUTO, I18N_ARG_STR("mode", input_text(d->has_profile ? d->input_mode : 0)));
         else snprintf(controls, sizeof(controls), "%s", input_text(d->has_profile ? d->input_mode : 0));
-        info_block(c, 920, 680, i18n_text(I18N_DETAILS_LABEL_CONTROLS), controls, UI_COLOR_TEXT);
+        info_block(c, 920, 680, i18n_text(I18N_DETAILS_LABEL_CONTROLS), controls, c->colors->text);
         float y = 778;
         if (d->last_played && !game_details_date(d->last_played, date)) I18N_FORMAT(line, sizeof(line), I18N_DETAILS_LAST_PLAYED, I18N_ARG_STR("date", date));
         else snprintf(line, sizeof(line), "%s", i18n_text(I18N_DETAILS_NEVER_PLAYED));
-        (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+        (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, c->colors->muted); y += 36;
         /* Night 2026-11-15 P1 (docs/SESSION_REASON.md): what probably went wrong in the last session. */
-        if (d->last_code) { char why[192]; if (last_session_text(d, why, sizeof(why))) { (void)ui_text_fit(c, UI_FONT_SMALL, why, 600, y, 620, UI_COLOR_WARNING); y += 36; } }
+        if (d->last_code) { char why[192]; if (last_session_text(d, why, sizeof(why))) { (void)ui_text_fit(c, UI_FONT_SMALL, why, 600, y, 620, c->colors->warning); y += 36; } }
         if (d->has_sync && !game_details_date(d->synchronized_at, date)) {
             I18N_FORMAT(line, sizeof(line), d->cached ? I18N_DETAILS_SYNCED_CACHED : I18N_DETAILS_SYNCED, I18N_ARG_STR("date", date));
-            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, c->colors->muted); y += 36;
         }
         /* A local game's data source (docs/LOCAL_GAMES.md section 11): never the AppID itself on this line. */
         if (provider == PROVIDER_LOCAL && (d->local_match || d->local_renamed)) {
             static const unsigned source[] = {I18N_KEY_COUNT, I18N_DETAILS_LOCAL_APPID_FILE, I18N_DETAILS_LOCAL_AUTO, I18N_DETAILS_LOCAL_CHOSEN};
             snprintf(line, sizeof(line), "%s%s%s", d->local_match >= 1 && d->local_match < 4 ? i18n_text(source[d->local_match]) : "",
                      d->local_match && d->local_renamed ? " · " : "", d->local_renamed ? i18n_text(I18N_DETAILS_LOCAL_RENAMED) : "");
-            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, UI_COLOR_MUTED); y += 36;
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, y, 620, c->colors->muted); y += 36;
         }
-        const char *warning = NULL; uint32_t warning_color = UI_COLOR_WARNING;
+        const char *warning = NULL; uint32_t warning_color = c->colors->warning;
         /* An installed game of a signed-out platform (its kept title): launching asks to sign in first. */
         int sign_in = app_shell_sign_in_needed(in->network, m, g->appid);
         if (sign_in >= 0 && (g->install == UI_INSTALL_INSTALLED || g->install == UI_INSTALL_UPDATE))
@@ -1061,17 +1061,17 @@ static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         /* Home tile (docs/GAME_TILES.md): the state the worker found, once asked. */
         else if (d->tile > UI_TILE_CHECKING) {
             warning = app_shell_tile_line(d->tile);
-            if (d->tile != UI_TILE_COLLISION && d->tile != UI_TILE_LEFTOVER) warning_color = UI_COLOR_MUTED;
+            if (d->tile != UI_TILE_COLLISION && d->tile != UI_TILE_LEFTOVER) warning_color = c->colors->muted;
         }
         if (warning) { (void)ui_text_fit(c, UI_FONT_SMALL, warning, 600, y, 620, warning_color); y += 36; }
         /* Description: the lines left above the hint bar; LOADING never spins (the worker always ends in READY/MISSING). */
         y += 8;
         int lines = (int)((944.0f - y) / 34.0f) + 1;
         if (lines > 0 && d->desc_state == UI_DESC_READY)
-            (void)ui_text_wrap(c, UI_FONT_SMALL, d->description, 600, y, 620, lines, 34, UI_COLOR_TEXT);
-        else if (lines > 0 && d->desc_state == UI_DESC_LOADING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_LOADING), 600, y, UI_COLOR_MUTED);
-        else if (lines > 0 && d->desc_state == UI_DESC_MISSING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_MISSING), 600, y, UI_COLOR_MUTED);
-        else if (lines > 0 && d->desc_state == UI_DESC_ERROR) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_INLINE_ERROR), 600, y, UI_COLOR_MUTED);
+            (void)ui_text_wrap(c, UI_FONT_SMALL, d->description, 600, y, 620, lines, 34, c->colors->text);
+        else if (lines > 0 && d->desc_state == UI_DESC_LOADING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_LOADING), 600, y, c->colors->muted);
+        else if (lines > 0 && d->desc_state == UI_DESC_MISSING) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_MISSING), 600, y, c->colors->muted);
+        else if (lines > 0 && d->desc_state == UI_DESC_ERROR) (void)ui_text(c, UI_FONT_SMALL, desc_texts(DESC_INLINE_ERROR), 600, y, c->colors->muted);
     }
     /* Tabs (2026-10-30): L1/R1 "Informacje" | "Opis"; "Opis" covers the facts and the menu with the whole description. */
     int full = in->shell->desc_open && !overlay, scrollable = 0;
@@ -1109,7 +1109,7 @@ static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     const UiModel *m = in->model;
     int overlay = n->view != NAV_DOWNLOADS;
     top_bar(c, in, NULL);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_START_TILE_DOWNLOADS), UI_MARGIN_X, 230, UI_COLOR_TEXT);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_START_TILE_DOWNLOADS), UI_MARGIN_X, 230, c->colors->text);
     unsigned head = m->updates_feature == UI_FEATURE_READY;
     if (head) ui_button(c, dl_make_rect(UI_MARGIN_X, 262, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, 58),
                         i18n_text(I18N_UPDATES_TITLE), NULL, !overlay && !n->exit_choice, 1);
@@ -1130,8 +1130,8 @@ static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             DlRect r = dl_make_rect(area.x + 12, y + 6, area.w - 24, 108);
             int focused = !overlay && i == focus;
             if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
-            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
-            (void)ui_text_fit(c, UI_FONT_BODY, d->name[0] ? d->name : i18n_text(I18N_UI_UNTITLED), r.x + 28, r.y + 46, 900, UI_COLOR_TEXT);
+            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? c->colors->selected : c->colors->panel)));
+            (void)ui_text_fit(c, UI_FONT_BODY, d->name[0] ? d->name : i18n_text(I18N_UI_UNTITLED), r.x + 28, r.y + 46, 900, c->colors->text);
             const char *status = d->hint[0] && d->error ? d->hint : d->status[0] ? d->status : install_text(d->state);
             /* WP-J2: the drive of the operation (destination of a move) after the state */
             char with_target[280];
@@ -1147,21 +1147,21 @@ static void draw_downloads(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
                 ui_format_bytes(d->bytes_total, total);
                 I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_BYTES, I18N_ARG_STR("done", done), I18N_ARG_STR("total", total));
             } else snprintf(right, sizeof(right), "%s", d->progress <= 100 ? "" : i18n_text(I18N_DETAILS_SIZE_UNKNOWN));
-            (void)ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+            (void)ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 46, UI_ALIGN_RIGHT, c->colors->text);
             if ((d->state == UI_INSTALL_DOWNLOADING || d->local) && !d->stopping) {   /* local phases: speed and time of that phase */
                 ui_format_rate(d->rate, rate);
                 ui_format_duration(d->eta_seconds == UI_UNKNOWN ? UINT32_MAX : d->eta_seconds, eta);
                 I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_RATE_ETA, I18N_ARG_STR("rate", rate), I18N_ARG_STR("eta", eta));
             } else if (d->retry_seconds) I18N_FORMAT(right, sizeof(right), I18N_DOWNLOADS_RETRY_IN, I18N_ARG_UINT("seconds", d->retry_seconds));
             else right[0] = 0;
-            float right_w = ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 84, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+            float right_w = ui_text_aligned(c, UI_FONT_SMALL, right, r.x + r.w - 28, r.y + 84, UI_ALIGN_RIGHT, c->colors->muted);
             /* the state line uses the row up to the speed/retry text (an error with its advice is long, also in English) */
             float status_w = r.w - 56 - (right_w > 0 ? right_w + 40 : 0);
-            (void)ui_text_fit(c, UI_FONT_SMALL, status, r.x + 28, r.y + 84, status_w > 900 ? status_w : 900, d->error ? UI_COLOR_WARNING : UI_COLOR_MUTED);
+            (void)ui_text_fit(c, UI_FONT_SMALL, status, r.x + 28, r.y + 84, status_w > 900 ? status_w : 900, d->error ? c->colors->warning : c->colors->muted);
             if (d->state == UI_INSTALL_DOWNLOADING || d->state == UI_INSTALL_PAUSED || d->state == UI_INSTALL_VERIFYING)
                 ui_progress(c, dl_make_rect(r.x + 28, r.y + r.h - 14, r.w - 56, 6),
                             d->progress <= 100 ? (float)d->progress / 100.0f : -1.0f,
-                            d->state == UI_INSTALL_PAUSED ? UI_COLOR_WARNING : UI_COLOR_ACCENT);
+                            d->state == UI_INSTALL_PAUSED ? c->colors->warning : c->colors->accent);
         }
         dl_pop_clip(c->dl);
     }
@@ -1183,14 +1183,14 @@ static void draw_updates(UiCanvas *c, const UiFrameInput *in, int overlay)
     unsigned focus = ui_scr_focus(in, NAV_UPDATES), count = m->updates.count + UI_UPDATES_ACTIONS;
     unsigned first = ui_updates_first(count, focus);
     top_bar(c, in, NULL);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_UPDATES_TITLE), UI_MARGIN_X, 230, UI_COLOR_TEXT);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_UPDATES_TITLE), UI_MARGIN_X, 230, c->colors->text);
     unsigned status = m->updates.waiting ? I18N_UPDATES_WAITING : m->updates.checking ? I18N_UPDATES_CHECKING : !m->updates.ready ? I18N_UPDATES_OFFLINE :
                       m->updates.failed ? I18N_UPDATES_INCOMPLETE : !m->updates.count ? I18N_UPDATES_EMPTY : I18N_KEY_COUNT;
     if (status != I18N_KEY_COUNT)
-        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(status), UI_MARGIN_X, 284, 1650, UI_COLOR_MUTED);
+        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(status), UI_MARGIN_X, 284, 1650, c->colors->muted);
     if (m->updates.count) {
-        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DOWNLOAD), 1480, 332, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
-        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DISK), 1800, 332, UI_ALIGN_RIGHT, UI_COLOR_MUTED);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DOWNLOAD), 1480, 332, UI_ALIGN_RIGHT, c->colors->muted);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, i18n_text(I18N_UPDATES_DISK), 1800, 332, UI_ALIGN_RIGHT, c->colors->muted);
     }
     for (unsigned row = first; row < count && row < first + UI_UPDATES_ROWS; ++row) {
         DlRect r = dl_make_rect(UI_MARGIN_X, 350 + (float)(row - first) * 80, 1720, 67);
@@ -1203,17 +1203,17 @@ static void draw_updates(UiCanvas *c, const UiFrameInput *in, int overlay)
         }
         const GameUpdate *g = &m->updates.games[row - UI_UPDATES_ACTIONS];
         if (focused) ui_focus_ring(c,r,UI_RADIUS_MEDIUM);
-        rec(c, dl_rounded_rect(c->dl,r,UI_RADIUS_MEDIUM,dl_rgb(focused?UI_COLOR_SELECTED:UI_COLOR_PANEL)));
+        rec(c, dl_rounded_rect(c->dl,r,UI_RADIUS_MEDIUM,dl_rgb(focused?c->colors->selected:c->colors->panel)));
         DlRect check = dl_make_rect(r.x+25,r.y+20,26,26);
-        rec(c, dl_rounded_rect(c->dl,check,5,dl_rgb(g->selected?UI_COLOR_ACCENT:UI_COLOR_MUTED)));
+        rec(c, dl_rounded_rect(c->dl,check,5,dl_rgb(g->selected?c->colors->accent:c->colors->muted)));
         if (g->selected) {
-            rec(c, dl_capsule(c->dl,check.x+6,check.y+13,check.x+11,check.y+18,3,dl_rgb(UI_COLOR_PANEL)));
-            rec(c, dl_capsule(c->dl,check.x+11,check.y+18,check.x+20,check.y+7,3,dl_rgb(UI_COLOR_PANEL)));
-        } else rec(c, dl_rounded_rect(c->dl,dl_make_rect(check.x+3,check.y+3,20,20),3,dl_rgb(UI_COLOR_PANEL)));
+            rec(c, dl_capsule(c->dl,check.x+6,check.y+13,check.x+11,check.y+18,3,dl_rgb(c->colors->panel)));
+            rec(c, dl_capsule(c->dl,check.x+11,check.y+18,check.x+20,check.y+7,3,dl_rgb(c->colors->panel)));
+        } else rec(c, dl_rounded_rect(c->dl,dl_make_rect(check.x+3,check.y+3,20,20),3,dl_rgb(c->colors->panel)));
         unsigned slot = row >= m->updates_first ? row - m->updates_first : UI_UPDATES_ROWS;
         const char *name = slot < UI_UPDATES_ROWS ? m->update_names[slot] : "";
-        (void)ui_text_fit(c, UI_FONT_BODY, *name ? name : i18n_text(I18N_UI_UNTITLED), r.x+72, r.y+46, 825, UI_COLOR_TEXT);
-        (void)ui_text_fit(c, UI_FONT_SMALL, ui_provider_label(GAME_ID_PROVIDER(g->appid)), 1035, r.y+46, 220, UI_COLOR_MUTED);
+        (void)ui_text_fit(c, UI_FONT_BODY, *name ? name : i18n_text(I18N_UI_UNTITLED), r.x+72, r.y+46, 825, c->colors->text);
+        (void)ui_text_fit(c, UI_FONT_SMALL, ui_provider_label(GAME_ID_PROVIDER(g->appid)), 1035, r.y+46, 220, c->colors->muted);
         char download[32], disk[48], size[32];
         const char *unknown = i18n_text(I18N_UPDATES_UNKNOWN);
         if (g->download_known) ui_format_bytes(g->download,download);
@@ -1223,8 +1223,8 @@ static void draw_updates(UiCanvas *c, const UiFrameInput *in, int overlay)
             if (delta) I18N_FORMAT(disk,sizeof(disk),g->disk_delta<0?I18N_UPDATES_SHRINK:I18N_UPDATES_GROW,I18N_ARG_STR("size",size));
             else snprintf(disk,sizeof(disk),"%s",size);
         }
-        (void)ui_text_aligned(c, UI_FONT_SMALL, g->download_known?download:unknown, 1480, r.y+46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
-        (void)ui_text_aligned(c, UI_FONT_SMALL, g->disk_known?disk:unknown, 1800, r.y+46, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, g->download_known?download:unknown, 1480, r.y+46, UI_ALIGN_RIGHT, c->colors->text);
+        (void)ui_text_aligned(c, UI_FONT_SMALL, g->disk_known?disk:unknown, 1800, r.y+46, UI_ALIGN_RIGHT, c->colors->text);
     }
     if (!overlay) {
         UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE},i18n_text(I18N_HINT_SELECT)},
@@ -1271,9 +1271,9 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     unsigned rows = m->target_count < UI_TARGET_MAX ? m->target_count : UI_TARGET_MAX;
     float visible = (float)(rows ? (rows < 6 ? rows : 6) : 2);
     float w = 1040, h = 236 + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
-    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, UI_COLOR_TEXT);
-    (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, UI_COLOR_MUTED);
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, c->colors->text);
+    (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, c->colors->muted);
     char need[96], size[32];
     /* Offline installer: the game data total from the scan's header pass; unknown stays "size unknown", never zero. */
     int sized = s->offline_pick.id && s->offline_pick.sized;
@@ -1282,7 +1282,7 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     else if (s->offline_pick.id) snprintf(need, sizeof(need), "%s", i18n_text(I18N_INSTALL_SIZE_UNKNOWN));
     else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
                   d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
-    (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, UI_COLOR_MUTED);
+    (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, c->colors->muted);
     DlRect list = dl_make_rect(x + 32, y + 212, w - 64, visible * 100.0f);
     unsigned focus = in->nav->exit_choice;
     if (!m->storage_ready) ui_message(c, list, i18n_text(I18N_INSTALL_CHECKING), NULL, 1);
@@ -1295,22 +1295,22 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
             int focused = i == focus, ready = t->status == 0;
             int fits = !required || t->free_bytes >= required + 64ull * 1024ull * 1024ull;
             if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
-            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? UI_COLOR_SELECTED : UI_COLOR_PANEL)));
+            rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? c->colors->selected : c->colors->panel)));
             char label[64], free_text[32], total_text[32], value[96];
             if (t->is_default) I18N_FORMAT(label, sizeof(label), I18N_INSTALL_DRIVE_DEFAULT, I18N_ARG_STR("drive", t->label));
             else snprintf(label, sizeof(label), "%s", t->label);
-            (void)ui_text_fit(c, UI_FONT_BODY, label, r.x + 28, r.y + 42, 520, ready ? UI_COLOR_TEXT : UI_COLOR_MUTED);
+            (void)ui_text_fit(c, UI_FONT_BODY, label, r.x + 28, r.y + 42, 520, ready ? c->colors->text : c->colors->muted);
             const char *status = !ready ? storage_text(t->status) : !fits ? i18n_text(I18N_INSTALL_TOO_SMALL) : s->install_move &&
                                  t->id == d->target_id ? i18n_text(I18N_INSTALL_CURRENT) : storage_text(0);
-            (void)ui_text(c, UI_FONT_SMALL, status, r.x + 28, r.y + 76, ready && fits ? UI_COLOR_SUCCESS : UI_COLOR_WARNING);
+            (void)ui_text(c, UI_FONT_SMALL, status, r.x + 28, r.y + 76, ready && fits ? c->colors->success : c->colors->warning);
             if (t->total_bytes) {
                 ui_format_bytes(t->free_bytes, free_text);
                 ui_format_bytes(t->total_bytes, total_text);
                 I18N_FORMAT(value, sizeof(value), I18N_INSTALL_FREE, I18N_ARG_STR("free", free_text), I18N_ARG_STR("total", total_text));
-                (void)ui_text_aligned(c, UI_FONT_SMALL, value, r.x + r.w - 28, r.y + 42, UI_ALIGN_RIGHT, UI_COLOR_TEXT);
+                (void)ui_text_aligned(c, UI_FONT_SMALL, value, r.x + r.w - 28, r.y + 42, UI_ALIGN_RIGHT, c->colors->text);
                 float used = 1.0f - (float)((double)t->free_bytes / (double)t->total_bytes);
                 ui_progress(c, dl_make_rect(r.x + r.w - 328, r.y + 62, 300, 8), used < 0 ? 0 : used,
-                            fits ? UI_COLOR_ACCENT : UI_COLOR_WARNING);
+                            fits ? c->colors->accent : c->colors->warning);
             }
         }
     }
@@ -1324,13 +1324,13 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const UiModel *m = in->model;
     ui_scrim(c, 0.6f);
     DlRect panel = dl_make_rect(1180, -40, 800, DL_VIRTUAL_HEIGHT + 80);
-    ui_panel(c, panel, UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    ui_panel(c, panel, UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     const char *title = i18n_text(s->menu_kind == APP_MENU_OFFLINE ? I18N_OFFLINE_TITLE : s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :
                                   s->menu_kind == APP_MENU_PRESETS ? I18N_MENU_PRESETS : s->menu_kind == APP_MENU_PRESET ? I18N_MENU_PRESET :
                                   s->menu_kind == APP_MENU_PRESET_EXPORT ? I18N_MENU_PRESET_EXPORT : s->menu_kind == APP_MENU_PRESET_IMPORT ? I18N_MENU_PRESET_IMPORT :
                                   s->menu_kind == APP_MENU_RUNTIME ? I18N_RUNTIME_FETCH_ROW : s->menu_kind == APP_MENU_UPDATE ? I18N_APP_UPDATE_ROW :
                                   I18N_MENU_OPTIONS);
-    (void)ui_text(c, UI_FONT_POLISH, title, 1240, 150, UI_COLOR_TEXT);
+    (void)ui_text(c, UI_FONT_POLISH, title, 1240, 150, c->colors->text);
     const char *name = s->game_appid && m->detail.game.appid == s->game_appid ? m->detail.game.name : "";
     /* L3: one preset's menu (and the export of it) names the preset */
     const UiPresets *ps = &m->presets;
@@ -1339,9 +1339,9 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     if (APP_MENU_IS_SYSTEM(s->menu_kind)) {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji": the row's state */
         char state[96];
         if (s->menu_kind == APP_MENU_RUNTIME) app_shell_runtime_text(m, state, sizeof(state)); else app_shell_update_text(m, state, sizeof(state));
-        (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, UI_COLOR_MUTED);
-    } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, UI_COLOR_MUTED);
-    else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, UI_COLOR_MUTED);
+        (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, c->colors->muted);
+    } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, c->colors->muted);
+    else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, c->colors->muted);
     draw_menu_rows(c, in, 1240, 236, 620, 1080, 74, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
     finish(c, in, hints, 2);
@@ -1351,10 +1351,10 @@ static void draw_main_menu(UiCanvas *c, const UiFrameInput *in)
     static const unsigned labels[NAV_MAIN_COUNT] = {I18N_START_TILE_LIBRARY, I18N_START_TILE_DOWNLOADS, I18N_START_TILE_ACCOUNTS,
                                                     I18N_MENU_CONNECTION, I18N_START_TILE_SETTINGS, I18N_MENU_HELP, I18N_MENU_EXIT};
     ui_scrim(c, 0.6f);
-    ui_panel(c, dl_make_rect(-40, -40, 700, DL_VIRTUAL_HEIGHT + 80), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(UI_COLOR_ACCENT)));
-    (void)ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, UI_COLOR_TEXT);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_MENU_TITLE), UI_MARGIN_X, 220, UI_COLOR_TEXT);
+    ui_panel(c, dl_make_rect(-40, -40, 700, DL_VIRTUAL_HEIGHT + 80), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+    rec(c, dl_rect(c->dl, dl_make_rect(UI_MARGIN_X, UI_MARGIN_TOP, 5, 38), dl_rgb(c->colors->accent)));
+    (void)ui_text(c, UI_FONT_SMALL, "PS5 PC GAME LAUNCHER", 145, 124, c->colors->text);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_MENU_TITLE), UI_MARGIN_X, 220, c->colors->text);
     char value[48] = "";
     for (unsigned i = 0; i < NAV_MAIN_COUNT; ++i) {
         value[0] = 0;
@@ -1383,14 +1383,14 @@ static void draw_remove_confirm(UiCanvas *c, const UiFrameInput *in)
     const UiModel *m = in->model;
     int local = s->confirm_kind == APP_CONFIRM_LOCAL_DELETE;
     float w = 1240, h = 470, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 240;
-    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(local ? I18N_CONFIRM_LOCAL_DELETE : I18N_CONFIRM_UNINSTALL), x + 48, y + 92, UI_COLOR_TEXT);
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(local ? I18N_CONFIRM_LOCAL_DELETE : I18N_CONFIRM_UNINSTALL), x + 48, y + 92, c->colors->text);
     const char *title = confirm_title(m, s->confirm_appid);
-    if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+    if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, c->colors->muted);
     char body[400];
     if (local) snprintf(body, sizeof(body), "%s", i18n_text(I18N_CONFIRM_REMOVE_LOCAL_BODY));
     else I18N_FORMAT(body, sizeof(body), I18N_CONFIRM_REMOVE_BODY, I18N_ARG_STR("cloud", ui_cloud_name(s->confirm_appid)));
-    (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, 3, 38, c->colors->muted);
     static const unsigned labels[APP_CONFIRM_REMOVE_CHOICES] = {I18N_UI_NO, I18N_CONFIRM_DELETE_GAME, I18N_CONFIRM_DELETE_GAME_DATA};
     float gap = 24, bw = (w - 96 - 2 * gap) / 3;
     for (unsigned i = 0; i < APP_CONFIRM_REMOVE_CHOICES; ++i)
@@ -1403,8 +1403,8 @@ static void draw_data_confirm(UiCanvas *c, const UiFrameInput *in)
 {
     const UiDataClean *d = &in->model->data_clean;
     float w = 1240, h = 470, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 240;
-    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
-    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_CONFIRM_DATA_TITLE), x + 48, y + 92, UI_COLOR_TEXT);
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+    (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_CONFIRM_DATA_TITLE), x + 48, y + 92, c->colors->text);
     char line[160], size[32];
     int ready = d->state == UI_DATA_READY && d->games;
     if (d->state == UI_DATA_SCANNING || d->state == UI_DATA_IDLE) snprintf(line, sizeof(line), "%s", i18n_text(I18N_CONFIRM_DATA_SCANNING));
@@ -1419,8 +1419,8 @@ static void draw_data_confirm(UiCanvas *c, const UiFrameInput *in)
         snprintf(line, sizeof(line), "%s", i18n_text(d->error == 1 ? I18N_CONFIRM_DATA_LOADING : d->error == 2 ? I18N_CONFIRM_DATA_TOO_MANY :
                                                      I18N_CONFIRM_DATA_FAILED));
     else snprintf(line, sizeof(line), "%s", i18n_text(I18N_CONFIRM_DATA_NONE));
-    (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y + 150, w - 96, ready ? UI_COLOR_TEXT : UI_COLOR_MUTED);
-    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_CONFIRM_DATA_BODY), x + 48, y + 206, w - 96, 3, 38, UI_COLOR_MUTED);
+    (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y + 150, w - 96, ready ? c->colors->text : c->colors->muted);
+    (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_CONFIRM_DATA_BODY), x + 48, y + 206, w - 96, 3, 38, c->colors->muted);
     float bw = 420;
     ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
     ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), i18n_text(I18N_CONFIRM_CLEAR), NULL, in->nav->exit_choice == 1, ready);
@@ -1435,7 +1435,7 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
     const UiSysUpdate *y = &in->model->system;
     int kind = s->confirm_kind, install = kind == APP_CONFIRM_UPDATE_INSTALL;
     float w = install ? 1240 : 980, h = install ? 640 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y0 = install ? 180 : 260;
-    ui_panel(c, dl_make_rect(x, y0, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    ui_panel(c, dl_make_rect(x, y0, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     char heading[160] = "", line[200] = "", body[400] = "", size[32], unpacked[32];
     unsigned yes = I18N_RUNTIME_FETCH_CONFIRM_BUTTON, no = I18N_UI_NO;
     if (kind == APP_CONFIRM_RUNTIME_AUTO) {
@@ -1471,23 +1471,23 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
         else I18N_FORMAT(body, sizeof(body), I18N_APP_UPDATE_CONFIRM_RESTART_BODY_RUNTIME, I18N_ARG_STR("version", y->rt_version));
         yes = I18N_APP_UPDATE_CONFIRM_RESTART_BUTTON; no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER;
     }
-    (void)ui_text_fit(c, UI_FONT_POLISH, heading, x + 48, y0 + 92, w - 96, UI_COLOR_TEXT);
-    if (line[0]) (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y0 + 150, w - 96, UI_COLOR_MUTED);
+    (void)ui_text_fit(c, UI_FONT_POLISH, heading, x + 48, y0 + 92, w - 96, c->colors->text);
+    if (line[0]) (void)ui_text_fit(c, UI_FONT_BODY, line, x + 48, y0 + 150, w - 96, c->colors->muted);
     if (install) {   /* release notes: plain text with line breaks (untrusted: drawn, never logged) */
         const char *p = y->notes;
         int left = 8;
         float at = y0 + 206;
-        if (!p[0]) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_APP_UPDATE_CONFIRM_INSTALL_NO_NOTES), x + 48, at, UI_COLOR_MUTED);
+        if (!p[0]) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_APP_UPDATE_CONFIRM_INSTALL_NO_NOTES), x + 48, at, c->colors->muted);
         while (*p && left > 0) {
             const char *e = strchr(p, '\n');
             size_t n = e ? (size_t)(e - p) : strlen(p);
             char para[UI_UPD_NOTES_BYTES];
             if (n >= sizeof(para)) n = sizeof(para) - 1;
             memcpy(para, p, n); para[n] = 0;
-            if (para[0]) { int used = ui_text_wrap(c, UI_FONT_SMALL, para, x + 48, at, w - 96, left, 38, UI_COLOR_MUTED); left -= used; at += 38.0f * (float)used; }
+            if (para[0]) { int used = ui_text_wrap(c, UI_FONT_SMALL, para, x + 48, at, w - 96, left, 38, c->colors->muted); left -= used; at += 38.0f * (float)used; }
             p = e ? e + 1 : p + n;
         }
-    } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + (kind == APP_CONFIRM_RUNTIME_AUTO ? 158 : 206), w - 96, 3, 38, UI_COLOR_MUTED);
+    } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + (kind == APP_CONFIRM_RUNTIME_AUTO ? 158 : 206), w - 96, 3, 38, c->colors->muted);
     float bw = 420;
     ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y0 + h - 100, bw, 64), i18n_text(no), NULL, in->nav->exit_choice == 0, 1);
     ui_button(c, dl_make_rect(x + w - bw - 48, y0 + h - 100, bw, 64), i18n_text(yes), NULL, in->nav->exit_choice == 1, 1);
@@ -1504,7 +1504,7 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     if (APP_CONFIRM_IS_SYSTEM(s->confirm_kind)) { draw_system_confirm(c, in); return; }
     /* 1.4.3 review: "Resetuj Windows" names exactly what it keeps (four lines of body) */
     float w = 980, h = s->confirm_kind == APP_CONFIRM_WINDOWS_RESET ? 480 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 260;
-    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, UI_COLOR_OVERLAY, 0.98f);
+    ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     int uninstall = s->confirm_kind == APP_CONFIRM_UNINSTALL, epic = s->confirm_kind == APP_CONFIRM_EPIC_LOGOUT;
     /* Cancel: the texts follow the queued operation (uninstall, move, verify, update, download). */
     const char *name = "", *ctitle, *cbody, *cbutton;
@@ -1533,15 +1533,15 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
         if (kind == APP_CONFIRM_PRESET_DELETE) {   /* the preset's name, not the game's */
             const UiPresets *ps = &m->presets;
             if (ps->appid == s->confirm_appid && s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX)
-                (void)ui_text_fit(c, UI_FONT_BODY, ps->entries[s->preset_index].name, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+                (void)ui_text_fit(c, UI_FONT_BODY, ps->entries[s->preset_index].name, x + 48, y + 150, w - 96, c->colors->muted);
         } else if (kind != APP_CONFIRM_CLEAR_CACHE) {
             const char *title = m->detail.game.appid == s->confirm_appid ? m->detail.game.name : "";
             for (uint32_t i = 0; !title[0] && i < m->carousel_count && i < UI_CAROUSEL_MAX; ++i)
                 if (m->carousel[i].appid == s->confirm_appid) title = m->carousel[i].name;
-            if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+            if (title[0]) (void)ui_text_fit(c, UI_FONT_BODY, title, x + 48, y + 150, w - 96, c->colors->muted);
         }
-        (void)ui_text(c, UI_FONT_POLISH, heading, x + 48, y + 92, UI_COLOR_TEXT);
-        (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, kind == APP_CONFIRM_WINDOWS_RESET ? 4 : 2, 38, UI_COLOR_MUTED);
+        (void)ui_text(c, UI_FONT_POLISH, heading, x + 48, y + 92, c->colors->text);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y + 206, w - 96, kind == APP_CONFIRM_WINDOWS_RESET ? 4 : 2, 38, c->colors->muted);
         float bw = 420;
         ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
         ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), yes, NULL, in->nav->exit_choice == 1, 1);
@@ -1550,9 +1550,9 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
         return;
     }
     if (epic || kind == APP_CONFIRM_GOG_LOGOUT) {   /* Konto Epic Games / Konto GOG -> Wyloguj */
-        (void)ui_text(c, UI_FONT_POLISH, i18n_text(epic ? I18N_CONFIRM_LOGOUT_EPIC : I18N_CONFIRM_LOGOUT_GOG), x + 48, y + 92, UI_COLOR_TEXT);
+        (void)ui_text(c, UI_FONT_POLISH, i18n_text(epic ? I18N_CONFIRM_LOGOUT_EPIC : I18N_CONFIRM_LOGOUT_GOG), x + 48, y + 92, c->colors->text);
         (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(epic ? I18N_CONFIRM_LOGOUT_EPIC_BODY : I18N_CONFIRM_LOGOUT_GOG_BODY),
-                           x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+                           x + 48, y + 206, w - 96, 2, 38, c->colors->muted);
         float bw = 420;
         ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
         ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), i18n_text(I18N_CONFIRM_LOGOUT_BUTTON), NULL, in->nav->exit_choice == 1, 1);
@@ -1566,10 +1566,10 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     for (uint32_t i = 0; !name[0] && i < m->download_count && i < UI_DOWNLOAD_MAX; ++i)
         if (m->downloads[i].appid == s->confirm_appid) name = m->downloads[i].name;
     ui_cancel_texts(op, &ctitle, &cbody, &cbutton);
-    (void)ui_text(c, UI_FONT_POLISH, uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL) : ctitle, x + 48, y + 92, UI_COLOR_TEXT);
-    if (name[0]) (void)ui_text_fit(c, UI_FONT_BODY, name, x + 48, y + 150, w - 96, UI_COLOR_MUTED);
+    (void)ui_text(c, UI_FONT_POLISH, uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL) : ctitle, x + 48, y + 92, c->colors->text);
+    if (name[0]) (void)ui_text_fit(c, UI_FONT_BODY, name, x + 48, y + 150, w - 96, c->colors->muted);
     (void)ui_text_wrap(c, UI_FONT_SMALL, uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL_BODY) : cbody,
-                       x + 48, y + 206, w - 96, 2, 38, UI_COLOR_MUTED);
+                       x + 48, y + 206, w - 96, 2, 38, c->colors->muted);
     float bw = 420;
     ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y + h - 100, bw, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
     ui_button(c, dl_make_rect(x + w - bw - 48, y + h - 100, bw, 64), uninstall ? i18n_text(I18N_CONFIRM_UNINSTALL_BUTTON) : cbutton, NULL,
@@ -1648,9 +1648,10 @@ int ui_screen_draw(UiViewState *v, const UiFrameInput *in, UiFrameResult *out)
         errno = EINVAL;
         return -1;
     }
-    UiCanvas canvas = {in->dl, in->atlas, in->now, 0, 0, 0};
+    unsigned theme = in->model->prefs.state == UI_PREFS_LOADING ? in->startup_theme : ui_prefs_theme(&in->model->prefs);
+    UiCanvas canvas = {.dl=in->dl, .atlas=in->atlas, .now=in->now, .colors=ui_palette(theme)};
     UiCanvas *c = &canvas;
-    ui_background(c);
+    ui_background(c, theme, in->forest_texture);
     unsigned view = in->nav->view;
     float fade, dy;
     int transition = transition_step(v, in, c, &fade, &dy), pushed = 0;

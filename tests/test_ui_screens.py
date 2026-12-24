@@ -16,7 +16,7 @@ import unittest
 from tests.qr_raster import decode_v25_l
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCES = ["tests/ui_screens_harness.c", "src/ui_screens.c", "src/ui_screens_system.c", "src/ui_widgets.c", "src/ui_render.c", "src/app_shell.c",
+SOURCES = ["tests/ui_screens_harness.c", "src/ui_screens.c", "src/ui_forest.c", "src/cover_image.c", "src/performance.c", "src/ui_screens_system.c", "src/ui_widgets.c", "src/ui_render.c", "src/app_shell.c",
            "src/navigation.c", "src/draw_list.c", "src/draw_cpu.c", "src/draw_vk.c", "src/font_atlas.c", "src/ui_icons.c",
            "src/memory_budget.c", "src/library_search.c", "src/library_sort.c", "src/game_details.c",
            "src/playtime_display.c", "src/i18n.c", "src/i18n_plural.c", "src/qr_code.c"]
@@ -138,7 +138,8 @@ VIEWS = ["start", "start-carousel", "library", "library-scrolled", "library-lett
          # 1.4.5: "Dostęp przez sieć" on (address, pairing code, QR, help) in Biblioteka i pobieranie
          "settings-library-lanweb", "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined",
          # 1.4.5: "Denuvo: bezpośrednie wywołania" on for a game detected as Denuvo (help and the detected note; "Rdzenie CPU" below)
-         "runtime-denuvo", "runtime-auto-dialog", "runtime-auto-library", "runtime-auto-settings"]
+         "runtime-denuvo", "runtime-auto-dialog", "runtime-auto-library", "runtime-auto-settings",
+         "theme-steam", "theme-epic", "theme-gog", "theme-christmas"]
 
 # docs/I18N.md: the same views with the app language English (ui_screens_harness.c en_steps, named "<view>-en")
 EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "details-installed", "details-description-open", "install",
@@ -148,7 +149,7 @@ EN_VIEWS = ["start", "start-carousel", "library", "library-query", "details", "d
             "gog-code", "settings-data", "confirm-data-clean", "local-manage", "cover-pick", "accounts-full", "settings-general",
             "settings-games", "help-cloud", "topbar-runtime-library", "topbar-runtime-start", "launch-runtime-running", "exit-runtime",
             "launch-runtime-recover", "library-runtime-search", "runtime-hz-default", "settings-lightbar", "settings-library-lanweb",
-            "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined", "runtime-denuvo", "runtime-auto-dialog", "runtime-auto-library", "runtime-auto-settings"]
+            "launch-relaunch", "launch-relaunch-memory", "launch-relaunch-declined", "runtime-denuvo", "runtime-auto-dialog", "runtime-auto-library", "runtime-auto-settings", "theme-steam"]
 VIEWS = VIEWS + [f"{name}-en" for name in EN_VIEWS]
 # Golden pixels: SHA-256 of every view rendered by the CPU backend (Apple clang
 # build of this test). Regenerate deliberately with UPDATE_UI_GOLDENS=1 after a
@@ -303,6 +304,9 @@ class UiScreensTests(unittest.TestCase):
         result = self.run_harness("offline-size")
         self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
 
+    def test_theme_change_animates_only_snow_and_restores_steam(self):
+        self.assertTrue(self.run_harness("themes")["themes"])
+
     def test_settings_full_list_draws_every_label(self):
         """1.4.3 console: with offline installers, Steam + Epic + GOG signed in, runtime .37 rows, updates and the service the
         left column of Ustawienia was empty (an items[0] test took the list for a menu). 1.4.3 UX round: in that full console
@@ -311,9 +315,9 @@ class UiScreensTests(unittest.TestCase):
         over a group hides the group's rows."""
         result = self.run_harness("settings-labels")
         self.assertEqual(result["groups"], 5, result)
-        # Ogólne 6 (1.4.5: + Podświetlenie pada), Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne
+        # Ogólne 7 (including Motyw), Biblioteka i pobieranie 10 (offline installers, game updates, data cleanup), Domyślne
         # ustawienia gier 7 (1.4.4: + Wyjście 120 Hz), Runtime: state + repair, Aplikacja: version, state, check, rollback
-        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (6, 10, 7, 2, 4), result)
+        self.assertEqual((result["general"], result["library"], result["games"], result["runtime"], result["app"]), (7, 10, 7, 2, 4), result)
         self.assertEqual(result["accounts"], 6, result)
         self.assertGreaterEqual(result["account_values"], 3, result)
         self.assertEqual((result["missing"], result["help_missing"]), (0, 0), result)

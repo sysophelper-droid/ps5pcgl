@@ -28,6 +28,7 @@
 #include "ui_sound.h"
 #include "ui_render.h"
 #include "ui_screens.h"
+#include "ui_forest.h"
 #include "ui_widgets.h"
 #include "ui_poll.h"
 #include "epic_account.h"
@@ -360,9 +361,11 @@ static struct {
     VideoOut video;
     uint32_t *raster;
     int vk, shown;
+    unsigned theme;
+    UiForest forest;
 } loading;
 
-static UiRender *open_renderer(int *vk_display)
+static UiRender *open_renderer(int *vk_display, unsigned *theme)
 {
     /* Interface language before the first frame (docs/I18N.md): ui-lang.txt, or its one-time migration (an existing
      * installation keeps Polish, a new one follows the console). Synchronous: the start never flashes in another
@@ -373,6 +376,7 @@ static UiRender *open_renderer(int *vk_display)
      * "Renderer" setting (ui-prefs.bin) can keep the CPU backend. */
     UiPrefs prefs;
     (void)ui_bridge_net_prefs_load(&prefs);
+    *theme = ui_prefs_theme(&prefs);
     UiRenderConfig config = {.gpu = UI_TRY_GPU && prefs.renderer != UI_RENDERER_CPU};
     UiRender *ui = ui_render_create(&config);
     if (!ui) diag_emit(DIAG_UI_RENDERER, UI_RENDER_LEGACY, errno);
@@ -383,14 +387,15 @@ static UiRender *open_renderer(int *vk_display)
 void video_loading_start(void)
 {
     if (loading.ui) return;
-    loading.ui = open_renderer(&loading.vk);
+    loading.ui = open_renderer(&loading.vk, &loading.theme);
     if (!loading.ui) return;
     UiRender *ui = loading.ui;
-    UiCanvas canvas = {.dl=ui_render_begin(ui), .atlas=ui_render_atlas(ui)};
-    ui_background(&canvas);
+    UiCanvas canvas = {.dl=ui_render_begin(ui), .atlas=ui_render_atlas(ui), .colors=ui_palette(loading.theme)};
+    ui_background(&canvas, loading.theme, ui_forest_prepare(&loading.forest, loading.theme));
     ui_message(&canvas, dl_make_rect(0, 0, UI_WIDTH, UI_HEIGHT), i18n_text(I18N_UI_LOADING), NULL, 0);
     i18n_frame_end();
     DrawCpuSources sources = {.atlas=canvas.atlas};
+    ui_forest_sources(&loading.forest, &sources);
     if (loading.vk) {
         if (ui_render_backend(ui) == UI_BACKEND_VULKAN && !canvas.errors)
             loading.shown = ui_render_present(ui, NULL, &sources) == 0;
@@ -399,6 +404,7 @@ void video_loading_start(void)
         if (videoout_open(&loading.video)) {
             videoout_close(&loading.video);
             ui_render_destroy(ui);
+            ui_forest_prepare(&loading.forest, UI_THEME_STEAM);
             memset(&loading, 0, sizeof(loading));
             return;
         }
@@ -445,6 +451,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 #if PS5PCGL_UI_DOWNLOADS
     DownloadManager *downloads=NULL;
 #endif
+    UiForest forest = {0}; unsigned startup_theme = UI_THEME_STEAM;
     UiViewState uiview;ui_view_init(&uiview);
     /* docs/LIGHT_BAR.md: the focused game's cover colour on the DualSense light bar while the menu shows */
     LightBar lightbar;lightbar_init(&lightbar);const LightBarOps lightbar_ops={lightbar_set_op,lightbar_reset_op,&pad};
@@ -460,6 +467,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
     if (interactive) {
         if (loading.ui) {
             ui = loading.ui;
+            startup_theme = loading.theme; forest = loading.forest;
             vk_display = loading.vk;
             splash_hidden = loading.shown;
             if (!vk_display) {
@@ -468,7 +476,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                 owned_raster = loading.raster;
             }
             memset(&loading, 0, sizeof(loading));
-        } else ui = open_renderer(&vk_display);
+        } else ui = open_renderer(&vk_display, &startup_theme);
     }
     if (!vk_display && !videoout)
 #endif
@@ -835,9 +843,12 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             const UiModel *model=ui_bridge_model(bridge);
             poll_ctx.status=&current;poll_ctx.now=(uint64_t)now;
             ui_syncs+=ui_poll_draw(&ui_poll_ops_bound);
+            unsigned theme = model->prefs.state == UI_PREFS_LOADING ? startup_theme : ui_prefs_theme(&model->prefs);
+            uint32_t forest_texture = ui_forest_prepare(&forest, theme);
             DrawList *dl = ui_render_begin(ui);
             UiFrameInput in = {.dl = dl, .atlas = ui_render_atlas(ui), .nav = &navigation, .shell = &shell,
                                .model = model, .cover = ui_cover_lookup, .cover_context = bridge, .cover_large = ui_large_lookup,
+                               .startup_theme = startup_theme, .forest_texture = forest_texture,
                                .build = build, .now = (uint64_t)now, .controller = (int)navigation.connected,
                                .network = &current, .settings = &settings_state, .settings_draft = settings_draft,
                                .wall_seconds = (uint64_t)time(NULL), .report = report,
@@ -849,6 +860,7 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
             record_us = perf_clock_us() - record_us;
             ui_animating = res.animating;
             DrawCpuSources sources = {ui_render_atlas(ui), ui_bridge_texture, bridge};
+            ui_forest_sources(&forest, &sources);
             if (vk_display && ui_render_backend(ui) == UI_BACKEND_VULKAN) {
                 int rc = ui_render_present(ui, NULL, &sources);
                 if (rc < 0) goto cleanup;
@@ -978,6 +990,7 @@ cleanup:
     videoout_close(&video); /* also after a partial videoout_open */
 #if PS5PCGL_INTERACTIVE
     ui_render_destroy(ui);
+    ui_forest_prepare(&forest, UI_THEME_STEAM);
 #endif
     memory_free(owned_raster);
 #if PS5PCGL_INTERACTIVE

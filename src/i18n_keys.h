@@ -1481,6 +1481,13 @@ enum {
     I18N_SETTINGS_ROW_SWITCH_KEYS,   /* settings.row.switch_keys */
     I18N_SETTINGS_SWITCH_KEYS_DEFAULT,   /* settings.switch_keys_default */
     I18N_SETTINGS_SWITCH_KEYS_HELP,   /* settings.switch_keys_help */
+    I18N_SETTINGS_THEME,   /* settings.theme */
+    I18N_SETTINGS_THEME_CHRISTMAS,   /* settings.theme_christmas */
+    I18N_SETTINGS_THEME_EPIC,   /* settings.theme_epic */
+    I18N_SETTINGS_THEME_EXTRA,   /* settings.theme_extra */
+    I18N_SETTINGS_THEME_GOG,   /* settings.theme_gog */
+    I18N_SETTINGS_THEME_HELP,   /* settings.theme_help */
+    I18N_SETTINGS_THEME_STEAM,   /* settings.theme_steam */
     I18N_SHELL_AUTO,   /* shell.auto */
     I18N_SHELL_AUTO_VALUE,   /* shell.auto_value */
     I18N_SHELL_BINDING_MOUSE_LEFT,   /* shell.binding.mouse_left */

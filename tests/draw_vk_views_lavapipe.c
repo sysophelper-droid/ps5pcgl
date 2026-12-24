@@ -147,6 +147,7 @@ int main(int argc, char **argv)
     DrawVkStats st;
     draw_vk_stats(lvp_vk, &st);
     draw_vk_shutdown(lvp_vk);
+    ui_forest_prepare(&forest, UI_THEME_STEAM);
     ui_render_destroy(render);
     MemoryStats ms;
     memory_stats(&ms);

@@ -141,11 +141,16 @@ diagnostics). Since 1.4.3 Settings (`NAV_SETTINGS`) is a list of groups; Cross o
 
 | Group | Rows |
 |---|---|
-| General | App language / Język aplikacji, Interface sounds, Start screen, Renderer, Show "DLC & more" tab |
+| General | App language / Język aplikacji, Interface sounds, Start screen, Renderer, Show "DLC & more" tab, Controller light bar, Theme |
 | Library and downloads | Default drive, Offline installers (when available), Game updates (opens the Updates screen), Game tile after install, Sync libraries at start, SteamGridDB key, SteamGridDB covers for GOG and Epic, Download all covers, Clear cache…, Clear data of uninstalled games… |
 | Game defaults | Game language, 120 Hz output (1.4.4), Frame limit (default), Performance overlay: corner, …: size, Keys after Create + Triangle, Cloud saves |
 | Runtime (only with the update service) | Runtime (state and version, information only), Download runtime / Repair (full check) / Stop the download, Restart now |
 | Application | App version, App update (state), Check now, Install X, Roll back to X, Stop the install, Restart now |
+
+In **General → Theme**, left and right cycle through themes across the entire app. Cross selects the next theme.
+The order is Steam-like (default), Epic-like, GOG-like and Christmas. Changes apply immediately. Christmas shows falling snow
+behind the interface. Bits 2–3 of the flags in `ui-ext.bin` store the selection. A missing file or invalid checksum
+restores Steam-like. Earlier versions that support this file preserve the theme bits when saving other settings.
 
 The runtime and update actions ask as before (the same question); the group stays open. Accounts have no rows in Settings
 any more, and "Storage diagnostics" left UI 2.0 (it stays only in the UI 1.0 fallback renderer).

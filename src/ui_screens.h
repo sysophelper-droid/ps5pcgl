@@ -106,6 +106,8 @@ typedef struct {
     UiLargeCoverLookup cover_large;
     int transitions;              /* 1: animate view changes (UI_TRANSITION_*); 0: snap (CPU backend) */
     const IssueReportView *report;
+    unsigned startup_theme;       /* synchronous choice until ui-ext.bin reaches the model */
+    uint32_t forest_texture;      /* 0 if unavailable */
 } UiFrameInput;
 typedef struct { int missing, errors, animating; } UiFrameResult;
 
