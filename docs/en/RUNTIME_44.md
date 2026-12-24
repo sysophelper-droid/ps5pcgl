@@ -10,7 +10,7 @@ Every other game loads the same driver and the same Direct3D 12 library as on `.
 
 | Change | File | Used by |
 |---|---|---|
-| Fork patch 0161: `PW_VK_DRIVER=<name>` in a profile picks `libvulkan-<name>.prx` | `ntdll.prx` | everyone; without the variable it works as before |
+| Fork patches 0161 and 0163: `PW_VK_DRIVER=<name>` in a profile picks `libvulkan-<name>.prx` | `ntdll.prx` | everyone; without the variable it works as before |
 | Fork patch 0162 (Wine 1306): one retry of a failed start | `pw.bin`, `ntdll.prx` | Alan Wake 2 |
 | A driver of their own: `.43`'s RADV and patch `remedy/radv-0022` | `win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx` | these two games |
 | A core of their own: `.43`'s VKD3D-Proton and patch `remedy/vkd3d-0003` | `remedy/d3d12core.dll` | these two games |
@@ -59,9 +59,14 @@ within 30 s of the start, for the same file of a local or Epic library and with 
 Guard or any other crash after a picture was shown cancel the retry. The arguments go into no log and no file. An ordinary Epic start,
 without a retry, has not been checked yet.
 
+### First trial of the assembled runtime
+
+On 2026-12-24 CONTROL Resonant started with the default driver: `ntdll.prx` read `PW_VK_DRIVER` before the host had set the profile's
+variables. Patch 0163 reads it at every open of a library, and a test follows the host's order.
+
 ## 6. Tests
 
-`tests/test_runtime44.py`, the `remedy` tests in `tests/test_game_launch.py`, `test_pw_wine_dl` and `test_pw_self_restart` in the fork. The core was checked on
+`tests/test_runtime44.py`, the `remedy` tests in `tests/test_game_launch.py`, `test_pw_wine_dl`, `test_pw_wine_dl_env` and `test_pw_self_restart` in the fork. The core was checked on
 lavapipe: 54 checks without a failure, also with a call of 88,269 commands and with a forced window of 512.
 
 ## 7. To check on the console

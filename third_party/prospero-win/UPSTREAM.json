@@ -51,8 +51,8 @@
       "stall_hint",
       "pad_switch"
     ],
-    "eboot_sha256": "613d24409518d5eb1f7ca8b6c06c27109747d65bbe35cdedda641797f766cc3f",
-    "eboot_build_id": "78b575a144f459b43add125b899f7693697443c9",
+    "eboot_sha256": "d086dcd0eee3942f689c4464069e481dfa560d4bf9419e7daf91677c10b40aac",
+    "eboot_build_id": "57e1d7158218cf80b1145eb3fa7940ff2fb7c41a",
     "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1087,6 +1087,12 @@
         "sha256": "52760219faf9c18e1839bfa9a8cccc805c031e79df861ce25d616936da735cbf",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: defer an Alan Wake 2 self-launch until a failed first startup exits",
         "capabilities": []
+      },
+      {
+        "file": "0163-ps5pcgl-read-the-profile-s-Vulkan-driver-when-Wine-o.patch",
+        "sha256": "0435f6d7191a559d0aea62804524bbc8a11ddd39c5d952cc964f0632a7ad245b",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: read the profile's Vulkan driver when Wine opens it, not when ntdll starts",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1983,7 +1989,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "fd98b07e45fd8ac5edb4d17c15c6ab41b09684b9aa3229f130ba404d8c7e7100",
+      "x86_64-unix/ntdll.prx": "91d79ccf94d172e16529f5ecb3bf821aca2caa45e6b8fdd7f5739b70c083b7ca",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2140,12 +2146,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "36af35868f6e7bb5f98fda24a8b908e7d855786481328523816f66e064c7470b",
+      "x86_64-unix/ntdll.prx.elf": "b6c12c66dba353d0a8c57d0126f6d024434a17457a6a7d288183ea90d1e7a493",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 920258,
+      "x86_64-unix/ntdll.prx": 920274,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2571,7 +2577,7 @@
       },
       "runtime_0.2.0-ps5pcgl.44": {
         "date": "2026-12-24",
-        "changed_vs_0.2.0-ps5pcgl.43": "fork 0161-0162, ntdll.prx and the remedy component only; the prefix template has the same files",
+        "changed_vs_0.2.0-ps5pcgl.43": "Fork 0161, 0163: PW_VK_DRIVER names a game's own Vulkan driver, read when Wine opens it; 0162 (Wine 1306): one retry of Alan Wake 2's failed first start; component remedy (libvulkan-remedy.prx, d3d12core.dll). ntdll.prx only",
         "wine_series": "306 patches, d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561"
       }
     },

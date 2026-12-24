@@ -10,7 +10,7 @@ Pozostałe gry ładują ten sam sterownik i tę samą bibliotekę Direct3D 12 co
 
 | Zmiana | Plik | Kto korzysta |
 |---|---|---|
-| Łatka forka 0161: `PW_VK_DRIVER=<nazwa>` w profilu wybiera `libvulkan-<nazwa>.prx` | `ntdll.prx` | wszyscy, bez zmiennej działa jak wcześniej |
+| Łatki forka 0161 i 0163: `PW_VK_DRIVER=<nazwa>` w profilu wybiera `libvulkan-<nazwa>.prx` | `ntdll.prx` | wszyscy, bez zmiennej działa jak wcześniej |
 | Łatka forka 0162 (Wine 1306): jedno ponowienie nieudanego startu | `pw.bin`, `ntdll.prx` | Alan Wake 2 |
 | Osobny sterownik: RADV z `.43` i łatka `remedy/radv-0022` | `win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx` | te dwie gry |
 | Osobny rdzeń: VKD3D-Proton z `.43` i łatka `remedy/vkd3d-0003` | `remedy/d3d12core.dll` | te dwie gry |
@@ -59,9 +59,14 @@ Działa to tylko w ciągu 30 s od startu, dla tego samego pliku z biblioteki lok
 gracza, Memory Guard albo inna awaria po pokazaniu obrazu kasują ponowienie. Argumenty nie trafiają do logów ani plików. Zwykły start
 z Epic, bez ponowienia, nie był jeszcze sprawdzony.
 
+### Pierwsza próba złożonego runtime
+
+2026-12-24 CONTROL Resonant ruszył na zwykłym sterowniku: `ntdll.prx` czytał `PW_VK_DRIVER`, zanim host ustawił zmienne profilu. Łatka
+0163 czyta ją przy każdym otwarciu biblioteki, a test odtwarza kolejność hosta.
+
 ## 6. Testy
 
-`tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl` i `test_pw_self_restart` w forku. Rdzeń sprawdzono na lavapipe: 54
+`tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl`, `test_pw_wine_dl_env` i `test_pw_self_restart` w forku. Rdzeń sprawdzono na lavapipe: 54
 sprawdzenia bez błędów, także z wywołaniem na 88 269 poleceń i z wymuszonym oknem 512.
 
 ## 7. Do sprawdzenia na konsoli

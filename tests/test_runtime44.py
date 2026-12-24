@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Runtime .44 (docs/RUNTIME_44.md): fork 0161 (a game's own Vulkan driver), 0162 (Alan Wake 2's retry), the remedy component."""
+"""Runtime .44 (docs/RUNTIME_44.md): fork 0161 (a game's own Vulkan driver), 0162 (Alan Wake 2's retry), 0163, the remedy component."""
 import hashlib
 import json
 from pathlib import Path
@@ -39,6 +39,15 @@ class Runtime44(unittest.TestCase):
         self.assertEqual(re.findall(r'^diff --git a/(\S+)', text, re.M),
                          ['tests/test_pw_wine_dl.c'] + [f'wine/ps5/pw_wine_dl{s}' for s in ('.c', '.h', '_libc.c')])
         self.assertIn('getenv("PW_VK_DRIVER")', text)
+
+    def test_driver_variable_is_read_after_the_title_sets_it(self):
+        """Fork 0163, whose own host test follows the title: the module starts first, the profile's variables come later."""
+        entry = next(p for p in self.lock['fork']['patches'] if p['file'].startswith('0163-'))
+        self.assertEqual(entry['sha256'], digest(PATCHES / entry['file']))
+        text = (PATCHES / entry['file']).read_text()
+        self.assertIn('-    (void)pw_wine_dl_vulkan_driver(getenv("PW_VK_DRIVER"));', text)               # not in the constructor
+        self.assertIn('+    if(path)(void)pw_wine_dl_vulkan_driver(getenv("PW_VK_DRIVER"));', text)       # in dlopen
+        self.assertIn('+++ b/tests/test_pw_wine_dl_env.c', text)
 
     def test_restart_patch(self):
         """Fork 0162: Alan Wake 2 alone, only with the driver the launcher names; its own host test from the patch."""
