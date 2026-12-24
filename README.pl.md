@@ -10,6 +10,8 @@ Całość obsługuje się padem DualSense.
 > Projekt niezwiązany z Sony Interactive Entertainment, Valve, Epic Games ani GOG i nieautoryzowany przez nie.
 > Nie rozpowszechniamy plików gier: każda gra pochodzi z Twojego konta albo Twojej kopii.
 
+⭐ **Jeśli projekt Ci się podoba, proszę o gwiazdkę na górze tej strony.**
+
 ## Funkcje
 
 - **Konta:** Steam (Steam Guard QR), Epic Games Store (kod urządzenia jako QR), GOG i gry lokalne (USB albo `/data`).

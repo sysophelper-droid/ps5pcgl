@@ -10,6 +10,8 @@ controlled with the DualSense controller.
 > Not affiliated with or endorsed by Sony Interactive Entertainment, Valve, Epic Games or GOG. No game files
 > are distributed: every game comes from your own account or your own copy.
 
+⭐ **If you like this project, please give it a star at the top of this page.**
+
 ## Features
 
 - **Accounts:** Steam (Steam Guard QR), Epic Games Store (device code QR), GOG and local games (USB or `/data`).
