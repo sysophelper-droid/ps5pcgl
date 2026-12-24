@@ -1081,6 +1081,12 @@
         "sha256": "3f05e0fb9cbd1a3d6362ed8d1884c11c15f6f8c3ecd2fd05e1f4c241d0fb2337",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: a game's profile can name its own Vulkan driver",
         "capabilities": []
+      },
+      {
+        "file": "0162-ps5pcgl-defer-an-Alan-Wake-2-self-launch-until-a-fai.patch",
+        "sha256": "52760219faf9c18e1839bfa9a8cccc805c031e79df861ce25d616936da735cbf",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: defer an Alan Wake 2 self-launch until a failed first startup exits",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1640,7 +1646,8 @@
         "1302 (fork 0153: resampledmo keeps time stamps at 48 kHz and above)",
         "1303 (fork 0154: mf derives the PCM16 frame size when converting float audio)",
         "1304 (fork 0157: ntdll reads the code of large images when it is first used)",
-        "1305 (fork 0159: the server lists small watched trees in turns within one tick's budget)"
+        "1305 (fork 0159: the server lists small watched trees in turns within one tick's budget)",
+        "1306 (the fork's 0162: a self-launch Wine cannot serve is offered to the title; Alan Wake 2)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {

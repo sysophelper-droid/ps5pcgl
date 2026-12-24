@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Runtime .44 (docs/RUNTIME_44.md): fork 0161 (a game's own Vulkan driver) and the remedy component of two games."""
+"""Runtime .44 (docs/RUNTIME_44.md): fork 0161 (a game's own Vulkan driver), 0162 (Alan Wake 2's retry), the remedy component."""
 import hashlib
 import json
 from pathlib import Path
@@ -39,6 +39,14 @@ class Runtime44(unittest.TestCase):
         self.assertEqual(re.findall(r'^diff --git a/(\S+)', text, re.M),
                          ['tests/test_pw_wine_dl.c'] + [f'wine/ps5/pw_wine_dl{s}' for s in ('.c', '.h', '_libc.c')])
         self.assertIn('getenv("PW_VK_DRIVER")', text)
+
+    def test_restart_patch(self):
+        """Fork 0162: Alan Wake 2 alone, only with the driver the launcher names; its own host test from the patch."""
+        entry = next(p for p in self.lock['fork']['patches'] if p['file'].startswith('0162-'))
+        path = PATCHES / entry['file']
+        self.assertEqual(entry['sha256'], digest(path))
+        self.assertIn('"PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy")', path.read_text())
+        self.assertIn('PW_VK_DRIVER=remedy', (ROOT / 'src/game_launch.c').read_text())
 
     def test_component(self):
         spec = self.lock['components']['remedy']
@@ -96,6 +104,7 @@ int main(void)
                 self.assertEqual(archive.getinfo(root + UNIX + name).external_attr >> 16 & 0o777, 0o755, name)
                 self.assertTrue(manifest[UNIX + name]['exec'], name)
             self.assertIn(b'PW_VK_DRIVER', archive.read(root + UNIX + 'ntdll.prx'))
+            self.assertIn(b'PW_WINE64 self_restart', archive.read(root + 'pw.bin'))
             sources = [n for n in archive.namelist() if n.startswith(root + 'ps5steam-source/remedy/')]
             self.assertEqual(len(sources), 4)
 

@@ -11,6 +11,7 @@ Every other game loads the same driver and the same Direct3D 12 library as on `.
 | Change | File | Used by |
 |---|---|---|
 | Fork patch 0161: `PW_VK_DRIVER=<name>` in a profile picks `libvulkan-<name>.prx` | `ntdll.prx` | everyone; without the variable it works as before |
+| Fork patch 0162 (Wine 1306): one retry of a failed start | `pw.bin`, `ntdll.prx` | Alan Wake 2 |
 | A driver of their own: `.43`'s RADV and patch `remedy/radv-0022` | `win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx` | these two games |
 | A core of their own: `.43`'s VKD3D-Proton and patch `remedy/vkd3d-0003` | `remedy/d3d12core.dll` | these two games |
 
@@ -50,11 +51,17 @@ Trial files, local copies on USB, 2026-12-24. The driver was the one in this run
 | CONTROL Resonant | 17.5 min | 9103 | 0 | the lift and the city, a normal exit |
 | Alan Wake 2 | 19 min | 9171 | 0 | a normal exit, 971 MiB of free memory at the lowest |
 
-The first start of the tested copy of Alan Wake 2 closed before the menu, the next one worked. The runtime does not repeat a start by itself.
+### Retry of Alan Wake 2's start
+
+The first start of the tested copy closes before the menu, after the game has asked to be started once more. Wine first tries to handle
+that request normally. When it cannot and the game then closes, the runtime starts it once more in the same session. This only happens
+within 30 s of the start, for the same file of a local or Epic library and with the known set of arguments. The player's exit, Memory
+Guard or any other crash after a picture was shown cancel the retry. The arguments go into no log and no file. An ordinary Epic start,
+without a retry, has not been checked yet.
 
 ## 6. Tests
 
-`tests/test_runtime44.py`, the `remedy` tests in `tests/test_game_launch.py`, `test_pw_wine_dl` in the fork. The core was checked on
+`tests/test_runtime44.py`, the `remedy` tests in `tests/test_game_launch.py`, `test_pw_wine_dl` and `test_pw_self_restart` in the fork. The core was checked on
 lavapipe: 54 checks without a failure, also with a call of 88,269 commands and with a forced window of 512.
 
 ## 7. To check on the console
@@ -62,4 +69,5 @@ lavapipe: 54 checks without a failure, also with a call of 88,269 commands and w
 1. Both games on the assembled runtime `.44`: `Vulkan driver remedy: loaded` in the log and no calls left out (`refused=0`, `full=0`).
 2. A first start on a fresh prefix, and an update from `.43`.
 3. Another D3D12 game and one DXVK game, because the shared `ntdll.prx` changed.
-4. The store versions: CONTROL Resonant from Steam, Alan Wake 2 from Epic.
+4. Alan Wake 2: `self_restart loadexec` once at most, no loop after an error, no retry after the player's exit.
+5. The store versions: CONTROL Resonant from Steam, Alan Wake 2 from Epic.

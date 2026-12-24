@@ -11,6 +11,7 @@ Pozostałe gry ładują ten sam sterownik i tę samą bibliotekę Direct3D 12 co
 | Zmiana | Plik | Kto korzysta |
 |---|---|---|
 | Łatka forka 0161: `PW_VK_DRIVER=<nazwa>` w profilu wybiera `libvulkan-<nazwa>.prx` | `ntdll.prx` | wszyscy, bez zmiennej działa jak wcześniej |
+| Łatka forka 0162 (Wine 1306): jedno ponowienie nieudanego startu | `pw.bin`, `ntdll.prx` | Alan Wake 2 |
 | Osobny sterownik: RADV z `.43` i łatka `remedy/radv-0022` | `win/wine/lib/wine/x86_64-unix/libvulkan-remedy.prx` | te dwie gry |
 | Osobny rdzeń: VKD3D-Proton z `.43` i łatka `remedy/vkd3d-0003` | `remedy/d3d12core.dll` | te dwie gry |
 
@@ -50,11 +51,17 @@ Próbne pliki, kopie lokalne z USB, 2026-12-24. Sterownik był ten sam co w tym 
 | CONTROL Resonant | 17,5 min | 9103 | 0 | winda i miasto, normalne wyjście |
 | Alan Wake 2 | 19 min | 9171 | 0 | normalne wyjście, najmniej wolnej pamięci 971 MiB |
 
-Pierwszy start testowanej kopii Alan Wake 2 zamykał się przed menu, następny działał. Runtime nie ponawia startu sam.
+### Ponowienie startu Alan Wake 2
+
+Pierwszy start testowanej kopii zamyka się przed menu, po tym jak gra poprosi o uruchomienie siebie jeszcze raz. Wine najpierw próbuje
+obsłużyć tę prośbę normalnie. Gdy nie może, a gra potem się zamknie, runtime uruchamia ją jeden raz ponownie w tej samej sesji.
+Działa to tylko w ciągu 30 s od startu, dla tego samego pliku z biblioteki lokalnej lub Epic i ze znanym zestawem argumentów. Wyjście
+gracza, Memory Guard albo inna awaria po pokazaniu obrazu kasują ponowienie. Argumenty nie trafiają do logów ani plików. Zwykły start
+z Epic, bez ponowienia, nie był jeszcze sprawdzony.
 
 ## 6. Testy
 
-`tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl` w forku. Rdzeń sprawdzono na lavapipe: 54
+`tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl` i `test_pw_self_restart` w forku. Rdzeń sprawdzono na lavapipe: 54
 sprawdzenia bez błędów, także z wywołaniem na 88 269 poleceń i z wymuszonym oknem 512.
 
 ## 7. Do sprawdzenia na konsoli
@@ -62,4 +69,5 @@ sprawdzenia bez błędów, także z wywołaniem na 88 269 poleceń i z wymuszony
 1. Obie gry na złożonym runtime `.44`: `Vulkan driver remedy: loaded` w logu i brak pominiętych wywołań (`refused=0`, `full=0`).
 2. Pierwszy start na świeżym prefiksie oraz aktualizacja z `.43`.
 3. Inna gra D3D12 i jedna gra na DXVK, bo zmienił się wspólny `ntdll.prx`.
-4. Wersje ze sklepów: CONTROL Resonant ze Steama, Alan Wake 2 z Epic.
+4. Alan Wake 2: `self_restart loadexec` najwyżej raz, brak pętli po błędzie, brak ponowienia po wyjściu gracza.
+5. Wersje ze sklepów: CONTROL Resonant ze Steama, Alan Wake 2 z Epic.

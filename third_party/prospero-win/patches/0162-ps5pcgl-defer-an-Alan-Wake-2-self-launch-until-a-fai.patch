@@ -1,0 +1,529 @@
+From 78b575a144f459b43add125b899f7693697443c9 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Thu, 24 Dec 2026 03:07:12 +0100
+Subject: [PATCH] ps5pcgl: defer an Alan Wake 2 self-launch until a failed
+ first startup exits
+
+Keep the store launch and child handling first. Only opt in for this game (PW_VK_DRIVER=remedy in its profile), gate
+the retry on the pre-menu failure, once, within 30 seconds, and never write hand-off arguments to disk.
+
+Co-Authored-By: Codex <noreply@openai.com>
+---
+ Makefile                                      |   3 +-
+ native/pw_self_restart.h                      | 147 ++++++++++++++++++
+ native/wine64_main.c                          |  77 ++++++++-
+ tests/test_pw_self_restart.c                  |  89 +++++++++++
+ tools/build_wine_ps5.sh                       |   2 +-
+ ...-ps5-offer-gui-self-restart-to-title.patch |  63 ++++++++
+ 6 files changed, 378 insertions(+), 3 deletions(-)
+ create mode 100644 native/pw_self_restart.h
+ create mode 100644 tests/test_pw_self_restart.c
+ create mode 100644 wine/patches/1306-ntdll-ps5-offer-gui-self-restart-to-title.patch
+
+diff --git a/Makefile b/Makefile
+index 0101c56..4841714 100644
+--- a/Makefile
++++ b/Makefile
+@@ -53,6 +53,7 @@ $(eval $(call test_rule,test_pw_wine_sink,tests/test_pw_wine_sink.c wine/ps5/pw_
+ $(eval $(call test_rule,test_pw_dualsense,tests/test_pw_dualsense.c,))
+ $(eval $(call test_rule,test_pw_wine_start,tests/test_pw_wine_start.c src/pw_wine_start.c wine/ps5/pw_wine_prx.c,-I.))
+ $(eval $(call test_rule,test_pw_wine_launch,tests/test_pw_wine_launch.c src/pw_wine_launch.c,))
++$(eval $(call test_rule,test_pw_self_restart,tests/test_pw_self_restart.c src/pw_wine_launch.c,-DPW_IN_TITLE=1))
+ $(eval $(call test_rule,test_pw_wine_launch_in_title,tests/test_pw_wine_launch.c src/pw_wine_launch.c,-DPW_IN_TITLE=1))
+ $(eval $(call test_rule,test_pw_title_return,tests/test_pw_title_return.c native/pw_title_return.c src/pw_wine_launch.c,))
+ $(eval $(call test_rule,test_pw_script_input,tests/test_pw_script_input.c src/pw_script_input.c,))
+@@ -221,7 +222,7 @@ $(eval $(call test_rule,test_pw_pad_switch,tests/test_pw_pad_switch.c,))
+ $(eval $(call test_rule,test_pw_screen_layout,tests/test_pw_screen_layout.c,-lm))
+ 
+ TESTS := test_pw_qpc_clock test_pw_key_shared test_pw_net test_pw_netctl test_pw_netctl_ps5 test_pw_nettables test_pw_desktop_send test_pw_screen_layout test_pw_console_nowin test_pw_fx_function test_pw_mapvk test_pw_xinput_hid test_pw_pad_switch test_pw_suspend_guard test_pw_thread_priority test_pw_diagnostics test_pw_x86_hostexec test_pw_app_profile test_pw_profile_catalog test_pw_present \
+-	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_lazy_image test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
++	test_pw_wine_heap test_pw_wine_dmem test_pw_wine_dmem_ps5 test_pw_lazy_image test_pw_wine_prx test_pw_wine_start test_pw_wine_launch test_pw_wine_launch_in_title test_pw_self_restart test_pw_title_return test_pw_script_input test_pw_game_profile test_pw_wine_d3d_config test_pw_prefix_temp test_pw_tsc_calibrate test_pw_wine_prefix_cpu test_pw_base_layers test_pw_dir_name_index test_pw_wine_vm test_pw_small_sections test_pw_wine_sections test_pw_wine_dmem_sections test_pw_ntdll_query test_vk_command_stream test_vk_spsc test_vk_replay test_vk_wire test_vk_codec \
+ 	test_pw_wine_library test_pw_wine_display test_pw_hid test_pw_hid_ps5 test_pw_spinner test_pw_stall test_pw_memory_guard test_pw_overlay test_pw_perf_hud test_pw_url test_pw_url_cmd test_pw_sud test_pw_handoff_helper test_pw_videoout_status test_pw_videoout_quiesce test_pw_disk_space test_pw_media_rules test_pw_media_ge test_pw_fd_loans test_pw_session_state test_pw_game_ini test_pw_title_sandbox test_pw_wine_dl test_pw_tls_keep test_pw_debug_regs test_pw_wine_sink test_pw_dualsense test_pw_cef_budget test_pw_children_rules test_pw_children test_pw_children_allow test_pw_children_wire test_pw_children_budget test_pw_children_kernel test_pw_children_dmem test_pw_children_log test_pw_log_redact test_pw_child_refusal test_pw_children_run test_pw_children_helper test_pw_children_fault test_pw_prx_elf \
+ 	test_pw_wine_threads test_pw_wine_compat test_pw_wine_cwd test_pw_wine_cwd_listing test_pw_ws2_32_libc test_pw_launcher_render test_pw_pad \
+ 	test_pw_guest_fp test_pw_vm test_pw_x86_block test_pw_x86_flat test_pw_x86_cache test_pw_x86_code_pages test_pw_wow_smc_pages test_pw_wow_thread_budget test_pw_wow_tsc_clock test_pw_wow_call_top \
+diff --git a/native/pw_self_restart.h b/native/pw_self_restart.h
+new file mode 100644
+index 0000000..b5e3e1d
+--- /dev/null
++++ b/native/pw_self_restart.h
+@@ -0,0 +1,147 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_SELF_RESTART_H
++#define PW_SELF_RESTART_H
++
++#include "../src/pw_wine_launch.h"
++#include <stdio.h>
++#include <string.h>
++#include <strings.h>
++
++/* A replacement, never a second renderer. Preserve the caller's session and
++ * the runtime. Only the game can supply its new arguments. No profile writes. */
++#define PW_RESTART_KEY "pw_once="
++typedef struct {
++    int state, presented, fault, stop;
++    uint64_t armed_ns;
++    char profile[80], caller[32], session[48], runtime[128], payload[sizeof(PW_RESTART_KEY) + 512];
++    char *next[7];
++} PwSelfRestart;
++
++static inline int pw_restart_game(const PwWineLaunch *l)
++{
++    const char *name = strrchr(l->executable, '\\');
++    return l->mode == PW_WINE_LAUNCH_GAME && l->app && !l->refused &&
++           (!strncmp(l->app->id, "local-", 6) || !strncmp(l->app->id, "epic-", 5)) && l->return_title[0] && l->session[0] &&
++           l->runtime[0] && !l->exit_after && name && !strcasecmp(name + 1, "AlanWake2.exe") &&
++           l->app->executable && !strcasecmp(l->app->executable, l->executable);
++}
++
++/* Exact launch shape observed on the console. No arbitrary switches, quotes,
++ * ambiguous escaping, or incomplete commands. Never print any of these values. */
++static inline int pw_restart_words(const char *args)
++{
++    static const char *const keys[] = {
++        "-AUTH_LOGIN=", "-AUTH_PASSWORD=", "-AUTH_TYPE=exchangecode",
++        "-epicapp=AlanWake2", "-epicenv=Prod", "-EpicPortal",
++        "-epicusername=", "-epicuserid=", "-epiclocale="
++    };
++    if (!args || strlen(args) > 512) return 0;
++    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
++        size_t n = strlen(keys[i]);
++        if (i && *args++ != ' ') return 0;
++        if (strncmp(args, keys[i], n)) return 0;
++        args += n;
++        if (keys[i][n - 1] == '=') {
++            const char *start = args;
++            while (*args && *args != ' ') {
++                if (*args < 33 || *args > 126 || *args == '"' || *args == '\\') return 0;
++                ++args;
++            }
++            if (start == args && i != 0) return 0;
++        }
++    }
++    return !*args;
++}
++
++static inline void pw_restart_cancel(PwSelfRestart *s);
++
++static inline int pw_restart_request(PwSelfRestart *s, const PwWineLaunch *l,
++                                     const char *image, const char *command)
++{
++    if (!image || !command || __atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) return 0;
++    size_t n = strlen(image);
++    int expected = 0;
++    if (l->cycle || !pw_restart_game(l) || strcasecmp(l->executable, image) ||
++        command[0] != '"' || strncasecmp(command + 1, image, n) ||
++        command[n + 1] != '"' || command[n + 2] != ' ' || !pw_restart_words(command + n + 3) ||
++        strlen(l->app->id) + sizeof("profile=") > sizeof(s->profile) ||
++        !__atomic_compare_exchange_n(&s->state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
++    snprintf(s->profile, sizeof(s->profile), "profile=%s", l->app->id);
++    snprintf(s->caller, sizeof(s->caller), "return=%s", l->return_title);
++    snprintf(s->session, sizeof(s->session), "session=%s", l->session);
++    snprintf(s->runtime, sizeof(s->runtime), "runtime=%s", l->runtime);
++    snprintf(s->payload, sizeof(s->payload), PW_RESTART_KEY "%s", command + n + 3);
++    s->next[0] = s->profile;
++    s->next[1] = s->caller;
++    s->next[2] = s->session;
++    s->next[3] = s->runtime;
++    s->next[4] = "cycle=1";
++    s->next[5] = s->payload;
++    s->next[6] = NULL;
++    __atomic_store_n(&s->state, 2, __ATOMIC_RELEASE);
++    if (__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) { pw_restart_cancel(s); return 0; }
++    return 1;
++}
++
++static inline void pw_restart_clear(char *p)
++{
++    volatile char *v = p;
++    while (*v) *v++ = 0;
++}
++
++/* A denied request is only a candidate. Do not terminate the caller or
++ * infer a failure from the existence of a self-launch. A second presentation
++ * phase (including an intro), a user close or a guard cancels it for good. */
++static inline void pw_restart_cancel(PwSelfRestart *s)
++{
++    __atomic_store_n(&s->stop, 1, __ATOMIC_RELEASE);
++    int expected = 2;
++    if (__atomic_compare_exchange_n(&s->state, &expected, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++        pw_restart_clear(s->payload);
++}
++
++static inline void pw_restart_present(PwSelfRestart *s, int presenting)
++{
++    if (presenting) __atomic_store_n(&s->presented, 1, __ATOMIC_RELEASE);
++    else if (__atomic_load_n(&s->presented, __ATOMIC_ACQUIRE)) pw_restart_cancel(s);
++}
++
++static inline void pw_restart_note(PwSelfRestart *s, const char *line)
++{
++    /* The observed pre-menu crash while building the progress error dialog.
++     * Never treat an arbitrary game crash or an ordinary menu exit as this failure. */
++    if (__atomic_load_n(&s->state, __ATOMIC_ACQUIRE)==2 &&
++        strstr(line, "wine: Unhandled page fault on read access to 0000000000000001 at address 00000001423F1D03 ") &&
++        strstr(line, "ending the process"))
++        __atomic_store_n(&s->fault, 1, __ATOMIC_RELEASE);
++}
++
++static inline int pw_restart_take(PwSelfRestart *s, const char *reason, int closing, uint64_t now)
++{
++    int ready = 2;
++    if (closing || strcmp(reason, "wine-exit") || !s->armed_ns || now < s->armed_ns ||
++        now - s->armed_ns > 30000000000ULL || __atomic_load_n(&s->stop, __ATOMIC_ACQUIRE) ||
++        (__atomic_load_n(&s->presented, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s->fault, __ATOMIC_ACQUIRE))) {
++        pw_restart_cancel(s);
++        return 0;
++    }
++    return __atomic_compare_exchange_n(&s->state, &ready, 3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++}
++
++/* Return 0 for ordinary launches. Treat a malformed replacement as a failed
++ * start rather than launching the first stage again. */
++static inline int pw_restart_read(const PwWineLaunch *l, int argc, char **argv, char *out, size_t size)
++{
++    char *args = NULL;
++    for (int i = 0; i < argc; ++i) {
++        if (!argv[i] || strncmp(argv[i], PW_RESTART_KEY, sizeof(PW_RESTART_KEY) - 1)) continue;
++        if (args) return -1;
++        args = argv[i] + sizeof(PW_RESTART_KEY) - 1;
++    }
++    if (!args) return 0;
++    if (l->cycle != 1 || !pw_restart_game(l) || !pw_restart_words(args) || strlen(args) >= size) return -1;
++    memcpy(out, args, strlen(args) + 1);
++    pw_restart_clear(args);
++    return 1;
++}
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 787862c..c2550c5 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -369,6 +369,11 @@ static uint64_t calibration_tsc(void *context) { (void)context; return __builtin
+ /* ---- Wine stderr -> ps5log, one line per text line -------------------- */
+ 
+ static char sink_line[1024];
++#if PW_IN_TITLE
++#include "pw_self_restart.h"
++static PwSelfRestart self_restart;
++static int restart_host;
++#endif
+ static size_t sink_used;
+ static pthread_mutex_t sink_lock = PTHREAD_MUTEX_INITIALIZER;
+ static volatile unsigned long sink_calls;
+@@ -468,6 +473,9 @@ static void wine_output_sink(const char *str, size_t len)
+             sink_line[sink_used] = 0;
+             /* runtime .31: a secret-carrying argument's value (a game or +process printing its command line) is masked */
+             (void)pw_log_redact(sink_line, sizeof(sink_line));
++#if PW_IN_TITLE
++            if (restart_host) pw_restart_note(&self_restart, sink_line);
++#endif
+             PS5LOG_LOG("WINE %s", sink_line);
+             if (strstr(sink_line, "Too many open files") && emfile_lines++ < PW_WINE64_EMFILE_CENSUS_MAX) {
+                 PwFileCensus census;
+@@ -935,6 +943,14 @@ static int capture_fd(int fd, PwFdForward *forward)
+ /* ---- one game per process -------------------------------------------- */
+ 
+ static PwWineLaunch launch;
++#if PW_IN_TITLE
++static int request_restart(const char *image, const char *line)
++{
++    int accepted = pw_restart_request(&self_restart, &launch, image, line);
++    PS5LOG_LOG("PW_WINE64 self_restart pending=%d", accepted);
++    return accepted;
++}
++#endif
+ 
+ static int sandbox_probe(const char *dir, const char *eboot, uint64_t *made, void *context)
+ {
+@@ -1891,6 +1907,22 @@ static void leave_game(const char *reason)
+     /* Before the return launch too: once accepted, the system closes this title. */
+     if (cef_budget <= 0) children_stop(reason);
+     display_quiesce(reason);
++#if PW_IN_TITLE
++    /* Only Wine's normal exit consumes a request. A guard or user close wins.
++     * A failed LoadExec falls through to the normal return to the launcher. */
++    if (restart_host && pw_restart_take(&self_restart, reason, guard_close_pending, now_ns())) {
++        PS5LOG_LOG("PW_WINE64 self_restart loadexec");
++        pw_diagnostics_close("self-restart");
++        int rc = sceSystemServiceLoadExec("/app0/" PW_SELF_BIN, self_restart.next);
++        pw_restart_clear(self_restart.payload);
++        if (!rc) {
++            for (unsigned waited = 0; waited < PW_WINE64_RETURN_WAIT_MS; waited += PW_WINE64_RETURN_POLL_MS)
++                usleep(PW_WINE64_RETURN_POLL_MS * 1000u);
++        }
++        pw_diagnostics_resume();
++        PS5LOG_LOG("PW_WINE64 self_restart failed rc=0x%08x", (unsigned)rc);
++    }
++#endif
+     if (launch.return_title[0]) {
+ #if !PW_IN_TITLE
+         static const PwTitleReturnOps ops = { return_load_module, sceSysmoduleGetModuleHandleInternal,
+@@ -2682,6 +2714,10 @@ int main(int argc, char **argv)
+ 
+             const char *helpers = NULL, *budget = NULL;
+             for (size_t i = 0; i < debug_count; i++) {
++#if PW_IN_TITLE
++                if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
++                    kit && pw_restart_game(&launch)) restart_host = 1;
++#endif
+                 if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
+                 if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
+             }
+@@ -2747,9 +2783,30 @@ int main(int argc, char **argv)
+         }
+         if (PW_WINE64_WAIT_WATCHDOG) setenv("WINE_PS5_WAIT_WATCHDOG", "1", 1);
+         /* [application] arguments follow the executable in Wine's argv. */
+-        int words = pw_wine_launch_split(game->app.arguments, argument_words,
++        const char *arguments = game->app.arguments;
++#if PW_IN_TITLE
++        static char replacement[PW_APP_ARGUMENTS_CAPACITY];
++        int resumed = pw_restart_read(&launch, argc, argv, replacement, sizeof(replacement));
++        if (resumed < 0 || (resumed && !restart_host) || (restart_host && launch.cycle && !resumed)) {
++            PS5LOG_LOG("PW_WINE64 self_restart refused");
++            leave_game("start-failed");
++            return 1;
++        }
++        if (resumed) arguments = replacement;
++#endif
++        int words = pw_wine_launch_split(arguments, argument_words,
+                                          sizeof(argument_words), wine_argv + 2,
+                                          PW_WINE_LAUNCH_WORDS);
++#if PW_IN_TITLE
++        if (resumed) {
++            pw_restart_clear(replacement);
++            PS5LOG_LOG("PW_WINE64 self_restart resumed words=%d", words);
++            if (words != 9) {
++                leave_game("start-failed");
++                return 1;
++            }
++        }
++#endif
+         if (words > 0) config.argc = 2 + words;
+         if (pw_cef_direct_vk(cef_budget, words, wine_argv + 2)) {
+             if (setenv("PW_BEAMNG_VK", "1", 1)) {
+@@ -3091,6 +3148,14 @@ int main(int argc, char **argv)
+                 .hook = children_server_connected,
+             };
+             const int children_status = pw_children_prepare(&children, getenv("PW_CHILDREN"), &children_wine);
++#if PW_IN_TITLE
++            if (restart_host && !launch.cycle) {
++                typedef void (*SetRestart)(int (*)(const char *, const char *));
++                SetRestart install = (SetRestart)(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_restart");
++                if (install) { self_restart.armed_ns = now_ns(); install(request_restart); }
++                PS5LOG_LOG("PW_WINE64 self_restart armed=%d", install != NULL);
++            }
++#endif
+             if (children.enabled)
+                 PS5LOG_LOG("PW_WINE64 children enabled=1 status=%d hook=%d", children_status, children.hook_set);
+             /* P2: programs a game starts, each in a process of its own (native/pw_children_ps5.h): only with
+@@ -3968,6 +4033,10 @@ int main(int argc, char **argv)
+         static uint64_t swapchain_flips, vk_changes;
+         static int vk_presenting = -1, vk_seen;
+         const int vk = __atomic_load_n(&display_closed, __ATOMIC_ACQUIRE);
++#if PW_IN_TITLE
++        if (restart_host && !launch.cycle && now > started + 30000000000ULL &&
++            !__atomic_load_n(&self_restart.stop, __ATOMIC_ACQUIRE)) pw_restart_cancel(&self_restart);
++#endif
+         if (vk) {
+             if (!vulkan_frames.resolved) vulkan_frames_resolve(&vulkan_frames, start.descriptor);
+             if (vulkan_frames.stats) {
+@@ -3984,6 +4053,9 @@ int main(int argc, char **argv)
+                 const int presenting = !vulkan_frames.idle();
+                 if (presenting) vk_seen = 1;
+                 if (presenting != vk_presenting) {
++#if PW_IN_TITLE
++                    if (restart_host) pw_restart_present(&self_restart, presenting);
++#endif
+                     if (vk_changes++ < PW_WINE64_VK_CHANGES_LOGGED)
+                         PS5LOG_LOG("PW_WINE64 vk presenting=%d at_ms=%llu", presenting,
+                                    (unsigned long long)((now - started) / 1000000u));
+@@ -4070,6 +4142,9 @@ int main(int argc, char **argv)
+                 { PW_WINE_INPUT_KEY, 0x12, 0, 0, 1 }, { PW_WINE_INPUT_KEY, 0x73, 0, 0, 1 },
+                 { PW_WINE_INPUT_KEY, 0x73, 0, 0, 0 }, { PW_WINE_INPUT_KEY, 0x12, 0, 0, 0 },
+             };
++#if PW_IN_TITLE
++            if (restart_host) pw_restart_cancel(&self_restart);
++#endif
+             close_requested = now;
+             if ((rumble || dualsense_output) && pad_status == PW_OK) (void)pw_pad_ps5_vibrate(&pad, 0, 0);
+             for (uint32_t i = 0; players_limit && i < PW_PAD_PLAYERS; i++)   /* players4 */
+diff --git a/tests/test_pw_self_restart.c b/tests/test_pw_self_restart.c
+new file mode 100644
+index 0000000..c7e0452
+--- /dev/null
++++ b/tests/test_pw_self_restart.c
+@@ -0,0 +1,89 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "../native/pw_self_restart.h"
++#include <assert.h>
++
++#define IMAGE "Z:\\Games\\Test Game\\AlanWake2.exe"
++#define WORDS "-AUTH_LOGIN=unused -AUTH_PASSWORD=test-only -AUTH_TYPE=exchangecode -epicapp=AlanWake2 " \
++              "-epicenv=Prod -EpicPortal -epicusername=sample -epicuserid=example -epiclocale=en"
++#define COMMAND "\"" IMAGE "\" " WORDS
++static void exit_tests(PwWineLaunch l)
++{
++    static const char fault[]="wine: Unhandled page fault on read access to 0000000000000001 at address 00000001423F1D03 (thread 0024), no debugger, ending the process";
++    PwSelfRestart s = {.armed_ns=1};
++    assert(!pw_restart_take(&s,"wine-exit",0,2)); /* no request */
++    for (unsigned i=0; i<10; i++) {
++        PwSelfRestart q = {.armed_ns=1};
++        if (i==8) pw_restart_cancel(&q);
++        assert(pw_restart_request(&q,&l,IMAGE,COMMAND)==(i!=8));
++        if (i!=0) pw_restart_present(&q,1);
++        if (i==3) pw_restart_present(&q,0); /* past the first presentation phase */
++        if (i==9) pw_restart_note(&q,"wine: Unhandled page fault elsewhere");
++        else if (i!=2) pw_restart_note(&q,fault);
++        if (i==7) pw_restart_cancel(&q);
++        int accepted=pw_restart_take(&q,i==4?"close-timeout":"wine-exit",i==5,i==6?31000000000ULL:2);
++        assert(accepted==(i==0 || i==1));
++        assert(!pw_restart_take(&q,"wine-exit",0,3));
++        if (!accepted) assert(!q.payload[0]);
++    }
++    PwSelfRestart clean = {.armed_ns=1};
++    assert(pw_restart_request(&clean,&l,IMAGE,COMMAND));
++    assert(pw_restart_take(&clean,"wine-exit",0,2)); /* launcher exited before any rendering */
++}
++
++int main(void)
++{
++    const PwWineApp app = { "local-1", "", "", IMAGE };
++    char *start[] = { "profile=local-1", "return=PPSA99587",
++                      "session=00000000-1111-2222-3333-444444444444", "runtime=" PW_WINE_RUNTIME_PREFIX "pw-test" };
++    PwWineLaunch l, next;
++    PwSelfRestart s = {0}, again = {0};
++    char out[513], buf[513], large[514];
++    const char *args[32];
++    assert(!pw_wine_launch_parse(4, start, &app, 1, &l));
++    assert(!pw_restart_read(&l, 4, start, out, sizeof(out)));
++    exit_tests(l);
++    PwWineApp store=app;
++    store.id="epic-7";
++    next=l; next.app=&store;
++    exit_tests(next);
++    store.id="steam-7";
++    assert(!pw_restart_game(&next));
++    store.id="gog-7";
++    assert(!pw_restart_game(&next));
++    assert(!pw_restart_request(&s, &l, IMAGE, ""));
++    assert(!pw_restart_request(&s, &l, IMAGE, "\"a\" " WORDS));
++    assert(!pw_restart_request(&s, &l, IMAGE, COMMAND " --type=renderer"));
++    assert(!pw_restart_request(&s, &l, IMAGE, COMMAND " -EpicPortal"));
++    assert(!pw_restart_request(&s, &l, IMAGE, COMMAND "\n"));
++    assert(!pw_restart_request(&s, &l, IMAGE, COMMAND "\""));
++    assert(!pw_restart_request(&s, &l, "Z:\\Other\\AlanWake2.exe", COMMAND));
++    assert(!pw_restart_words("-EpicPortal"));
++    assert(!pw_restart_words("-AUTH_LOGIN=test"));
++    assert(!pw_restart_words(NULL));
++    strcpy(large, WORDS);
++    memset(large + strlen(WORDS), 'x', 513 - strlen(WORDS));
++    large[513] = 0;
++    assert(!pw_restart_words(large));
++    large[512] = 0;
++    assert(pw_restart_words(large));
++    next = l; next.exit_after = 1; assert(!pw_restart_game(&next));
++    next = l; next.runtime[0] = 0; assert(!pw_restart_game(&next));
++    next = l; next.session[0] = 0; assert(!pw_restart_game(&next));
++    next = l; strcpy(next.executable, "Z:\\Other.exe"); assert(!pw_restart_game(&next));
++    assert(!s.state && pw_restart_request(&s, &l, IMAGE, COMMAND));
++    assert(s.state == 2 && !s.next[6] && !pw_restart_request(&s, &l, IMAGE, COMMAND));
++    assert(!pw_wine_launch_parse(6, s.next, &app, 1, &next));
++    assert(next.cycle == 1 && !strcmp(l.session, next.session) && !strcmp(l.return_title, next.return_title));
++    assert(!strcmp(l.runtime, next.runtime) && !strcmp(l.executable, next.executable));
++    assert(!pw_restart_request(&again, &next, IMAGE, COMMAND));
++    assert(pw_restart_read(&l, 6, s.next, out, sizeof(out)) < 0);
++    assert(pw_restart_read(&next, 6, s.next, out, 4) < 0);
++    char *duplicates[] = { s.payload, s.payload };
++    assert(pw_restart_read(&next, 2, duplicates, out, sizeof(out)) < 0);
++    assert(pw_restart_read(&next, 6, s.next, out, sizeof(out)) == 1);
++    assert(!strcmp(out, WORDS) && !strcmp(s.payload, PW_RESTART_KEY));
++    assert(pw_wine_launch_split(out, buf, sizeof(buf), args, 32) == 9);
++    assert(!strcmp(args[5], "-EpicPortal") && !strcmp(args[8], "-epiclocale=en"));
++    puts("single restart passed");
++    return 0;
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 6638c28..2c07dd2 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -650,7 +650,7 @@ if [ "$prx_status" = 0 ]; then
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_try_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+         __wine_ps5_set_server_connected_hook \
+-        __wine_ps5_set_spawn __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
++        __wine_ps5_set_spawn __wine_ps5_set_restart __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
+         __wine_ps5_set_helper_syscall \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+         --optional-export __wine_prospero_native_wow64_caps
+diff --git a/wine/patches/1306-ntdll-ps5-offer-gui-self-restart-to-title.patch b/wine/patches/1306-ntdll-ps5-offer-gui-self-restart-to-title.patch
+new file mode 100644
+index 0000000..22ed380
+--- /dev/null
++++ b/wine/patches/1306-ntdll-ps5-offer-gui-self-restart-to-title.patch
+@@ -0,0 +1,63 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Wed, 23 Dec 2026 20:52:24 +0000
++Subject: [PATCH] ntdll: PS5: report an unsupported self-launch without
++ terminating the game.
++
++Notify a registered title callback only after normal launch processing has declined the request. The application remains in control until it exits. No command line is written to the handoff file or logged by this hook.
++---
++ dlls/ntdll/unix/process.c | 34 ++++++++++++++++++++++++++++++++++
++ 1 file changed, 34 insertions(+)
++
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++index 37cf8ff..1e5060d 100644
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -903,6 +903,38 @@ static int ps5_open_url( const RTL_USER_PROCESS_PARAMETERS *params, const struct
++ #include "pw_children_rules.h"
++ #include "pw_children_allow.h"
++ 
+++/* The in-title host may replace itself once. Never send these words through
+++ * the hand-off file, or inherit the callback in a helper process. */
+++static int (*ps5_restart)( const char *, const char * );
+++
+++DECLSPEC_EXPORT void __wine_ps5_set_restart( int (*request)( const char *, const char * ) )
+++{
+++    ps5_restart = request;
+++}
+++
+++static void ps5_try_restart( const RTL_USER_PROCESS_PARAMETERS *params, const struct pe_image_info *info )
+++{
+++    const RTL_USER_PROCESS_PARAMETERS *self = peb->ProcessParameters;
+++    const UNICODE_STRING *line = &params->CommandLine;
+++    char image[1024], current[1024], command[1024];
+++    unsigned int i;
+++
+++    if (!ps5_restart || !self || info->subsystem != IMAGE_SUBSYSTEM_WINDOWS_GUI ||
+++        !line->Buffer || !line->Length || line->Length % sizeof(WCHAR) ||
+++        line->Length / sizeof(WCHAR) >= sizeof(command) ||
+++        self->ImagePathName.Length != params->ImagePathName.Length ||
+++        !params->ImagePathName.Length || params->ImagePathName.Length / sizeof(WCHAR) >= sizeof(image) / 3)
+++        return;
+++    ps5_utf8( &params->ImagePathName, image, sizeof(image) );
+++    ps5_utf8( &self->ImagePathName, current, sizeof(current) );
+++    if (!image[0] || strcasecmp( image, current )) return;
+++    for (i = 0; i < line->Length / sizeof(WCHAR); i++)
+++        if (line->Buffer[i] < ' ' || line->Buffer[i] > 126) return;
+++    ps5_utf8( line, command, sizeof(command) );
+++    ps5_restart( image, command );
+++    for (i = 0; i < sizeof(command); i++) ((volatile char *)command)[i] = 0;
+++}
+++
++ static pw_children_spawn_fn ps5_spawn;
++ 
++ DECLSPEC_EXPORT void __wine_ps5_set_spawn( pw_children_spawn_fn spawn )
++@@ -1154,6 +1186,8 @@ NTSTATUS WINAPI NtCreateUserProcess( HANDLE *process_handle_ptr, HANDLE *thread_
++     if (!(ps5_class = ps5_spawn_class( params, &ps5_hash )))
++     {
++         TRACE( "process creation is not supported on PS5\n" );
+++        /* Only the unsupported self-launch. The original process continues normally. */
+++        ps5_try_restart( params, &pe_info );
++         /* Wine patch 1267: one constant line, the program's word (rundll32, explorer, cmd, winebrowser or
++          * "program") and why (PS5_URL_*: 0 not a web-address program, 1 no address, 2 too long, 3 not one the
++          * title shows, 4 the title takes none, 5 no handles) - never its name or command line */
+-- 
+2.55.0
+
