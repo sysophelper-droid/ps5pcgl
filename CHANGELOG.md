@@ -2,10 +2,17 @@
 
 [Wersja polska](CHANGELOG.pl.md)
 
-## 1.4.9 (unreleased)
+## 1.4.9 (2026-12-24)
 
 - CONTROL Resonant and Alan Wake 2 draw their whole world and no longer close in large areas. Runtime `0.2.0-ps5pcgl.44` carries a driver and a Direct3D 12 library for them alone, and the app sets both up by itself. Every other game keeps the driver it had.
 - Interface themes in **Settings → General → Theme**: Steam-like (the default), Epic-like, GOG-like and Christmas with a winter forest and falling snow.
+
+## 1.4.8 (2026-12-23)
+
+- BeamNG.drive is playable with runtime `0.2.0-ps5pcgl.43`. The app sets it up by itself: 1080p, Low, Vulkan and helper processes.
+- Dying Light and Control Ultimate Edition start on their default settings. Fixed the videos in Spyro Reignited Trilogy.
+- The app downloads a required runtime after it starts and removes older versions. Memory Guard warns once when a map loads.
+- Every version is a regular release. The test channel is gone.
 
 ## 1.4.7 (2026-12-19, prerelease)
 

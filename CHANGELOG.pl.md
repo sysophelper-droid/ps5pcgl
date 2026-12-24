@@ -2,10 +2,17 @@
 
 [English version](CHANGELOG.md)
 
-## 1.4.9 (nieopublikowane)
+## 1.4.9 (2026-12-24)
 
 - CONTROL Resonant i Alan Wake 2 rysują cały świat gry i nie zamykają się przy dużych lokacjach. Runtime `0.2.0-ps5pcgl.44` ma dla nich osobny sterownik i bibliotekę Direct3D 12, a aplikacja ustawia je sama. Pozostałe gry korzystają z tego samego sterownika co wcześniej.
 - Motywy interfejsu w **Ustawienia → Ogólne → Motyw**: Steam-like (domyślny), Epic-like, GOG-like i Christmas z zimowym lasem i padającym śniegiem.
+
+## 1.4.8 (2026-12-23)
+
+- W BeamNG.drive da się grać z runtime'em `0.2.0-ps5pcgl.43`. Aplikacja sama ustawia 1080p, jakość Low, Vulkan i procesy pomocnicze.
+- Dying Light i Control Ultimate Edition działają na ustawieniach domyślnych. Poprawione filmy w Spyro Reignited Trilogy.
+- Aplikacja sama pobiera wymagany runtime po starcie i usuwa starsze wersje. Memory Guard ostrzega raz na wczytanie mapy.
+- Każda wersja jest zwykłym wydaniem. Kanału testowego już nie ma.
 
 ## 1.4.7 (2026-12-19, wydanie testowe)
 

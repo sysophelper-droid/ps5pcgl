@@ -44,12 +44,15 @@ into the game's prefix, writes a missing `renderer.ini` and adds the variables. 
 
 ## 5. Trials on the PS5
 
-Trial files, local copies on USB, 2026-12-24. The driver was the one in this runtime. The D3D12 core and `ntdll.prx` were earlier ones.
+Local copies on USB, 2026-12-24. “Trial” is the same driver with an earlier D3D12 core and `ntdll.prx`, “released” is app 1.4.9 with this
+runtime.
 
 | Game | Session | Pieces released | Refused mappings | Result |
 |---|---|---|---|---|
-| CONTROL Resonant | 17.5 min | 9103 | 0 | the lift and the city, a normal exit |
-| Alan Wake 2 | 19 min | 9171 | 0 | a normal exit, 971 MiB of free memory at the lowest |
+| CONTROL Resonant, trial | 17.5 min | 9103 | 0 | the lift and the city, a normal exit |
+| Alan Wake 2, trial | 19 min | 9171 | 0 | a normal exit, 971 MiB of free memory at the lowest |
+| CONTROL Resonant, released | 8 min | 9088 | 0 | a normal exit, nothing left out (`full=0`), 1760 MiB of free memory at the lowest |
+| Alan Wake 2, released | 6 min | 9181 | 0 | one retry of the start, a normal exit, `full=0`, the window went down to 512, 1018 MiB of free memory at the lowest |
 
 ### Retry of Alan Wake 2's start
 
@@ -64,15 +67,20 @@ without a retry, has not been checked yet.
 On 2026-12-24 CONTROL Resonant started with the default driver: `ntdll.prx` read `PW_VK_DRIVER` before the host had set the profile's
 variables. Patch 0163 reads it at every open of a library, and a test follows the host's order.
 
+### Memory with an empty shader cache
+
+A new `d3d12core.dll` makes the stored shaders (`vkd3d-proton.cache`) invalid. Alan Wake 2 then used about 1.5 GB more while loading than in
+the trial at night, and closed twice after about 50 s because memory ran out. The link to the shader cache is a conclusion from the logs. With
+the limit `dxgi.maxDeviceMemory=6144` in app 1.4.9 the game loaded and ran until the exit.
+
 ## 6. Tests
 
 `tests/test_runtime44.py`, the `remedy` tests in `tests/test_game_launch.py`, `test_pw_wine_dl`, `test_pw_wine_dl_env` and `test_pw_self_restart` in the fork. The core was checked on
 lavapipe: 54 checks without a failure, also with a call of 88,269 commands and with a forced window of 512.
 
-## 7. To check on the console
+## 7. To check
 
-1. Both games on the assembled runtime `.44`: `Vulkan driver remedy: loaded` in the log and no calls left out (`refused=0`, `full=0`).
-2. A first start on a fresh prefix, and an update from `.43`.
-3. Another D3D12 game and one DXVK game, because the shared `ntdll.prx` changed.
-4. Alan Wake 2: `self_restart loadexec` once at most, no loop after an error, no retry after the player's exit.
-5. The store versions: CONTROL Resonant from Steam, Alan Wake 2 from Epic.
+1. The store versions: CONTROL Resonant from Steam, Alan Wake 2 from Epic, also an ordinary Epic start without a retry.
+2. The app downloading runtime `.44` on the console. So far it was sent from a computer; only the release files were checked.
+3. Alan Wake 2's frame rate: 22–44 fps in the released version, 45 on average in the trial. Not established whether new shaders, another place or the smaller window is behind it.
+4. The first start of both games on a fresh prefix.

@@ -44,12 +44,15 @@ Na runtime bez tych plików nie robi nic, a swoją kopię rdzenia zabiera.
 
 ## 5. Próby na PS5
 
-Próbne pliki, kopie lokalne z USB, 2026-12-24. Sterownik był ten sam co w tym runtime. Rdzeń D3D12 i `ntdll.prx` były wcześniejsze.
+Kopie lokalne z USB, 2026-12-24. „Próbne” to ten sam sterownik z wcześniejszym rdzeniem D3D12 i `ntdll.prx`, „wydane” to aplikacja 1.4.9
+z tym runtime.
 
 | Gra | Sesja | Zwolnione kawałki | Odmowy podpięcia | Wynik |
 |---|---|---|---|---|
-| CONTROL Resonant | 17,5 min | 9103 | 0 | winda i miasto, normalne wyjście |
-| Alan Wake 2 | 19 min | 9171 | 0 | normalne wyjście, najmniej wolnej pamięci 971 MiB |
+| CONTROL Resonant, próbne | 17,5 min | 9103 | 0 | winda i miasto, normalne wyjście |
+| Alan Wake 2, próbne | 19 min | 9171 | 0 | normalne wyjście, najmniej wolnej pamięci 971 MiB |
+| CONTROL Resonant, wydane | 8 min | 9088 | 0 | normalne wyjście, nic nie pominięte (`full=0`), najmniej wolnej pamięci 1760 MiB |
+| Alan Wake 2, wydane | 6 min | 9181 | 0 | jedno ponowienie startu, normalne wyjście, `full=0`, okno zmniejszone do 512, najmniej wolnej pamięci 1018 MiB |
 
 ### Ponowienie startu Alan Wake 2
 
@@ -64,15 +67,20 @@ z Epic, bez ponowienia, nie był jeszcze sprawdzony.
 2026-12-24 CONTROL Resonant ruszył na zwykłym sterowniku: `ntdll.prx` czytał `PW_VK_DRIVER`, zanim host ustawił zmienne profilu. Łatka
 0163 czyta ją przy każdym otwarciu biblioteki, a test odtwarza kolejność hosta.
 
+### Pamięć przy pustej pamięci shaderów
+
+Nowy `d3d12core.dll` unieważnia zapisane shadery (`vkd3d-proton.cache`). Alan Wake 2 zużył wtedy przy wczytywaniu ok. 1,5 GB więcej niż w
+nocnej próbie i dwa razy zamknął się po ok. 50 s z braku pamięci. Związek z pamięcią shaderów to wniosek z logów. Od limitu
+`dxgi.maxDeviceMemory=6144` w aplikacji 1.4.9 gra wczytała się i działała do wyjścia.
+
 ## 6. Testy
 
 `tests/test_runtime44.py`, testy `remedy` w `tests/test_game_launch.py`, `test_pw_wine_dl`, `test_pw_wine_dl_env` i `test_pw_self_restart` w forku. Rdzeń sprawdzono na lavapipe: 54
 sprawdzenia bez błędów, także z wywołaniem na 88 269 poleceń i z wymuszonym oknem 512.
 
-## 7. Do sprawdzenia na konsoli
+## 7. Do sprawdzenia
 
-1. Obie gry na złożonym runtime `.44`: `Vulkan driver remedy: loaded` w logu i brak pominiętych wywołań (`refused=0`, `full=0`).
-2. Pierwszy start na świeżym prefiksie oraz aktualizacja z `.43`.
-3. Inna gra D3D12 i jedna gra na DXVK, bo zmienił się wspólny `ntdll.prx`.
-4. Alan Wake 2: `self_restart loadexec` najwyżej raz, brak pętli po błędzie, brak ponowienia po wyjściu gracza.
-5. Wersje ze sklepów: CONTROL Resonant ze Steama, Alan Wake 2 z Epic.
+1. Wersje ze sklepów: CONTROL Resonant ze Steama, Alan Wake 2 z Epic, także zwykły start z Epic bez ponowienia.
+2. Pobranie runtime'u `.44` przez aplikację na konsoli. Dotąd był wgrywany z komputera, sprawdzone są same pliki wydania.
+3. Płynność Alan Wake 2: 22–44 kl./s w wydanej wersji, średnio 45 w próbie. Nie ustalono, czy to nowe shadery, inne miejsce, czy mniejsze okno.
+4. Pierwszy start obu gier na świeżym prefiksie.

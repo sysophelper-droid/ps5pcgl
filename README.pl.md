@@ -43,11 +43,11 @@ tego narzędzi.
 1. Pobierz `PPSA99587-<wersja>.zip` z [Releases](../../releases).
 2. Rozpakuj i skopiuj folder `PPSA99587/` do `/data/homebrew/` na konsoli (FTP albo menedżer plików).
 3. Uruchom **PS5 PC Game Launcher** z ekranu głównego, zaloguj się do sklepu albo wybierz grę lokalną.
-4. Pobierz runtime (ok. 525 MB razem z szablonem Wine) w **Ustawienia → Runtime → Pobierz runtime** albo potwierdź pytanie przy pierwszym
+4. Pobierz runtime (ok. 540 MB razem z szablonem Wine) w **Ustawienia → Runtime → Pobierz runtime** albo potwierdź pytanie przy pierwszym
    naciśnięciu **Graj**. Po pobraniu aplikacja poprosi o jednorazowe ponowne uruchomienie.
 
 Archiwum ZIP aplikacji zawiera hosta Wine (`pw.bin`). Aplikacja pobiera pozostałe pliki z
-wydania runtime'u zgodnego z wersją aplikacji (1.4.7: [runtime-0.2.0-ps5pcgl.41](../../releases/tag/runtime-0.2.0-ps5pcgl.41); 1.4.6: [runtime-0.2.0-ps5pcgl.40](../../releases/tag/runtime-0.2.0-ps5pcgl.40); 1.4.5: [runtime-0.2.0-ps5pcgl.39](../../releases/tag/runtime-0.2.0-ps5pcgl.39); 1.4.4: [runtime-0.2.0-ps5pcgl.38](../../releases/tag/runtime-0.2.0-ps5pcgl.38); 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
+wydania runtime'u zgodnego z wersją aplikacji (1.4.9: [runtime-0.2.0-ps5pcgl.44](../../releases/tag/runtime-0.2.0-ps5pcgl.44); 1.4.8: [runtime-0.2.0-ps5pcgl.43](../../releases/tag/runtime-0.2.0-ps5pcgl.43); 1.4.7: [runtime-0.2.0-ps5pcgl.41](../../releases/tag/runtime-0.2.0-ps5pcgl.41); 1.4.6: [runtime-0.2.0-ps5pcgl.40](../../releases/tag/runtime-0.2.0-ps5pcgl.40); 1.4.5: [runtime-0.2.0-ps5pcgl.39](../../releases/tag/runtime-0.2.0-ps5pcgl.39); 1.4.4: [runtime-0.2.0-ps5pcgl.38](../../releases/tag/runtime-0.2.0-ps5pcgl.38); 1.4.3: [runtime-0.2.0-ps5pcgl.37](../../releases/tag/runtime-0.2.0-ps5pcgl.37); 1.4.2: [runtime-0.2.0-ps5steam.36](../../releases/tag/runtime-0.2.0-ps5steam.36)) i sprawdza pobrane archiwum względem sumy SHA-256
 przypiętej w kompilacji aplikacji. Runtime działa w obrębie tytułu launchera i korzysta z jego kafelka na ekranie głównym.
 
 ## Aktualizacje aplikacji
