@@ -923,9 +923,10 @@ typedef struct {
     const RecipeExe *exe;     /* 1.4.5: the start file's own traits as well (with program), NULL: its name is enough */
 } GameRecipe;
 /* The two Northlight games (src/remedy_games.h): the second Vulkan driver, the indirect draws of the runtime's own d3d12core.dll,
- * and what each was played with on the console (runtime .44). Four lines: one slot stays for LC_ALL. */
+ * and what each was played with on the console (runtime .44). Alan Wake 2 needs all five slots (no
+ * LC_ALL): without the limit its first start, which compiles every shader, runs out of memory while it loads. */
 #define CONTROL_ENV "PW_VK_DRIVER=remedy\nVKD3D_INDIRECT_ROOT=1\nDXVK_CONFIG=dxgi.maxDeviceMemory=6144\nPW_CHILDREN=1"
-#define ALAN_ENV "PW_VK_DRIVER=remedy\nVKD3D_INDIRECT_ROOT=1\nVKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader\nPW_CHILDREN=1"
+#define ALAN_ENV "PW_VK_DRIVER=remedy\nVKD3D_INDIRECT_ROOT=1\nVKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader\nDXVK_CONFIG=dxgi.maxDeviceMemory=6144\nPW_CHILDREN=1"
 #define DS_ENV "PW_PS5_HIGH_RESERVE_SHIFT=1\nPW_PS5_VIRTUAL_LIMIT=1"
 /* Death Stranding and its Director's Cut (Decima, a large 64-bit start file): ds.exe named "DEATH STRANDING" in its version
  * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */

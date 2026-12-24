@@ -385,6 +385,7 @@ class GameLaunchTests(unittest.TestCase):
 
     REMEDY = {'CONTROLResonant.exe': ('CONTROLResonant', (1129, 635), 'DXVK_CONFIG=dxgi.maxDeviceMemory=6144'),
               'AlanWake2.exe': ('AlanWake2', (1280, 720), 'VKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader')}
+    MEMORY = 'DXVK_CONFIG=dxgi.maxDeviceMemory=6144'
 
     def remedy_kit(self, core=b'core 1', stock=b'stock core'):
         self.runtime(caps=('return', 'exit', 'child_processes', 'vkd3d', 'vkd3d_env', 'game_locale'),
@@ -411,7 +412,8 @@ class GameLaunchTests(unittest.TestCase):
                     core, _driver = self.remedy_kit()
                     self.local_dir = self.local_game(exe=name)
                     text, env = self.remedy_prepare(name)
-                    self.assertEqual(set(env[:4]), {'PW_VK_DRIVER=remedy', 'VKD3D_INDIRECT_ROOT=1', 'PW_CHILDREN=1', own}, env)
+                    want = {'PW_VK_DRIVER=remedy', 'VKD3D_INDIRECT_ROOT=1', 'PW_CHILDREN=1', self.MEMORY, own}
+                    self.assertEqual(set(env[:len(want)]), want, env)
                     self.assertNotIn('PW_HANDOFF', text)
                     self.assertIn('d3d12,d3d12core=n,b', text)
                     ini = windows.parent / 'users/prospero/AppData/Local/Remedy' / folder / 'renderer.ini'
