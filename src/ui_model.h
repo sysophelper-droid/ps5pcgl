@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "game_updates.h"
 #include "ui_theme.h"
+#include "ui_online.h"
 #include "library_search.h"
 #include "storage_targets.h"
 #include "game_id.h"
@@ -723,6 +724,7 @@ typedef struct {
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
                                 drawn with i18n_code_text (active language) */
     uint8_t memory_fix;      /* 1.4.5 RESULT: UI_MEMFIX_* - the memory fix question for this game (game_launch_memory_offer) */
+    uint8_t online_failure;
     uint8_t relaunch_changes; /* RESULT with saved hand-off changes: SESSION_CHANGE_* */
 } UiLaunch;
 static inline int ui_launch_upload_pending(const UiLaunch *launch){
@@ -788,7 +790,8 @@ typedef struct {
     char data_root[64];      /* active private root (storage diagnostics), "" unknown */
     char language_label[64]; /* game language row: "Automatycznie (polski)" / "niemiecki" (app language, made at every sync) */
     uint32_t runtime_caps;   /* UI_RUNTIME_CAP_* of the installed runtime (valid when runtime_caps_known) */
-    uint8_t runtime_caps_known, runtime_pad_switch, reserved_caps[2];
+    uint8_t runtime_caps_known, runtime_pad_switch, steam_online, online_warning;
+    UiOnline steam_panel;
     char report_runtime_version[32];
     uint8_t report_console_model;  /* SESSION_STATE_MODEL_* when a session supplied the hardware model */
     UiPrefs prefs;
@@ -916,6 +919,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_LIGHTBAR,    /* 1.4.5 (ui-ext.bin): value = 1 on / 0 off: "Podświetlenie pada" (docs/LIGHT_BAR.md) */
        UI_INTENT_LAN_WEB,          /* 1.4.5 (docs/LAN_ACCESS.md): value = 1 start / 0 stop the "Dostęp przez sieć" server */
        UI_INTENT_PREF_THEME,       /* UI_THEME_* in ui-ext.bin */
+       UI_INTENT_ONLINE,
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

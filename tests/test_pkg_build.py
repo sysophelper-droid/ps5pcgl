@@ -112,7 +112,8 @@ class StageTests(unittest.TestCase):
 
     def test_package_files_keep_param_last_and_fit_the_console_tools(self):
         self.assertEqual(native_app.PACKAGE_FILES[-1], 'sce_sys/param.json')
-        self.assertLessEqual(len(native_app.PACKAGE_FILES), 10)   # console/update_screen.c MAX_FILES, reregister MAX_PACKAGE 12
+        self.assertEqual(set(native_app.ONLINE_HOSTS), {'steam-online/steam.exe', 'steam-online/steam-ceg.exe'})
+        self.assertLessEqual(len(native_app.PACKAGE_FILES), 12)   # console/update_screen.c MAX_FILES, reregister MAX_PACKAGE 12
 
 
 if __name__ == '__main__':

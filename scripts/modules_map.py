@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT_PL, OUT_EN = ROOT / 'docs/MODULES.md', ROOT / 'docs/en/MODULES.md'
-SOURCES = ['src/*.c', 'console/*.c', 'pe_helpers/*/*.c']
+SOURCES = ['src/*.c', 'console/*.c', 'pe_helpers/*/*.c', 'steam_online/*.c', 'steam_online/host/core/*.c', 'steam_online/host/win/*.c']
 LINE = re.compile(r'^(?:/\*| \*) Module\(([a-z0-9_]+)\): (.+?) \| (.+?)(?: \*/)?$')
 HEADER_LINES = 4          # the Module line must sit within the first lines of the file
 TESTS_SHOWN = 4           # tests listed per module (own test_<name>* first), the rest as "+N more"
@@ -44,6 +44,9 @@ GROUPS = {
 }
 # Sources whose bytes are pinned elsewhere: rel path -> (group, English, Polish)
 EXTRA = {
+    'steam_online/host/core/shc.c': ('steam', 'Steam host protocol and validation', 'Protokół i kontrola danych pomocnika Steam'),
+    'steam_online/host/win/host.c': ('pe', 'Steam Online host (x64)', 'Pomocnik Steam Online (x64)'),
+    'steam_online/host/win/ceg_host.c': ('pe', 'Steam CEG host (x86)', 'Pomocnik Steam CEG (x86)'),
     'pe_helpers/steam2/steam2.c': ('pe', 'Steam2 steam.dll stand-in for pre-2008 Steam games (x86)',
                                    'Zastępnik Steam2 steam.dll dla gier Steam sprzed 2008 (x86)'),
 }

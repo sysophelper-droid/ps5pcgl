@@ -39,7 +39,10 @@ def helper(fork, tools):
             (tmp/file).parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(fork/file,tmp/file)
         run('git','init','-q',cwd=tmp)
-        run('git','apply',SO/'runtime/title-helper-exit.patch',cwd=tmp)
+        if 'pw_helper_required_failed' not in (tmp/'native/pw_children_helper.c').read_text():
+            run('git','apply',SO/'runtime/title-helper-exit.patch',cwd=tmp)
+        else:
+            assert 'pw_online_ready(&online, status)' in (tmp/'native/wine64_main.c').read_text()
         jobs=[['cc','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',tmp/'native/pw_children_helper.c',
                tmp/'tests/test_pw_children_helper.c','-o',tmp/'helper']]
         sdk=tools/'v0.44/ps5-payload-sdk/bin/prospero-clang'

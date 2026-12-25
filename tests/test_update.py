@@ -198,6 +198,7 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         old,new=self.work/'old',self.work/'new'
         contents={'eboot.bin':b'eboot-2','sce_module/libc.prx':b'shim','sce_sys/icon0.png':b'icon','lapy.elf':b'lapy',
                   'psfwd/eboot.bin':b'forwarder','psfwd/sce_module/libc.prx':b'shim','psfwd/launcher.elf':b'launcher',
+                  'steam-online/steam.exe':b'host','steam-online/steam-ceg.exe':b'ceg',
                   'sce_sys/pic0.dds':b'DDS home','sce_sys/pic1.dds':b'DDS home','sce_sys/param.json':b'param'}
         for name,data in contents.items():
             (new/name).parent.mkdir(parents=True,exist_ok=True);(new/name).write_bytes(data)
@@ -208,11 +209,11 @@ int sceSystemServiceParamGetInt(int id,int *v){const char *e=getenv("PS5PCGL_TES
         plan=native_app.update_plan({'files_sha256':digest(old)},{'files_sha256':digest(new)})
         self.assertEqual([n for n,present in plan if not present],
                          ['lapy.elf','psfwd/eboot.bin','psfwd/sce_module/libc.prx','psfwd/launcher.elf','sce_sys/pic0.dds',
-                          'sce_sys/pic1.dds'])
+                          'sce_sys/pic1.dds',*native_app.ONLINE_HOSTS])
         embedded=native_app.write_update_data(self.work/'update_data.h',old,new,plan)
         header=(self.work/'update_data.h').read_text()
         # Only the new package, each content once (shim and the background twice in the package): no old bytes.
-        self.assertEqual(header.count('static const unsigned char blob_'),8)
+        self.assertEqual(header.count('static const unsigned char blob_'),10)
         self.assertEqual(embedded,sum(len(v) for v in set(contents.values())))
         self.assertIn(hashlib.sha256(b'eboot-1').hexdigest(),header)
         self.compile()
@@ -429,7 +430,7 @@ class BuildUpdateTests(unittest.TestCase):
         (self.deployed/'manifest.json').write_text(json.dumps(self.old_manifest))
         info,header=self.build()
         self.assertEqual(info['kept_files'],[n for n in native_app.PACKAGE_FILES if n!='eboot.bin'])
-        self.assertEqual(info['embedded_bytes'],len(b'new eboot'));self.assertEqual(header.count(',NULL,'),9)
+        self.assertEqual(info['embedded_bytes'],len(b'new eboot'));self.assertEqual(header.count(',NULL,'),len(native_app.PACKAGE_FILES)-1)
     def test_full_or_malformed_digests_embed_everything(self):
         bad=dict(self.old_manifest);bad['files_sha256']={**bad['files_sha256'],'lapy.elf':'XYZ'}
         for manifest,kw in ((self.old_manifest,{'full':True}),(bad,{})):

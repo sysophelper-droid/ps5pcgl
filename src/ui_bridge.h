@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "ui_model.h"
+#include <stdatomic.h>
 #include "network_client.h"
 #include "draw_cpu.h"
 #include "game_profile.h"
@@ -119,6 +120,7 @@ typedef struct {
     uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
     uint8_t memory_offer;               /* 1.4.5: 1 = ask about the memory fix (game_launch_memory_offer) */
     uint8_t session_changes;            /* SESSION_CHANGE_* saved by game_launch_finish */
+    uint8_t online_failure;
     uint8_t launcher_exit;              /* Wine ended the launcher after the hand-off */
     uint8_t content;                    /* runtime reported a presented frame or completed loading */
 } UiLaunchReport;
@@ -389,6 +391,8 @@ typedef struct {
     void (*data_status)(void *context, UiDataClean *out);
     /* Night 2026-11-15 P3 "Resetuj Windows…" (docs/WINDOWS_RESET.md; NULL: no row). Worker thread, blocking (a rename under the
      * launch lock): 0 the next launch rebuilds the prefix, 1 nothing to reset, -1 errno. */
+    void (*online_menu)(void *,uint32_t,unsigned,UiOnline *,atomic_int *,atomic_uint *);
+    void (*launch_abandon)(void *,uint32_t);
     int (*windows_reset)(void *context, uint32_t appid);
     /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md; all four or none: no rows). UI thread, non-blocking: ask for the DLC list of
      * an installed Steam game (download_query_dlc: 0 started, 1 busy, -1 errno), copy the last list with the library's names

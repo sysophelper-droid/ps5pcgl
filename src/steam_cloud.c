@@ -11,6 +11,7 @@
 #define MINIZ_NO_ZLIB_APIS
 #define MINIZ_NO_STDIO
 #include "steam_cloud.h"
+#include "steam_private.h"
 #include "i18n.h"
 #include "steam_native_internal.h"
 #include "steamworks_layer.h"
@@ -272,8 +273,11 @@ static int build_mapping(const SteamAppInstallInfo *info,uint32_t appid,uint64_t
  * the install metadata (install record, journals, manifests: INSTALL_META)
  * and the Steamworks layer's steam_settings/ (account name and SteamID). */
 static int reserved_game_path(const char *rel){
+ static const char *const roots[]={USER_DIR "/AppData/Local/Steam","drive_c/Program Files (x86)/Steam/steamapps"};
+ for(unsigned i=0;i<sizeof(roots)/sizeof(roots[0]);++i){
+  size_t n=strlen(roots[i]);if(strlen(rel)>=n&&ieqn(rel,roots[i],n)&&(!rel[n]||rel[n]=='/'))return 1;}
  for(const char *part=rel;*part;){const char *end=strchr(part,'/');size_t n=end?(size_t)(end-part):strlen(part);
-  if((part==rel&&n==9&&ieqn(part,".ps5steam",9))||(n==14&&ieqn(part,"steam_settings",14)))return 1;
+  if((part==rel&&n==9&&ieqn(part,".ps5steam",9))||steam_private_component(part,n))return 1;
   if(!end)break;part=end+1;}
  return 0;
 }
@@ -284,7 +288,7 @@ static int local_for(const Mapping *m,const char *norm,int *base,char *rel,size_
   if(!pl){if(norm[0]=='%')continue;suf=norm;}else{if(strlen(norm)<=pl+1||!ieqn(norm,r->norm,pl)||norm[pl]!='/')continue;suf=norm+pl+1;}
   if(!*suf||(!r->recursive&&strchr(suf,'/')))continue;const char *last=strrchr(suf,'/');if(!steam_cloud_glob(r->pattern,last?last+1:suf))continue;
   if(join(cand,sizeof(cand),r->dir,suf)||strlen(cand)>=cap||!safe_path(cand))continue;
-  if(r->base==BASE_GAME&&reserved_game_path(cand))continue;
+  if(reserved_game_path(cand))continue;
   if((long)pl>best){best=(long)pl;*base=r->base;memcpy(rel,cand,strlen(cand)+1);ambiguous=0;}else if((long)pl==best&&(*base!=r->base||!ieq(rel,cand)))ambiguous=1;}
  return best<0?0:ambiguous?-1:1;
 }
@@ -413,7 +417,7 @@ static int scan_visit(void *ctx,const char *name){
  Scan *s=ctx;SteamCloudPlan *p=s->plan;size_t keep=strlen(s->rel);char rel[PATH],full[PATH];if(join(rel,sizeof(rel),s->rel,name))return 0;
  if(base_path(p,s->rule->base,rel,full,sizeof(full)))return 0;struct stat st;if(lstat(full,&st))return 0;
  if(name[0]=='.'&&strlen(name)>sizeof(TEMP_SUFFIX)&&!strcmp(name+strlen(name)-(sizeof(TEMP_SUFFIX)-1),TEMP_SUFFIX)){if(S_ISREG(st.st_mode))(void)unlink(full);return 0;} /* our interrupted write */
- if(s->rule->base==BASE_GAME&&reserved_game_path(rel))return 0;   /* the app's own files in the game folder */
+ if(reserved_game_path(rel)||(st.st_nlink>1&&S_ISREG(st.st_mode)))return 0;   /* the app's own files in the game folder */
  if(S_ISDIR(st.st_mode)){if(!s->rule->recursive||s->depth>=16)return 0;memcpy(s->rel,rel,strlen(rel)+1);++s->depth;char d[PATH];int rc=base_path(p,s->rule->base,s->rel,d,sizeof(d))?0:list_dir(d,scan_visit,s);--s->depth;s->rel[keep]=0;
   if(rc&&(errno==EACCES||errno==ENOENT||errno==ENOTDIR))rc=0;return rc;}
  if(!S_ISREG(st.st_mode)||!steam_cloud_glob(s->rule->pattern,name)||!safe_path(rel))return 0;
@@ -646,7 +650,7 @@ static int backup_dir(Apply *a){
 }
 /* backup/<ts>/<side>/<game|prefix>/<rel> */
 static int backup_target(Apply *a,const char *side,const Item *it,char *out,size_t cap){
- if(backup_dir(a))return -1;char rel[PATH];int n=snprintf(rel,sizeof(rel),"%s/%s/%s",side,it->base==BASE_GAME?"game":"prefix",it->rel);if(n<0||(size_t)n>=sizeof(rel))return fail_errno(ENAMETOOLONG);
+ if(reserved_game_path(it->rel)||backup_dir(a))return -1;char rel[PATH];int n=snprintf(rel,sizeof(rel),"%s/%s/%s",side,it->base==BASE_GAME?"game":"prefix",it->rel);if(n<0||(size_t)n>=sizeof(rel))return fail_errno(ENAMETOOLONG);
  return parent_dirs(a->backup,rel,0700)||join(out,cap,a->backup,rel)?-1:0;
 }
 static int backup_local(Apply *a,const Item *it){
@@ -813,7 +817,7 @@ int steam_cloud_prepare_folders(const SteamCloudLocation *loc,const SteamAppInst
  if(build_mapping(info,loc->appid,loc->steamid,loc->prefix_root,m)){int e=errno;memory_free(m);errno=e?e:EINVAL;return -1;}
  int game=loc->game_root&&*loc->game_root&&is_dir(loc->game_root);
  for(unsigned i=0;i<m->count;++i){Rule *r=&m->rule[i];
-  if(!r->dir[0]||(r->base==BASE_GAME&&(!game||reserved_game_path(r->dir))))continue;
+  if(!r->dir[0]||(r->base==BASE_GAME&&!game)||reserved_game_path(r->dir))continue;
   if(prepare_dir(r->base==BASE_GAME?loc->game_root:loc->prefix_root,r->dir,&made))diag_emit(DIAG_CLOUD_FAILED,ST_FOLDERS,errno>0&&errno<1000?errno:0);
  }
  if(made)diag_emit(DIAG_CLOUD_STAGE,ST_FOLDERS,(int)made);

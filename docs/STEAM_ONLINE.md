@@ -1,0 +1,34 @@
+# Steam Online w PS5 PC Game Launcher 1.5.0
+
+[English version](en/STEAM_ONLINE.md)
+
+**Funkcja eksperymentalna.** Każda gra zaczyna w trybie offline. Włączenie gry online daje grze i jej modyfikacjom dostęp do Twojej sesji Steam. Używaj tylko zaufanych plików. Systemy ochrony przed oszustwami mogą blokować grę lub konto. Pierwszą próbę przeprowadź w prywatnej sesji bez takiej ochrony. Zrób kopię samych zapisów gry.
+
+## Pierwszy start
+
+1. Zaloguj się do Steam i zainstaluj grę. W szczegółach wybierz **Steam Online (eksperymentalne)**. Opcja wymaga zgodnego runtime’u z obsługą procesów potomnych i pomocnika Steam, przewidzianego w [wersji .45](RUNTIME_45.md).
+2. Zmień **Funkcje Steam** i przeczytaj pytanie o ryzyko. Domyślna odpowiedź odmawia zgody. Jeśli launcher prosi o ponowne logowanie, wyloguj się i użyj kodu QR. Starsza sesja może nie zawierać nazwy logowania.
+3. Launcher przywróci oryginalne pliki i sprawdzi, czy gra wymaga CEG. Możesz anulować sprawdzanie. Przy pierwszym starcie pobiera potrzebne pliki klienta od Valve i sprawdza ich sumy. Gra ruszy dopiero po potwierdzeniu gotowości klienta. Gra i środowisko Windows muszą pozwalać na zapis.
+4. Aby wrócić do emulacji, wybierz **Emulacja offline**. Zapisy pozostają w tym samym środowisku gry. Osiągnięcia zdobyte offline nie przechodzą do Steam. W razie konfliktu Steam Cloud sprawdź daty i rozmiary obu kopii przed wyborem.
+
+## Logowanie z kafelka PS5
+
+Domyślnie launcher przekazuje sesję tylko do jednego startu. Jeśli gra otwiera dodatkowy program, możesz zezwolić na przekazanie sesji następnemu procesowi.
+
+**Zapamiętaj dla kafelka PS5** pozostawia jawny token w folderze środowiska tej gry. Może go odczytać gra, mod lub osoba mająca dostęp do plików konsoli. Nie kopiuj całego prefiksu i nie udostępniaj go innym. Sam kafelek nie zawiera tokena. Po zmianie opcji, aktualizacji klienta lub wygaśnięciu sesji uruchom grę ponownie z biblioteki.
+
+Wyłącz zapamiętywanie przed przekazaniem konsoli. Wylogowanie i zmiana konta również usuwają zapamiętane sesje. Jeśli widzisz ostrzeżenie o nieudanym usunięciu, sprawdź wolne miejsce i dostęp do plików, a następnie uruchom aplikację ponownie. Do czasu udanego sprzątania gra online jest zablokowana.
+
+## Znajomi i zaproszenia
+
+Wybierz widoczność przed otwarciem listy znajomych. Tryb niewidoczny nadal korzysta z sieci. Odśwież listę po zalogowaniu. Wybierz znajomego i dołączenie do jego lobby w tej samej grze albo zaznacz do 16 osób do zaproszenia. Powtórzenie usuwa wybór. Wróć do szczegółów i uruchom grę. Zaproszenia są wysyłane dopiero po wejściu do lobby.
+
+Przy ustawieniu **Zapytaj** naciśnij razem L3 i R3 po pojawieniu się pytania. Działanie zależy od gry. Nie ma nakładki Steam. Gra wymagająca CEG korzysta z oddzielnego pomocnika i wymaga obsługi rejestrów debugowania. Pomocnik CEG nie obsługuje zaproszeń, zmiany widoczności ani własnych powiadomień o osiągnięciach.
+
+## Warsztat Steam
+
+Subskrypcje zmieniaj w Steam. Po utworzeniu środowiska gry otwórz listę Warsztatu i wybierz synchronizację. Poczekaj na podsumowanie albo anuluj. Przy niepełnej liście odśwież ją przed usuwaniem plików.
+
+- Wyłączenie usuwa lokalną kopię i pomija element przy kolejnych synchronizacjach. Po włączeniu zsynchronizuj ponownie.
+- Usunięcie samej kopii pozwala na jej pobranie przy następnej synchronizacji. Obie operacje zachowują subskrypcję.
+- Jeśli ręcznie zmieniono plik konfiguracji modów, zachowaj jego kopię i sprawdź różnice. Launcher chroni ręczne zmiany. Synchronizację wykonuj między sesjami, po zakończeniu instalacji.

@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runtime .45. Exercise exported sources before release pins and an installed package when present."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+import zipfile
+
+VERSION, PREVIOUS = '0.2.0-ps5pcgl.45', '0.2.0-ps5pcgl.44'
+ROOT = Path(__file__).resolve().parents[1]
+PATCHES = ROOT / 'third_party/prospero-win/patches'
+PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
+SOURCE = ROOT / 'steam_online/runtime'
+
+
+def added(patch, name):
+    lines = patch.split('+++ b/' + name + '\n', 1)[1].split('\ndiff --git ', 1)[0].splitlines()
+    return ''.join(line[1:] + '\n' for line in lines if line.startswith('+'))
+
+
+class Runtime45(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.lock = json.loads((PATCHES.parent / 'UPSTREAM.json').read_text())
+        cls.files = sorted(f for n in ('0164', '0165', '0166') for f in PATCHES.glob(n + '-*.patch'))
+        cls.wine, cls.title, cls.logs = [p.read_text() for p in cls.files]
+
+    def test_release_or_pending(self):
+        fork = self.lock['fork']
+        self.assertIn(PREVIOUS, [fork['runtime_version'], *fork['previous']])
+        entries = {p['file']: p for p in fork['patches']}
+        if fork['runtime_version'] == PREVIOUS:
+            self.assertTrue(all(f.name not in entries for f in self.files))
+            return
+        self.assertIn(VERSION, [fork['runtime_version'], *fork['previous']])
+        names = list(entries)
+        self.assertEqual(names[names.index(self.files[0].name):][:3], [f.name for f in self.files])
+        self.assertTrue({'steam_online', 'debug_registers', 'child_processes'} <= set(fork['capabilities']))
+        for file in self.files:
+            entry = entries[file.name]
+            if entry.get('sha256'):
+                self.assertEqual(entry['sha256'], hashlib.sha256(file.read_bytes()).hexdigest())
+
+    def test_original_wine_patch_and_gating(self):
+        p, = SOURCE.glob('1307-*.patch')
+        self.assertEqual(added(self.wine, 'wine/patches/' + p.name), p.read_text())
+        for s in ('From: prospero-win <prospero-win@invalid>', 'e15fc3af1137f73b37e7a31295a000df5733fd24',
+                  '1059-ntdll', '1034-ntdll', 'LGPL-2.1-or-later', 'getenv( "PW_DEBUG_REGS" )'):
+            self.assertIn(s, self.wine)
+        for p in self.files:
+            self.assertIn('From: sysophelper <sysophelper@gmail.com>', p.read_text().split('---\n')[0])
+
+    def test_required_helper_cannot_fall_through(self):
+        title = added(self.title, 'native/wine64_main.c')
+        for s in ('PW_ONLINE_INIT', 'PW_HELPER_EXITED', 'pw_children_ps5_alive', '!children.hook_set',
+                  '!children_helper_wanted', 'pw_online_poll', 'title_notify', 'ps5pcgl/steam-host.ready'):
+            self.assertIn(s, self.title)
+        steps = ['pw_online_begin(', 'pw_helper_start(', 'pw_online_ready(&online, status) != 1',
+                 'pw_online_error(', 'pw_online_end(', 'exit(1)']
+        self.assertEqual([title.index(s) for s in steps], sorted(title.index(s) for s in steps))
+        self.assertIn('online_required ? pw_children_ps5_alive : NULL', title)
+        self.assertIn('if (online_required &&', title)
+
+    def test_channel_from_the_export(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work).resolve()
+            (folder / 'runtime').mkdir()
+            (folder / 'drive_c/ps5pcgl').mkdir(parents=True)
+            for path in sorted(SOURCE.glob('pw_*.[ch]')):
+                text = added(self.title, 'native/' + path.name)
+                self.assertEqual(path.read_text(), text)
+                (folder / 'runtime' / path.name).write_text(text)
+            subprocess.run(['clang', '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', '-I', folder,
+                            ROOT / 'steam_online/tests/channel_test.c', *sorted((folder / 'runtime').glob('*.c')),
+                            '-o', 'channel'], cwd=folder, check=True)
+            subprocess.run([folder / 'channel', folder], cwd=folder, check=True, timeout=30)
+
+    def test_raw_game_and_child_output_never_becomes_a_diagnostic(self):
+        self.assertIn('pw_diagnostics_private();', self.logs)
+        text = added(self.logs, 'native/pw_diagnostics.c')
+        gate = text[text.index('static int session_format'):].split('\n}\n')[0] + '\n}\n'
+        src = '#include <string.h>\n#include <assert.h>\n' + gate + r'''
+int main(void) {
+    assert(session_format("PW_ONLINE status=%d stage=%d"));
+    assert(session_format("PW_WINE64 session_end reason=%s"));
+    assert(!session_format("WINE %s"));
+    assert(!session_format("%s %s"));
+    assert(!session_format("%s"));
+    assert(!session_format("PW_ONLINE status=%s"));
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['clang', '-std=c11', '-x', 'c', '-', '-o', tmp + '/check'], input=src, text=True, check=True)
+            subprocess.run([tmp + '/check'], check=True)
+
+    def test_docs(self):
+        for path in ('docs/RUNTIME_45.md', 'docs/en/RUNTIME_45.md'):
+            text = (ROOT / path).read_text()
+            for word in (VERSION, '0164', '0165', '0166', '1307', 'debug_registers', 'steam_online', 'pw_online_ready'):
+                self.assertIn(word, text)
+
+    @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'in-title .45 not built')
+    def test_package(self):
+        package = json.loads((PACKAGE / 'package.json').read_text())
+        binary = PACKAGE / package['zip']
+        if package.get('zip_sha256'):
+            with binary.open('rb') as stream:
+                self.assertEqual(hashlib.file_digest(stream, 'sha256').hexdigest(), package['zip_sha256'])
+        with zipfile.ZipFile(binary) as z:
+            root = 'pw-' + VERSION + '/'
+            manifest = json.loads(z.read(root + 'ps5pcgl-runtime.json'))
+            self.assertTrue({'steam_online', 'debug_registers', 'child_processes'} <= set(manifest['capabilities']))
+            files = {f['path']: f for f in manifest['files']}
+            for path, word in [('pw.bin', b'PW_ONLINE status='), ('win/wine/lib/wine/x86_64-unix/ntdll.prx', b'PW_DEBUG_REGS')]:
+                data = z.read(root + path)
+                self.assertIn(word, data)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), files[path]['sha256'])

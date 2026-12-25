@@ -222,7 +222,7 @@ struct DownloadManager {
  uint32_t check_active;int check_dirty,check_turn;uint64_t updates_save_after;uint8_t check_manual[DL_CHECK_MAX];unsigned cdn_active;uint64_t check_at[CDN_PROVIDER_COUNT];atomic_int check_cancel,cdn_cancel;
  CdnView cdn[CDN_PROVIDER_COUNT];unsigned cdn_request;int cdn_dirty;uint64_t cdn_test_until;uint8_t cdn_test_seen[CDN_HOST_COUNT];
 
- atomic_int stopping,job_cancel;uint32_t active_appid;
+ atomic_int stopping,job_cancel;uint32_t active_appid;int online_reserved;
  Installed installed[DOWNLOAD_INSTALLED_MAX];unsigned installed_count;
  InstallScanEntry scan_view[DOWNLOAD_INSTALLED_MAX];unsigned scan_view_count;uint32_t scan_revision;int scan_ready; /* UI install table (under lock) */
  StorageTargetList targets_view;      /* UI copy (under lock) */
@@ -2751,7 +2751,7 @@ static void run_job(DownloadManager *dm,uint32_t appid){
  /* Between pick_locked and here the player may have paused it, the app may be
   * stopping, or a Cloud sync of this game may have started (it works in the
   * game folder): the entry stays as it is. */
- if(!e||(e->state!=DL_STATE_QUEUED&&e->state!=DL_STATE_WAITING)||atomic_load(&dm->stopping)||(!cloud_idle_locked(dm)&&dm->cloud.appid==appid)){
+ if(dm->online_reserved||!e||(e->state!=DL_STATE_QUEUED&&e->state!=DL_STATE_WAITING)||atomic_load(&dm->stopping)||(!cloud_idle_locked(dm)&&dm->cloud.appid==appid)){
   pthread_mutex_unlock(&dm->lock);memory_free(j);return;}
  if(!j){ /* no memory for the job: a memory failure like any other (backoff, never a busy loop) */
   ++e->attempts;e->error=DL_ERR_MEMORY;e->hint=(uint8_t)hint_for(DL_ERR_MEMORY);
@@ -2978,7 +2978,7 @@ static void *dm_thread(void *arg){
    * (F3: never starved by a long queue); automatic checks run only while no job is runnable. */
   pthread_mutex_lock(&dm->lock);int save=schedule_checks_locked(dm);
   uint32_t check=0;unsigned test=CDN_PROVIDER_COUNT;char owner[21];memcpy(owner,dm->owner,21);
-  unsigned wait=1000;uint32_t next=atomic_load(&dm->stopping)?0:pick_locked(dm,now_ms(),&wait);
+  unsigned wait=1000;uint32_t next=dm->online_reserved||atomic_load(&dm->stopping)?0:pick_locked(dm,now_ms(),&wait);
   int turn=!next||!dm->check_turn;
   if(turn&&!atomic_load(&dm->stopping))for(unsigned p=0;p<CDN_PROVIDER_COUNT;++p)if(dm->cdn_request&(1u<<p)){
    dm->cdn_request&=~(1u<<p);atomic_store(&dm->cdn_cancel,0);test=p;dm->cdn_active=p+1;break;}
@@ -3429,12 +3429,19 @@ int download_set_steam_path(DownloadManager *dm,uint32_t appid,int on){
 }
 
 /* ------------------------------------------------------------------ status (UI thread) */
+int download_online_reserve(DownloadManager *dm,int acquire){
+ if(!dm)return -1;
+ pthread_mutex_lock(&dm->lock);
+ int busy=acquire&&(dm->active_appid||dm->online_reserved||!dm->ready||atomic_load(&dm->stopping));
+ if(!busy){dm->online_reserved=!!acquire;changed_locked(dm);}
+ pthread_mutex_unlock(&dm->lock);return busy?-1:0;
+}
 void download_status(DownloadManager *dm,DownloadStatus *out){
  if(!out)return;memset(out,0,sizeof(*out));out->active=-1;if(!dm)return;
  pthread_mutex_lock(&dm->lock);query_collect_locked(dm);
  uint64_t now=now_ms();
  out->revision=dm->revision;out->count=dm->count;out->ready=dm->ready;out->persist_error=dm->persist_error;out->account_ready=dm->account_ready;
- out->busy=!dm->ready||dm->active_appid||dm->refresh_req||dm->refreshing_storage||dm->offline_scanning||
+ out->busy=dm->online_reserved||!dm->ready||dm->active_appid||dm->refresh_req||dm->refreshing_storage||dm->offline_scanning||
            dm->check_active||dm->check_request||dm->check_count||dm->cdn_active||dm->cdn_request||
            dm->query.busy||dm->dlcq.busy||dm->opt_req_count;
  for(unsigned i=0;i<dm->count;++i){

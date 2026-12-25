@@ -117,6 +117,7 @@ typedef struct {
     uint64_t frames_shown,report_time;
     unsigned faults;
     int content;                      /* the game showed a frame ("loading done") */
+    uint8_t online_failure;           /* 1 + validated Steam host stage 0..13, zero absent */
     uint8_t launcher_exit;            /* Wine ended the launcher after writing its hand-off */
     char reason[24];                  /* session_end reason */
     /* Runtime .5 (docs/RUNTIME_05.md section 0), counts only; a damaged line counts as absent. */

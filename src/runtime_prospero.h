@@ -346,6 +346,7 @@ typedef struct {
     uint32_t files,bad_files,exec_fixed;
     uint64_t bytes;
     char gbe[48];                     /* "gbe": gbe_fork tag under APP_PATH_GBE, "" if absent */
+    uint8_t steam_online,debug_registers; /* .45, independent manifest flags like pad_switch (32-bit mask full) */
     uint8_t pad_switch;               /* manifest capability "pad_switch" */
     uint8_t hud_xl;                   /* manifest capability "hud_xl" */
     uint8_t stall_hint;               /* manifest capability "stall_hint" */

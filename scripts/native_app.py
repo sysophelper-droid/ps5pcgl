@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import struct
@@ -28,9 +29,10 @@ SHIM_SHA = "e6ff45d16adf687855cc3b33b0c8a4132b6504360b221e0a34c7e99fb3ba0036"
 # launcher (<app0>/psfwd, src/psfwd_tile.c, src/runtime_launch.c). The table
 # order is the publish order: param.json stays last.
 BASE_FILES = ["eboot.bin", "sce_module/libc.prx", "sce_sys/icon0.png", "sce_sys/param.json"]
+ONLINE_HOSTS = ["steam-online/steam.exe", "steam-online/steam-ceg.exe"]
 PACKAGE_FILES = ["eboot.bin", "sce_module/libc.prx", "sce_sys/icon0.png", "lapy.elf", "psfwd/eboot.bin",
                  "psfwd/sce_module/libc.prx", "psfwd/launcher.elf", "sce_sys/pic0.dds", "sce_sys/pic1.dds",
-                 "sce_sys/param.json"]
+                 *ONLINE_HOSTS, "sce_sys/param.json"]
 PW_LOCK = ROOT / "third_party/prospero-win/UPSTREAM.json"
 LAPY = ps5.TOOLS / "runtime/lapy" / TITLE / "lapy.elf"
 PSFWD = ROOT / "third_party/ps5-forwarder-format"
@@ -71,6 +73,24 @@ def companions(forwarder=None):
         if ps5.sha256(path) != digest:
             raise RuntimeError(f"{name}: suma nie zgadza sie z manifestem.")
     return sources
+
+
+def stage_online(app):
+    """Build the two freestanding PEs locally and verify the same pins as the installer."""
+    root = ROOT / "steam_online"
+    ps5.run(["sh", root / "build_hosts.sh"], cwd=ROOT)
+    table = re.search(r"host_sha\[\]\s*=\s*\{([^}]+)\}", (root / "client.c").read_text())
+    pins = re.findall(r'"([0-9a-f]{64})"', table[1]) if table else []
+    if len(pins) != len(ONLINE_HOSTS):
+        raise RuntimeError("Steam host pins missing")
+    (app / "steam-online").mkdir(exist_ok=True)
+    for name, digest in zip(ONLINE_HOSTS, pins):
+        source = ps5.BUILD / name
+        if ps5.sha256(source) != digest:
+            raise RuntimeError(f"{name}: Steam host digest mismatch")
+        shutil.copyfile(source, app / name)
+        if ps5.sha256(app / name) != digest:
+            raise RuntimeError(f"{name}: staged Steam host digest mismatch")
 
 
 def stage_companions(app, forwarder=None):
@@ -616,8 +636,11 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     gpu = gpu or gpu_probe
     if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
     upstream = native_tool_inputs()
+    # A fresh checkout can use the built-in native backend without a development CA.
+    # An incomplete local configuration still fails the normal validation.
+    builtin = release or not any((ROOT / "config" / f).exists() for f in ("network.json", "server-ca.pem"))
     ps5.build(log_host=log_host, screen_seconds=seconds, interactive=True, performance_probe=performance_probe,
-              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=release, loadexec_probe=loadexec_probe)
+              variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=builtin, loadexec_probe=loadexec_probe)
     base = json.loads((ps5.DIST / "build-info.json").read_text())
     llvm, env = ps5.environment()
     import network_deps
@@ -661,8 +684,12 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
              "-o",appcontent_object])
     ps5.run([llvm / "ld.lld","-shared","-soname","libSceAppContent.sprx",appcontent_object,"-o",appcontent])
     objects = []
-    for source in sorted((ROOT / "src").glob("*.c")):
-        obj = objdir / (source.stem + ".o")
+    online = ROOT / "steam_online"
+    flags += ["-I", online, "-DPS5PCGL_STEAM_ONLINE=1"]
+    sources = sorted((ROOT / "src").glob("*.c"))
+    for source in [*sources, *sorted(online.glob("*.c")), online / "host/core/shc.c"]:
+        prefix = "" if source.parent == ROOT / "src" else "steam_online_"
+        obj = objdir / (prefix + source.stem + ".o")
         extra = []
         if source.name in {"psfwd_tile.c", "runtime_launch.c"}:
             extra += ["-include", pins]
@@ -711,6 +738,7 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     render_icon(APP / "sce_sys/icon0.png")
     render_background(APP / "sce_sys")
     stage_companions(APP, forwarder)
+    stage_online(APP)
     files = PACKAGE_FILES
     lapy = json.loads(PW_LOCK.read_text())["build"]["lapy"]
     package = {**base, "kind": "native-folder-app", "title_id": TITLE, "content_version": ps5.content_version(base["version"]),

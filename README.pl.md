@@ -22,13 +22,14 @@ Całość obsługuje się padem DualSense.
 - **Uruchamianie:** gry Windows działają przez fork [prospero-win](https://github.com/mpereiraesaa/prospero-win)
   (Wine, DXVK, VKD3D-Proton, Mesa RADV), z profilami gier: grafika, parametry, sterowanie i funkcje DualSense.
 - **Kafelki gier:** dodawaj zainstalowane gry do ekranu głównego PS5 i uruchamiaj je bezpośrednio z kafelków.
+- [**Steam Online (eksperymentalne)**](docs/STEAM_ONLINE.md) pozwala włączyć grę online, zapraszać znajomych i synchronizować Warsztat. Domyślnie gry działają offline.
 - **Zapisy w chmurze:** Steam Cloud, Epic i GOG.
 - **Interfejs:** polski i angielski, gotowy na tłumaczenia społeczności ([docs/I18N.md](docs/I18N.md)).
 
 ## Tylko posiadane gry
 
 Launcher pokazuje i uruchamia wyłącznie gry, które posiada Twoje konto. DRM SteamStub jest zdejmowany tylko z lokalnej
-kopii gry i dopiero po potwierdzeniu licencji na Twoim koncie. Na wywołania Steamworks gier, które posiadasz, odpowiada
+kopii gry i dopiero po potwierdzeniu licencji na Twoim koncie. Na wywołania Steamworks gier, które posiadasz, domyślnie odpowiada
 offline [gbe_fork](https://github.com/Detanup01/gbe_fork). Launcher nie odblokowuje niekupionych gier i nie zawiera do
 tego narzędzi.
 
@@ -71,7 +72,7 @@ Skrypty instalują lokalnie LLVM 18.1.8 i otwarty
 
 ```sh
 make setup                                     # LLVM 18.1.8 + ps5-payload-sdk v0.44 into .toolchain/
-python3 scripts/service.py setup --host 127.0.0.1 --ps5 127.0.0.1   # local network config (config/, not tracked)
+python3 scripts/service.py setup --host 127.0.0.1 --ps5 127.0.0.1   # opcjonalne dla aplikacji, potrzebne w testach HTTPS
 make doctor
 python3 scripts/native_app.py build            # the app folder in dist/PPSA99587/
 make test                                      # host tests (no console needed)

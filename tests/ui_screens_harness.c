@@ -2425,6 +2425,18 @@ static int theme_frames(void)
     model.prefs.ext_flags = 0;
     f = frame(4100);
     if (check(&f, "return") || f.animating || forest.pixels || memcmp(reference, pixels, sizeof(pixels))) return 6;
+    shell.menu_kind=APP_MENU_ONLINE;shell.game_appid=1008;
+    nav_open(&nav,NAV_CONTEXT);
+    model.steam_online=1;
+    model.steam_panel=(UiOnline){.app=1008,.count=2,.question="online.warn_keep",
+        .rows={{.label="online.no",.command=ONLINE_OPEN},{.label="online.yes",.command=ONLINE_YES}}};
+    for(unsigned i=0;i<2*UI_THEME_COUNT;++i){
+        (void)i18n_set_language(i<UI_THEME_COUNT?"pl":"en");
+        model.prefs.ext_flags=(i%UI_THEME_COUNT)<<UI_EXT_THEME_SHIFT;
+        Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
+        f=frame(5000+i*500);
+        if(check(&f,"online")||shell.item_count!=2||shell.items[0].item!=APP_ITEM_ONLINE_ROW)return 7;
+    }
     puts("{\"themes\":true}");
     return 0;
 }

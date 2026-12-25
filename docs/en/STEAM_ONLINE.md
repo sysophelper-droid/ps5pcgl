@@ -1,0 +1,34 @@
+# Steam Online in PS5 PC Game Launcher 1.5.0
+
+[Polska wersja](../STEAM_ONLINE.md)
+
+**Experimental feature.** Every game starts offline by default. Enabling online play gives the game and its mods access to your Steam session. Use only files you trust. Anti-cheat systems may block play or ban the account. Start with a private session without anti-cheat. Back up the game’s save files separately.
+
+## First launch
+
+1. Sign in to Steam and install a game. Open **Steam Online (experimental)** in the game details. The option requires a runtime that supports child processes and the Steam helper, planned for [version .45](RUNTIME_45.md).
+2. Change **Steam features** and read the risk prompt. The default answer declines. If asked to sign in again, sign out and scan a new QR code. An older session may lack the login name.
+3. The launcher restores original files and checks whether the game needs CEG. You can cancel the check. At first launch it downloads the required client files from Valve and verifies their checksums. The game waits for the client to confirm readiness. Both the game directory and its Windows environment must be writable.
+4. To return to emulation, choose **Offline emulation**. Saves stay in the same Windows environment. Offline achievements do not transfer to Steam. If Steam Cloud reports a conflict, check the dates and sizes of both copies before choosing.
+
+## Signing in from PS5 Home
+
+By default the launcher hands over the session for one launch. If the game opens a separate launcher, you can allow one more handoff to the next process.
+
+**Keep for PS5 Home** leaves a plaintext token in this game’s Windows environment. A game, mod or anyone with access to console files could read it. Avoid copying or sharing the whole prefix. The tile itself contains no token. After changing options, updating the client or letting a session expire, start from the library again.
+
+Turn off saved sign-in before handing over the console. Signing out or changing accounts also removes saved sessions. If cleanup fails, check free space and file access, then restart the app. Online launches remain blocked until cleanup succeeds.
+
+## Friends and invitations
+
+Set visibility before opening the friends list. Invisible mode still uses the network. Refresh the list after signing in. Select a friend to join their lobby in the same game, or select up to 16 people to invite. Repeat to clear a selection. Return to game details and launch. Invitations go out once you enter a lobby.
+
+With **Ask**, press L3 and R3 together after the prompt appears. Support depends on the game. There is no Steam overlay. Games that require CEG use a separate helper and need debug register support. The CEG helper lacks invites, visibility controls and its own achievement notifications.
+
+## Steam Workshop
+
+Manage subscriptions in Steam. Once the Windows environment exists, open the Workshop list and sync. Wait for the summary or cancel. If the list is incomplete, refresh it before removing files.
+
+- Disabling an item removes its local copy and skips future downloads. Enable it and sync to get it back.
+- Removing just the local copy allows the next sync to download it again. Both actions leave the Steam subscription intact.
+- If you edited the mod configuration by hand, keep a copy and review the differences. The launcher protects manual edits. Sync between sessions after installation finishes.

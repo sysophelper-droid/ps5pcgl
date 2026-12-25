@@ -425,3 +425,9 @@ pins in `third_party/prospero-win/UPSTREAM.json` (`fork`, `wine_ps5`, `component
 
 - **MihawkOS** `docs/PROTON_GAME_KNOWLEDGE.md` (mihawk-99/PS5_MihawkOS `ee6f530`, GPL-3.0-or-later) — the knowledge which Proton/Wine
   switches act on a PS5 and the "data, not code" rule; the deny-lists in `scripts/game_fixes_gen.py` are written anew.
+
+## Steam Online 1.5.0
+
+The [helper sources and core tests](steam_online/host) adapt `tools/steam-host` and `tests/steam_host_core_test.cpp` from [Playden](https://github.com/leolobato/playden-ps5/tree/885008491202515f8c22ab4e5b3f8e2f7a8fa2ae) by Leonardo Lobato, GPL-3.0-or-later. Changes include bilingual messages, session expiry and the ready handshake. Persistent helper logging and the test login bypass were removed.
+
+The notification channel and Wine 1307 adapt [prospero-win](https://github.com/leolobato/prospero-win/tree/e15fc3af1137f73b37e7a31295a000df5733fd24) from Playden, including Wine patches 1034 and 1059, [LGPL-2.1-or-later](steam_online/runtime/COPYING.LGPL). See fork patches 0164 and 0165. Distribute corresponding sources and notices with the binaries. The app package excludes Valve’s client.

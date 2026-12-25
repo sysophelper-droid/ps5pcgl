@@ -1043,6 +1043,7 @@ static void *worker(void *context)
     c->call_count=0;pthread_cond_broadcast(&c->call_condition);
     pthread_mutex_unlock(&c->lock);
 #if PS5PCGL_BACKEND_NATIVE
+    if(c->provider){c->provider_ops->destroy(c->provider);c->provider=NULL;}
     steam_http_worker_end();
 #endif
     return NULL;

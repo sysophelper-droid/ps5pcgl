@@ -57,8 +57,9 @@ def candidates(mode):
                 else ['diff', '--name-only', '--diff-filter=ACMR', '-z', parts[3] + '..' + parts[1]]
             files.update(p for p in git(*args).split('\0') if p)
         return sorted(files)
-    out = git('add', '-A', '--dry-run')
-    return [m.group(1) for m in re.finditer(r"^add '(.*)'$", out, re.M)]
+    # Read-only, including worktrees whose shared Git index cannot be locked.
+    paths = git('ls-files', '--modified', '--others', '--exclude-standard', '-z')
+    return sorted((set(paths.split('\0')) - {''}) | set(candidates('staged')))
 
 
 def private_ip(text):
@@ -73,6 +74,9 @@ def scan(path, terms):
     found = []
     rel = path.replace('\\', '/')
     if rel.startswith(PRIVATE_PATHS) or PRIVATE_NAMES.search(rel): found.append((rel, 0, 'ignored', rel))
+    if Path(rel).name in {"online.account", ".online.account.new", "online-session.txt", "online-session.next.txt", "online-launch.txt", "loginusers.vdf",
+                           "steam-host.ready", "steam-host.ready.ask", "steam-host.ready.answer", "steam-host.ready.say"}:
+        found.append((rel, 0, 'ignored', 'private Steam handoff'))
     full = ROOT / rel
     if not full.is_file(): return found
     if full.stat().st_size > LARGE: found.append((rel, 0, 'large', str(full.stat().st_size)))

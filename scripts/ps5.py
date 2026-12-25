@@ -209,6 +209,8 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     BUILD.mkdir(exist_ok=True)
     DIST.mkdir(exist_ok=True)
     inputs = [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src").glob("*")) if p.suffix in {".c", ".h"}]
+    inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "steam_online").rglob("*"))
+               if p.suffix in {".c", ".h", ".sh", ".def"} and "tests" not in p.parts]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/shaders").glob("*")) if p.is_file()]
     inputs += ["scripts/ps5.py", "scripts/diagnostics.py", "toolchain.lock.json", "Makefile"]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "service").rglob("*")) if p.is_file() and "node_modules" not in p.parts]
@@ -216,7 +218,10 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     inputs += ["scripts/contract.py", "scripts/contract_http.py", "scripts/steam_adapter.py",
                "scripts/contract_setup.py", "scripts/contract_codegen.py"]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "contract").rglob("*")) if p.is_file()]
-    inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "config").glob("*")) if p.is_file()]
+    # Release builds use the built-in network configuration. Local test CAs and
+    # development addresses must not influence the public build ID or manifest.
+    if not release:
+        inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "config").glob("*")) if p.is_file()]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "assets").rglob("*")) if p.is_file()]
     inputs += [str(p.relative_to(ROOT)) for folder in ["third_party", "packaging", "console"]
                for p in sorted((ROOT / folder).rglob("*")) if p.is_file()]

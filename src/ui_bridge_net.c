@@ -108,6 +108,10 @@ typedef struct {
     UiLaunchProgress progress;
     char report_runtime_version[32];    /* protected by progress_lock */
     atomic_int cancel;          /* launch_cancel -> game_launch_prepare */
+#if PS5PCGL_STEAM_ONLINE
+    atomic_int steam_online,polish;
+    OnlinePanel panel; /* ui-io only, lent to the session worker during a blocking call */
+#endif
     atomic_int runtime_state;   /* UI_RUNTIME_* from the last preparation */
     GameLaunchReport prepared; uint32_t prepared_appid; /* worker only: caps + digest for the start */
     /* launch asked by the app's arguments (UI thread) */
@@ -519,6 +523,11 @@ static void net_features(void *context, UiModel *model)
     model->launch_feature = dm && runtime_launch_native_backend() ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     model->tile_feature = dm && o->tile_template && app_paths_root_kind() == APP_ROOT_DATA ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     model->runtime = atomic_load(&o->runtime_state);
+#if PS5PCGL_STEAM_ONLINE
+    atomic_store(&o->polish,!strcmp(i18n_language(),"pl"));
+    model->steam_online=dm&&model->runtime==UI_RUNTIME_READY&&atomic_load(&o->steam_online);
+    model->online_warning=online_warning();
+#endif
     model->runtime_caps_known = (uint8_t)(atomic_load(&o->runtime_caps_known) != 0);
     model->runtime_pad_switch = model->runtime == UI_RUNTIME_READY && model->runtime_caps_known && atomic_load(&o->runtime_pad_switch);
     model->runtime_caps = model->runtime_caps_known ? atomic_load(&o->runtime_caps) : 0;
@@ -896,9 +905,48 @@ static int gl_cloud_folders(void *context, uint32_t appid, uint64_t steamid, con
     SteamCloudLocation loc = { appid, steamid, game_dir, prefix_dir, NULL };
     return steam_cloud_prepare_folders(&loc, info, created);
 }
+#if PS5PCGL_STEAM_ONLINE
+static int online_call(void *context,uint64_t owner,int (*fn)(void *,SteamNative *),void *arg,atomic_int *cancel)
+{
+    NetOps *o=context;NetworkNativeCall call={.run=fn,.context=arg};
+    snprintf(call.owner,sizeof(call.owner),"%llu",(unsigned long long)owner);
+    int rc=network_native_call(o->network,&call,cancel);
+    net_wipe(&call,sizeof(call));
+    if(cancel&&atomic_load(cancel))return SO_CANCEL;
+    return rc==NETWORK_CALL_OFFLINE?SO_AUTH:rc&&rc>SO_IO?SO_NET:rc;
+}
+static int online_reserve(void *context,int acquire)
+{
+    NetOps *o=context;return download_online_reserve(o->downloads,acquire);
+}
+static void online_progress(void *ctx,uint64_t done,uint64_t total)
+{
+    atomic_uint *percent=ctx;atomic_store(percent,total?(unsigned)(done*100/total):0u);
+}
+static int system_blocks(NetOps *o);
+static void net_online(void *ctx,uint32_t app,unsigned cmd,UiOnline *out,atomic_int *cancel,atomic_uint *percent)
+{
+    NetOps *o=ctx;char game[STORAGE_PATH_MAX],prefix[APP_PATHS_MAX];RuntimeInfo info;
+    uint64_t owner=gl_steamid(o);
+    if(!owner)out->status="online.account_error";
+    else if(system_blocks(o)||runtime_check(NULL,RUNTIME_CHECK_QUICK,&info)!=RUNTIME_STATUS_OK||
+            !info.steam_online||!(info.capabilities&RUNTIME_CAP_CHILD_PROCESSES))out->status="online.runtime_error";
+    else if(gl_locate(o,app,game,sizeof(game))||app_paths_build(APP_PATH_PW_PREFIX,app,NULL,prefix,sizeof(prefix))||
+            online_reserve(o,1))out->status="online.conflict";
+    else{
+        OnlineTask task={&o->panel,out,{prefix,app,owner,cancel,online_progress,percent},game,cmd,info.debug_registers};
+        game_online_menu(&task,o,online_call);
+        online_reserve(o,0);
+    }
+    if(!out->count){out->count=1;out->rows[0]=(UiOnlineRow){.label="online.retry",.command=ONLINE_OPEN};}
+}
+#endif
 static void gl_ops(NetOps *o, GameLaunchOps *ops)
 {
     memset(ops, 0, sizeof(*ops));
+#if PS5PCGL_STEAM_ONLINE
+    ops->online_call=online_call;ops->online_reserve=online_reserve;ops->polish=atomic_load(&o->polish);
+#endif
     ops->context = o; ops->locate = gl_locate; ops->owns = gl_owns; ops->steamid = gl_steamid; ops->app_info = gl_app_info;
     ops->name = gl_name; ops->installed = gl_installed; ops->progress = gl_progress; ops->owned_dlc = gl_owned_dlc;
     ops->backend = runtime_launch_native_backend();
@@ -1001,6 +1049,9 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
     if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
     GameLaunchOps ops;
     gl_ops(o, &ops);
+#if PS5PCGL_STEAM_ONLINE
+    ops.tile=launch_request_appid==appid&&launch_request_exit;
+#endif
     progress_reset(o);   /* o->cancel is armed by the bridge for this session (net_launch_arm) */
     o->prepared_appid = 0;
     GameLaunchReport r;
@@ -1041,6 +1092,13 @@ static void net_launch_progress(void *context, UiLaunchProgress *out)
     *out = o->progress;
     pthread_mutex_unlock(&o->progress_lock);
 }
+#if PS5PCGL_STEAM_ONLINE
+static void net_abandon(void *ctx,uint32_t app)
+{
+    NetOps *o=ctx;GameLaunchOps ops;
+    if(o->prepared_appid==app&&o->prepared.online){gl_ops(o,&ops);game_launch_abandon(&ops,app);o->prepared_appid=0;}
+}
+#endif
 static void net_launch_cancel(void *context) { NetOps *o = context; atomic_store(&o->cancel, 1); }
 static void net_launch_arm(void *context) { NetOps *o = context; atomic_store(&o->cancel, 0); }
 /* The launch asked by the app's arguments starts once the account, its
@@ -1087,6 +1145,7 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     memset(out, 0, sizeof(*out));
     out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
     out->session_changes = changes;
+    out->online_failure=report.found?report.online_failure:0;
     out->launcher_exit = report.found && report.launcher_exit;
     out->content = report.content;
     out->outcome = journal.outcome >= 0 && journal.outcome < RUNTIME_OUTCOME_COUNT ? outcomes[journal.outcome] : UI_OUTCOME_UNKNOWN;
@@ -1095,7 +1154,12 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     /* B3 (docs/PLAYTIME.md "Czas gry po sesji"): the new playtime without "Odśwież bibliotekę" - Steam: a light read on the
      * account worker (~10 s, again ~60 s); Epic: the queued sessions reported also with Epic Cloud off (never twice). */
     if (o && journal.appid && out->outcome != UI_OUTCOME_START_FAILED) {
-        if (GAME_ID_IS_STEAM(journal.appid)) (void)network_playtime_after_session(o->network, journal.appid, journal.started_at);
+        if (GAME_ID_IS_STEAM(journal.appid)) {
+#if PS5PCGL_STEAM_ONLINE
+            if(!online_recent(journal.appid))
+#endif
+                (void)network_playtime_after_session(o->network, journal.appid, journal.started_at);
+        }
         else if (GAME_ID_PROVIDER(journal.appid) == PROVIDER_EPIC && o->epic) epic_account_playtime_after_session(o->epic);
     }
     return 0;
@@ -1115,6 +1179,9 @@ static int net_launch_cleanup(void *context)
     int status = runtime_check(NULL, RUNTIME_CHECK_QUICK, &info);
     if (status == RUNTIME_STATUS_MISSING) atomic_store(&o->runtime_state, UI_RUNTIME_MISSING);
     else if (status == RUNTIME_STATUS_OK) {
+#if PS5PCGL_STEAM_ONLINE
+        atomic_store(&o->steam_online,info.steam_online&&(info.capabilities&RUNTIME_CAP_CHILD_PROCESSES));
+#endif
         atomic_store(&o->runtime_pad_switch, info.pad_switch);
         atomic_store(&o->runtime_caps, info.capabilities); atomic_store(&o->runtime_caps_known, 1);
         atomic_store(&o->runtime_state, UI_RUNTIME_READY);
@@ -1765,6 +1832,9 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
     atomic_init(&o->data_cancel, 0); atomic_init(&o->data_running, 0);
     atomic_init(&o->cancel, 0); atomic_init(&o->runtime_state, UI_RUNTIME_UNKNOWN);
     atomic_init(&o->runtime_pad_switch, 0);
+#if PS5PCGL_STEAM_ONLINE
+    atomic_init(&o->steam_online,0);atomic_init(&o->polish,0);
+#endif
     atomic_init(&o->runtime_caps, 0); atomic_init(&o->runtime_caps_known, 0);
     {   /* The game language is known before the first download job can pick depots. */
         UiPrefs prefs;
@@ -1817,6 +1887,9 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .cover_pick_query = images ? net_cover_pick_query : NULL, .cover_sgdb_auto = images ? net_cover_sgdb_auto : NULL,
         .profile_preset = net_profile_preset, .profile_load = net_profile_load, .profile_save = net_profile_save,
         .profile_reset = net_profile_reset, .profile_files = net_profile_files, .profile_change = net_profile_change,
+#if PS5PCGL_STEAM_ONLINE
+        .online_menu=net_online,.launch_abandon=net_abandon,
+#endif
         .launch_arm = net_launch_arm,
         .launch_preflight = net_launch_preflight, .launch_start = net_launch_start, .launch_recover = net_launch_recover,
         .launch_progress = net_launch_progress, .launch_cancel = net_launch_cancel, .launch_auto = net_launch_auto,

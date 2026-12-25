@@ -27,6 +27,7 @@ enum { JOB_SAVE = 1, JOB_LOAD = 2, JOB_STORAGE = 4, JOB_PROFILES = 8,
        /* 1.4.3 review: the cloud mode of one game read afresh for a deferred upload; ui-perf.bin read again after a failed read */
        JOB_CLOUD_MODE = 16777216, JOB_PERF_READ = 33554432,
        /* 1.4.5: the result screen's memory fix answer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii") */
+       JOB_ONLINE = 67108864, JOB_ABANDON = 134217728,
        JOB_MEMORY_FIX = 536870912 };
 /* Jobs that write game profiles (a cloud mode read before they land is stale: cloud_mode_fresh). */
 #define JOB_PROFILE_WRITES (JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PRESET)
@@ -39,7 +40,7 @@ _Static_assert(sizeof(((UiGameDetail *)0)->last_name) == sizeof(((UiProfileSumma
 _Static_assert(UI_PATH_BYTES == GAME_PROFILE_PATH && UI_ARGS_BYTES == GAME_PROFILE_ARGUMENTS && UI_ENV_MAX == GAME_PROFILE_ENV &&
                UI_ENV_BYTES == GAME_PROFILE_ENV_ENTRY && UI_WINE_CHANNELS_BYTES == GAME_WINE_CHANNELS, "UiProfileEdit mirrors GameProfile");
 /* Jobs that still run when the bridge stops: pending writes reach the disk. */
-#define JOB_WRITES (JOB_SAVE | JOB_PREFS_SAVE | JOB_EDIT_SAVE | JOB_SGDB_SAVE | JOB_SGDB_REMOVE | JOB_LANG_SAVE)
+#define JOB_WRITES (JOB_ABANDON | JOB_SAVE | JOB_PREFS_SAVE | JOB_EDIT_SAVE | JOB_SGDB_SAVE | JOB_SGDB_REMOVE | JOB_LANG_SAVE)
 enum { FAV_NONE, FAV_LOADING, FAV_LOADED, FAV_READONLY };
 
 typedef struct {
@@ -211,6 +212,11 @@ struct UiBridge {
     int edit_reset_rc;                          /* worker: profile_reset result of the last reset job (under the lock) */
     int edit_resetting;                         /* UI: a reset + load is on its way (notice when it ends) */
     /* ---- night 2026-11-15 P3 "Resetuj Windows…": one job at a time (worker result under the lock) ---- */
+    uint32_t abandon_app,online_app,online_cmd;
+    UiOnline online_result;
+    atomic_int online_cancel;
+    atomic_uint online_percent;
+    int online_done,online_dirty;
     uint32_t winreset_appid; int winreset_done, winreset_rc, winreset_busy;
     /* ---- 1.4.5 memory fix answer: one at a time (worker result under the lock) ---- */
     uint32_t memfix_appid; int memfix_accept, memfix_done, memfix_rc, memfix_busy;
@@ -413,6 +419,24 @@ static void *worker(void *context)
             b->tile_done = 1; b->tile_rc = rc; b->tile_errno = error;
             jobs &= ~JOB_TILE;
             if (!jobs) continue;
+        }
+        if (jobs & JOB_ABANDON) {
+            uint32_t app=b->abandon_app;
+            pthread_mutex_unlock(&b->lock);
+            b->ops.launch_abandon(b->ops.context,app);
+            pthread_mutex_lock(&b->lock);
+            jobs &= ~JOB_ABANDON;
+            if(!jobs)continue;
+        }
+        if (jobs & JOB_ONLINE) {
+            uint32_t app=b->online_app,cmd=b->online_cmd;
+            pthread_mutex_unlock(&b->lock);
+            UiOnline result={.app=app};
+            b->ops.online_menu(b->ops.context,app,cmd,&result,&b->online_cancel,&b->online_percent);
+            pthread_mutex_lock(&b->lock);
+            b->online_result=result;ui_secure_wipe(&result,sizeof(result));b->online_done=1;
+            jobs &= ~JOB_ONLINE;
+            if(!jobs)continue;
         }
         if (jobs & JOB_WINDOWS_RESET) {
             uint32_t appid = b->winreset_appid;
@@ -782,6 +806,7 @@ UiBridge *ui_bridge_create(const UiBridgeOps *ops)
     int rc = pthread_attr_init(&attr);
     if (!rc) { (void)pthread_attr_setstacksize(&attr, 512u * 1024u); rc = pthread_create(&b->thread, &attr, worker, b); pthread_attr_destroy(&attr); }
     if (rc) { pthread_cond_destroy(&b->condition); pthread_mutex_destroy(&b->lock); errno = rc; goto fail; }
+    atomic_init(&b->online_cancel,0);atomic_init(&b->online_percent,0);
     b->thread_started = 1;
     return b;
 fail:
@@ -801,10 +826,15 @@ void ui_bridge_destroy(UiBridge *b)
         pthread_mutex_lock(&b->lock);
         /* A preparation still running stops at its next check instead of being joined to the end. */
         if (b->model.launch.state == UI_LAUNCH_PREFLIGHT && b->ops.launch_cancel) b->ops.launch_cancel(b->ops.context);
+        atomic_store(&b->online_cancel,1);
+        if(b->ops.launch_abandon&&(b->model.launch.state==UI_LAUNCH_PREFLIGHT||b->model.launch.state==UI_LAUNCH_CLOUD||
+           b->model.launch.state==UI_LAUNCH_FAILED)){b->abandon_app=b->model.launch.appid;b->jobs|=JOB_ABANDON;}
         b->job_session = 0; b->stop = 1; pthread_cond_signal(&b->condition); pthread_mutex_unlock(&b->lock);
         pthread_join(b->thread, NULL);
         pthread_cond_destroy(&b->condition); pthread_mutex_destroy(&b->lock);
     }
+    ui_secure_wipe(&b->model.steam_panel,sizeof(b->model.steam_panel));
+    ui_secure_wipe(&b->online_result,sizeof(b->online_result));
     if (b->ops.release) b->ops.release(b->ops.context);
     for (unsigned i = 0; i < UI_COVER_SLOTS; ++i) memory_free(b->slots[i].pixels);
     for (unsigned i = 0; i < UI_LARGE_SLOTS; ++i) memory_free(b->large[i].pixels);
@@ -967,6 +997,10 @@ static void favorites_owner(UiBridge *b, const NetworkStatus *n)
     /* The Steam account while it is known (7: offline, saved session), else a library of other providers only (item 15). */
     const char *owner = network_library_owner(n);
     if (!strcmp(owner, b->favorite_owner)) return;
+    if(b->model.steam_panel.app){
+        atomic_store(&b->online_cancel,1);b->online_dirty=1;
+        ui_secure_wipe(&b->model.steam_panel,sizeof(b->model.steam_panel));
+    }
     snprintf(b->favorite_owner, sizeof(b->favorite_owner), "%s", owner);
     memset(b->favorites, 0, sizeof(*b->favorites) * UI_FAVORITES_MAX);
     b->favorite_count = 0; ++b->favorite_revision;
@@ -2426,11 +2460,18 @@ static void launch_job(UiBridge *b, unsigned kind)
     if (e->appid == l->appid && e->state == UI_PROFILE_SAVING) { b->launch_waiting = kind; return; }
     launch_dispatch(b, kind);
 }
+static void abandon(UiBridge *b,uint32_t app)
+{
+    if(!b->ops.launch_abandon||!app||!GAME_ID_IS_STEAM(app))return;
+    pthread_mutex_lock(&b->lock);b->abandon_app=app;b->jobs|=JOB_ABANDON;
+    pthread_cond_signal(&b->condition);pthread_mutex_unlock(&b->lock);
+}
 static void launch_fail(UiBridge *b, int error)
 {
     UiLaunch *l = &b->model.launch;
     for (unsigned i = 0; i < UI_LAUNCH_STEPS; ++i) if (l->steps[i] == UI_STEP_ACTIVE) l->steps[i] = UI_STEP_FAILED;
     l->state = UI_LAUNCH_FAILED; l->error = (uint8_t)(error > 0 && error < UI_LAUNCH_E_COUNT ? error : UI_LAUNCH_E_FAILED);
+    if(error!=UI_LAUNCH_E_CLOUD)abandon(b,l->appid);
     l->cloud_failed = error == UI_LAUNCH_E_CLOUD; l->wait_seconds = 0;
     b->model.last_launch_appid = l->appid;
     b->model.last_launch_codes = (IssueReportCodes){.stage=l->stage,.error=l->error};
@@ -2573,6 +2614,8 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
     if (l->state >= UI_LAUNCH_PREFLIGHT && l->state <= UI_LAUNCH_WAITING) { errno = EBUSY; return -1; }
     /* 2026-12-13: no game while a runtime / update job runs (EBUSY) or before the restart they need (EAGAIN). */
     if (ui_system_blocks_launch(&b->model.system)) { errno = b->model.system.busy && !b->model.system.restart_pending ? EBUSY : EAGAIN; return -1; }
+    if(b->model.steam_panel.busy){errno=EBUSY;return -1;}
+    if(l->state==UI_LAUNCH_FAILED)abandon(b,l->appid);
     after_keep(b);
     memset(l, 0, sizeof(*l)); b->launch_cloud_wait = 0;
     l->state = UI_LAUNCH_PREFLIGHT; l->appid = appid;
@@ -2640,6 +2683,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
+        l->online_failure=report.online_failure;
         int early_handoff = l->outcome == UI_OUTCOME_CLEAN && report.launcher_exit && (!report.content || short_session);
         int saved_without_outcome = (l->outcome == UI_OUTCOME_NO_LOG || l->outcome == UI_OUTCOME_UNKNOWN) &&
                                     (report.session_changes & SESSION_CHANGE_EXECUTABLE);
@@ -2749,6 +2793,7 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
             if (l->state == UI_LAUNCH_PREFLIGHT && b->ops.launch_cancel) b->ops.launch_cancel(b->ops.context);
             b->job_session = 0;
             pthread_mutex_unlock(&b->lock);
+            abandon(b,l->appid);
             memset(l, 0, sizeof(*l));
             return 0;
         }
@@ -2775,6 +2820,7 @@ static int launch_intent(UiBridge *b, const UiIntent *in)
         launch_runtime(b);
         return 0;
     default: /* UI_INTENT_LAUNCH_CLOSE */
+        if(l->state==UI_LAUNCH_FAILED)abandon(b,l->appid);
         if (l->state == UI_LAUNCH_FAILED || l->state == UI_LAUNCH_RESULT) { after_keep(b); memset(l, 0, sizeof(*l)); }
         return 0;
     }
@@ -3049,6 +3095,16 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     custom_covers_poll(b, n);
     sgdb_poll(b);
     tile_poll(b);
+    if(b->ops.online_menu){
+        pthread_mutex_lock(&b->lock);
+        if(b->online_done){
+            if(!b->online_dirty)m->steam_panel=b->online_result;
+            ui_secure_wipe(&b->online_result,sizeof(b->online_result));
+            b->online_done=b->online_dirty=0;b->online_app=0;
+        }
+        if(m->steam_panel.busy)m->steam_panel.percent=atomic_load(&b->online_percent);
+        pthread_mutex_unlock(&b->lock);
+    }
     winreset_poll(b);
     memfix_poll(b);
     preset_poll(b);
@@ -3260,6 +3316,17 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (m->tile_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         if (tile_begin(b, in->appid, intent_name(b, in->appid), TILE_USER)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : UI_NOTICE_UNAVAILABLE); return 1; }
         return 0;
+    case UI_INTENT_ONLINE:
+        if(!b->ops.online_menu||!b->thread_started||!GAME_ID_IS_STEAM(in->appid))return 1;
+        if(in->value==ONLINE_CANCEL){atomic_store(&b->online_cancel,1);return 0;}
+        if(!m->steam_online||launch_running(m)||ui_system_blocks_launch(&m->system)){notice(b,UI_NOTICE_BUSY);return 1;}
+        pthread_mutex_lock(&b->lock);
+        if(b->online_app){pthread_mutex_unlock(&b->lock);notice(b,UI_NOTICE_BUSY);return 1;}
+        b->online_app=in->appid;b->online_cmd=in->value;b->online_dirty=0;
+        atomic_store(&b->online_cancel,0);atomic_store(&b->online_percent,0);
+        ui_secure_wipe(&m->steam_panel,sizeof(m->steam_panel));m->steam_panel.busy=1;m->steam_panel.app=in->appid;
+        b->jobs|=JOB_ONLINE;pthread_cond_signal(&b->condition);pthread_mutex_unlock(&b->lock);
+        return 0;
     case UI_INTENT_WINDOWS_RESET:   /* "Resetuj Windows…" (confirmed in app_shell) */
         if (!in->appid) { errno = EINVAL; return -1; }
         if (m->windows_reset_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
@@ -3319,7 +3386,8 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (b->ops.cache_clear(b->ops.context)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == ENOSYS ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_CACHE_FAILED); return 1; }
         b->clear_waiting = 1; m->cache_clear = UI_CLEAR_RUNNING;
         return 0;
-    case UI_INTENT_SYSTEM: {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (the questions are app_shell's) */
+    case UI_INTENT_SYSTEM: {
+        if(m->steam_panel.busy){notice(b,UI_NOTICE_BUSY);return 1;}   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (the questions are app_shell's) */
         if (!b->ops.system_command) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
         int command = (int)(in->value & 0xffu);
         if (command != UI_SYS_CMD_CANCEL && launch_running(m)) { notice(b, UI_NOTICE_BUSY); return 1; }   /* a game is being started */

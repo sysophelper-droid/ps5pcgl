@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "game_profile.h"
+#if PS5PCGL_STEAM_ONLINE
+#include "steam_online_app.h"
+#endif
 #include "lapy_client.h"
 #include "psfwd_tile.h"
 #include "runtime_launch.h"
@@ -150,6 +153,11 @@ typedef struct {
      * network. 0 (*created), -1 errno (the launch goes on: runtime.failed 882). */
     int (*cloud_folders)(void *context,uint32_t appid,uint64_t steamid,const char *game_dir,const char *prefix_dir,
                          const SteamAppInstallInfo *info,unsigned *created);
+#if PS5PCGL_STEAM_ONLINE
+    OnlineCall online_call;
+    int (*online_reserve)(void *,int);
+    int tile,polish;
+#endif
 } GameLaunchOps;
 
 typedef struct {
@@ -159,6 +167,7 @@ typedef struct {
     char reason[GAME_LAUNCH_REASON];     /* deprecated: built-in Polish text of reason_code ("niewspierane: SteamStub 2.1 (x86)"), "" none */
     char runtime_version[32];
     uint32_t caps;                       /* RUNTIME_CAP_* of the installed runtime */
+    uint8_t online;                      /* suppress the separate presence payload */
     uint8_t pad_switch;                  /* installed runtime accepts [overlay] pad_switch */
     uint8_t hud_xl;                      /* manifest accepts [hud] size = 3 */
     uint8_t stall_hint;                  /* installed runtime accepts [stall] text_hint */
@@ -240,12 +249,15 @@ int game_launch_reset_windows(uint32_t appid);
  * (start-up): a running payload reports "not playing", logs off and exits (steam_presence_stop). */
 int game_launch_presence_native(void *context,uint32_t appid);
 void game_launch_presence_stop(void);
+#if PS5PCGL_STEAM_ONLINE
+void game_launch_abandon(const GameLaunchOps *,uint32_t);
+#endif
 /* DownloadConfig.prepare_game hook (download thread): restores the
  * original steam_api DLLs (steamworks_restore) and removes the SteamStub-free
  * copy before verify/update/move/uninstall; uninstall also removes the Home
  * tile, the prospero-win .profile and its profiles.lst line. ctx: const
- * GameLaunchOps * or NULL. reason = DownloadOp. Always 0: a failed cleanup
- * never blocks a repair (steamworks_restore also cleans up later). */
+ * GameLaunchOps * or NULL. reason = DownloadOp. Returns -1 if an online
+ * handoff could not be revoked. Offline Steamworks repair remains best effort. */
 int game_launch_release(void *ctx,uint32_t appid,const char *game_dir,int reason);
 /* DownloadConfig.forget_account hook (download thread): after a logout or an
  * account change, removes the per-account Steamworks files (steamworks_forget:

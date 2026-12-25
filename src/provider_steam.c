@@ -3,6 +3,9 @@
 /* Steam behind ProviderOps (item 65, DESIGN_H 1.4 step 4): a thin adapter over SteamNative (steam_native.c,
  * steam_catalog.c). The instance is the SteamNative itself; behaviour, CM traffic and files are unchanged. */
 #include "provider.h"
+#if PS5PCGL_STEAM_ONLINE
+#include "steam_online_app.h"
+#endif
 #include "steam_native.h"
 #include "steam_artwork.h"
 #include "steam_cm.h"
@@ -15,7 +18,11 @@ _Static_assert(sizeof(((SteamNativeStatus *)0)->challenge)<=PROVIDER_QR_MAX&&siz
 static SteamNative *native(Provider *p){return (SteamNative *)p;}
 static void wipe(void *data,size_t size){volatile unsigned char *v=data;while(size--)*v++=0;}
 static Provider *create(atomic_int *cancelled,const char *store_dir){
-    SteamNative *s=steam_native_create(cancelled);if(s&&store_dir)(void)steam_native_set_store(s,store_dir);return (Provider *)s;}
+    SteamNative *s=steam_native_create(cancelled);if(s&&store_dir)(void)steam_native_set_store(s,store_dir);
+#if PS5PCGL_STEAM_ONLINE
+    if(s)online_attach(s);
+#endif
+    return (Provider *)s;}
 static void destroy(Provider *p){steam_native_destroy(native(p));}
 static int login_begin(Provider *p){return steam_native_begin(native(p));}
 static int login_poll(Provider *p){return steam_native_poll(native(p));}

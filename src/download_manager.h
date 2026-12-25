@@ -288,6 +288,8 @@ int download_query_size(DownloadManager *dm,uint32_t appid);
 void download_storage_refresh(DownloadManager *dm);
 
 /* ---- status (UI thread, copy under lock, no IO) ---- */
+/* Exclude install jobs during a Steam client or Workshop transaction. */
+int download_online_reserve(DownloadManager *,int acquire);
 void download_status(DownloadManager *dm,DownloadStatus *out);
 /* 0 (always fills out; INSTALL_NONE when not installed), -1 EINVAL. */
 int download_app_state(DownloadManager *dm,uint32_t appid,DownloadAppState *out);

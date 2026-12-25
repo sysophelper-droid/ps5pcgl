@@ -2025,6 +2025,12 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     if (result) {
         int launcher_exit = adjusted && l->outcome == UI_OUTCOME_CLEAN;
         const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
+        if(l->online_failure){
+            unsigned stage=l->online_failure-1;
+            outcome=i18n_text(stage==1||stage==8||stage==9?I18N_ONLINE_ACCOUNT_ERROR:stage==2?I18N_ONLINE_STORAGE_ERROR:
+                              stage==3?I18N_ONLINE_VERIFY_ERROR:stage==10?I18N_ONLINE_NETWORK_ERROR:
+                              stage>=11?I18N_ONLINE_CEG_ERROR:I18N_ONLINE_HOST_ERROR);
+        }
         (void)ui_text_fit(c, UI_FONT_BODY, outcome[0] ? outcome : i18n_text(I18N_SYS_LAUNCH_OUTCOME_UNKNOWN), 600, 470, 1200,
                           l->outcome == UI_OUTCOME_CLEAN && !launcher_exit ? c->colors->success : c->colors->warning);
         char duration[32], date[32];

@@ -516,7 +516,8 @@ static void finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, uns
 {
     ui_hints(c, hints, count, in->build);
     const UiModel *m = in->model;
-    if (m->notice == UI_NOTICE_DATA_CLEANED || (m->notice == UI_NOTICE_DATA_FAILED && m->data_clean.freed)) {   /* "Zwolniono X GB" */
+    if (m->online_warning) ui_toast(c,i18n_text(I18N_ONLINE_CLEANUP));
+    else if (m->notice == UI_NOTICE_DATA_CLEANED || (m->notice == UI_NOTICE_DATA_FAILED && m->data_clean.freed)) {   /* "Zwolniono X GB" */
         char size[32], text[96];
         ui_format_bytes(m->data_clean.freed, size);
         I18N_FORMAT(text, sizeof(text), m->notice == UI_NOTICE_DATA_CLEANED ? I18N_NOTICE_DATA_FREED : I18N_NOTICE_DATA_FREED_PARTIAL, I18N_ARG_STR("size", size));
@@ -1323,6 +1324,39 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const AppShell *s = in->shell;
     const UiModel *m = in->model;
     ui_scrim(c, 0.6f);
+    if(s->menu_kind==APP_MENU_ONLINE){
+        const UiOnline *u=&m->steam_panel;
+        ui_panel(c,dl_make_rect(886,-40,1100,DL_VIRTUAL_HEIGHT+80),UI_RADIUS_LARGE,c->colors->overlay,0.98f);
+        const char *heading=u->heading?i18n_text(i18n_key_find(u->heading)):i18n_text(I18N_ONLINE_TITLE);
+        (void)ui_text_fit(c,UI_FONT_POLISH,heading,948,120,882,c->colors->text);
+        float y=166;char text[512];
+        if(u->busy){
+            if(u->percent)I18N_FORMAT(text,sizeof(text),I18N_ONLINE_PROGRESS,I18N_ARG_UINT("percent",u->percent));
+            (void)ui_text(c,UI_FONT_SMALL,u->percent?text:i18n_text(I18N_ONLINE_WORKING),948,y,c->colors->muted);
+            y+=52;
+        }else if(u->question){
+            y+=38*ui_text_wrap(c,UI_FONT_SMALL,i18n_text(i18n_key_find(u->question)),948,y,870,10,38,c->colors->text)+24;
+        }else{
+            if(u->status)y+=36*ui_text_wrap(c,UI_FONT_SMALL,i18n_text(i18n_key_find(u->status)),948,y,870,4,36,c->colors->text)+12;
+            if(u->report){
+                I18N_FORMAT(text,sizeof(text),I18N_ONLINE_REPORT,I18N_ARG_UINT("new",u->downloaded),I18N_ARG_UINT("updated",u->updated),
+                    I18N_ARG_UINT("kept",u->kept),I18N_ARG_UINT("removed",u->removed),I18N_ARG_UINT("manual",u->manual),
+                    I18N_ARG_UINT("skipped",u->skipped),I18N_ARG_UINT("failed",u->failed));
+                y+=36*ui_text_wrap(c,UI_FONT_SMALL,text,948,y,870,4,36,c->colors->muted)+12;
+            }
+            if(u->pages>1){
+                I18N_FORMAT(text,sizeof(text),I18N_ONLINE_PAGE,I18N_ARG_UINT("page",u->page),I18N_ARG_UINT("total",u->pages));
+                (void)ui_text(c,UI_FONT_SMALL,text,948,y,c->colors->muted);y+=44;
+            }
+            unsigned focus=in->nav->exit_choice;
+            if(focus<u->count&&focus<ONLINE_ROWS&&u->rows[focus].game[0]){
+                (void)ui_text_fit(c,UI_FONT_SMALL,u->rows[focus].game,948,y,870,c->colors->muted);y+=44;
+            }
+        }
+        draw_menu_rows(c,in,948,y+10,872,UI_HINT_BAR_Y,74,in->nav->exit_choice,1);
+        UiHint hints[]={{{UI_ICON_CROSS,UI_ICON_NONE},i18n_text(I18N_HINT_SELECT)},{{UI_ICON_CIRCLE,UI_ICON_NONE},i18n_text(I18N_HINT_CLOSE)}};
+        finish(c,in,hints,2);return;
+    }
     DlRect panel = dl_make_rect(1180, -40, 800, DL_VIRTUAL_HEIGHT + 80);
     ui_panel(c, panel, UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     const char *title = i18n_text(s->menu_kind == APP_MENU_OFFLINE ? I18N_OFFLINE_TITLE : s->menu_kind == APP_MENU_MANAGE ? I18N_MENU_MANAGE : s->menu_kind == APP_MENU_DLC ? I18N_MENU_DLC :

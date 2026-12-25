@@ -6,7 +6,16 @@
 #define STEAM_LICENSE_MAX 20000
 #define STEAM_APP_CACHE_MS 60000u
 typedef struct {uint32_t id;uint64_t token;} SteamLicense;
+/* Installed only by the app's account worker. A notification never performs CM I/O. */
+enum { NATIVE_QR, NATIVE_RESTORE, NATIVE_CONNECT, NATIVE_CONNECTED, NATIVE_DISCONNECT, NATIVE_CLEAR, NATIVE_LOGOUT };
+typedef struct {
+ void (*session)(SteamNative *,unsigned,SteamSlice);
+ void (*friends)(SteamNative *,unsigned,SteamSlice);
+ int (*flush)(SteamNative *); /* transport failure only */
+} SteamNativeHooks;
 struct SteamNative {
+ const SteamNativeHooks *hooks;
+ void *online;
  atomic_int *cancelled;SteamCM *cm;SteamNativeStatus status;
  char token[STEAM_TOKEN_MAX+1];uint64_t steamid,client_id;unsigned char request_id[128];size_t request_size;
  uint64_t qr_deadline,next_poll,last_heartbeat,last_renewal;unsigned heartbeat,retries;uint64_t next_retry,retry_deadline;

@@ -1648,6 +1648,8 @@ int runtime_manifest_parse(const char *s,size_t n,RuntimeInfo *info)
             char name[32];if(runtime_json_string(s,n,item,name,sizeof(name)))return -1;
             keep_caps|=runtime_capability_bit(name);if(!strcmp(name,"stall_hint"))r->stall_hint=1;
             if(!strcmp(name,"hud_xl"))r->hud_xl=1;
+            if(!strcmp(name,"steam_online"))r->steam_online=1;
+            if(!strcmp(name,"debug_registers"))r->debug_registers=1;
             if(!strcmp(name,"pad_switch"))r->pad_switch=1;
         }
         if(k<0) return -1;

@@ -404,7 +404,19 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         if(n&&line[n-1]=='\r') --n;
         if(n>4096) continue;
         const char *m;
-        if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
+        /* Only the title's entire record. Never display arbitrary Wine or helper text. */
+        static const char tag[]=" PW_ONLINE status=";
+        if(n>8&&!memcmp(line,"REC seq=",8)&&(m=contains(line,n,tag))){
+            const char *p=line+8;
+            while(p<m&&*p>='0'&&*p<='9')++p;
+            if(p==line+8||m-p<4||memcmp(p," t=",3))continue;
+            p+=3;while(p<m&&((*p>='0'&&*p<='9')||*p=='.'))++p;
+            if(p!=m)continue;
+            p=m+sizeof(tag)-1;
+            if(line+n-p<9||*p<'0'||*p>'9'||memcmp(p+1," stage=",7))continue;
+            p+=8;uint64_t stage;
+            if(line+n-p<=2&&!number_of(p,(size_t)(line+n-p),&stage)&&stage<=13)r.online_failure=(uint8_t)(stage+1);
+        }else if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
         /* 1.4.5 (docs/DENUVO.md): Wine 1290 closed the game through the ordinary exit; never a clean session */
         else if(runtime_sud_refusal_line(line,n)) sud_refused=1;
         else if((m=contains(line,n,"wine-ps5: hand-off to "))) {
@@ -437,7 +449,8 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         }
     }
     if(r.frames_shown) r.content=1;
-    if(r.faults||sud_refused) r.outcome=RUNTIME_OUTCOME_CRASH;   /* session_reason.c then names it "sud-refused" */
+    if(r.online_failure)r.outcome=RUNTIME_OUTCOME_START_FAILED;
+    else if(r.faults||sud_refused) r.outcome=RUNTIME_OUTCOME_CRASH;   /* session_reason.c then names it "sud-refused" */
     else if(!strcmp(r.reason,"start-failed")||(done_failed&&!r.content)) r.outcome=RUNTIME_OUTCOME_START_FAILED;
     else if(!strcmp(r.reason,"close-timeout")) r.outcome=RUNTIME_OUTCOME_CLOSE_TIMEOUT;
     else if(exit_seen||!strcmp(r.reason,"wine-exit")||!strcmp(r.reason,"wine64-exit")) r.outcome=r.content?RUNTIME_OUTCOME_CLEAN:RUNTIME_OUTCOME_NO_FRAME;

@@ -166,6 +166,9 @@ enum {ENGINE_NONE,ENGINE_UNITY,ENGINE_GODOT,ENGINE_OTHER,ENGINE_NWJS};   /* engi
 typedef struct {
     SteamAppInstallInfo info;uint8_t dlc_owned[STEAM_APPINFO_DEPOTS];
     InstallRecord record;GameProfile profile;
+#if PS5PCGL_STEAM_ONLINE
+    OnlineLaunch online;
+#endif
     PeImage image;PeLaunchChoice choice;SteamStubInfo stub;SteamStubResult unwrap;
     RuntimeLaunchSpec spec;
     PeInstallFile files[GAME_LAUNCH_EXE_MAX];char arena[GAME_LAUNCH_EXE_ARENA];
@@ -1265,6 +1268,14 @@ static void d3dx_native_step(Work *w,uint32_t appid)
     if(rep.wanted||rep.removed)
         diag_emit(DIAG_RUNTIME_STAGE,DIAG_D3DX_NATIVE,(int)(rep.present+10u*(rep.missing<10?rep.missing:9)+100u*(rep.extracted<10?rep.extracted:9)+1000u*(rep.removed<10?rep.removed:9)));
 }
+#if PS5PCGL_STEAM_ONLINE
+static int online_fail(GameLaunchReport *r,int rc)
+{
+    if(online_warning())return fail(r,GAME_LAUNCH_E_STEAMWORKS,EIO,I18N_ONLINE_CLEANUP);
+    if(rc==SO_CANCEL)return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,I18N_ONLINE_CANCELLED);
+    return fail(r,GAME_LAUNCH_E_STEAMWORKS,EIO,i18n_key_find(so_message(rc)));
+}
+#endif
 /* game_profile -> RuntimeLaunchSpec (docs/GAME_RUNTIME.md section 5). */
 static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t caps,GameLaunchReport *r)
 {
@@ -1322,6 +1333,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     int want_children=p->children==GAME_CHILDREN_ON||(beam&&cef&&s->arch==64);
     if(beam) for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i)
         if(!strncmp(p->runtime.env[i],"PW_CHILDREN=",12)) want_children=!strcmp(p->runtime.env[i],"PW_CHILDREN=1");
+    if(r->online)want_children=1;
     const int children=want_children&&(caps&RUNTIME_CAP_CHILD_PROCESSES);unsigned switches=0;
     if(want_children&&!children) switches|=SWITCH_CHILDREN_NO_RUNTIME;
     /* C39 P0 (PEERS 2026-11-16): the libcef.dll proxy (src/cef_proxy.c, pe_helpers/cef/) hands a CEF app the one-process switches
@@ -1448,9 +1460,17 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* WINE_D3D_CONFIG only for wine_d3d_config, PW_CHILDREN only for child_processes (runtime .23; an older title refuses the first
      * and has no helper processes for the second). */
     for(unsigned i=0;i<ro->env_count&&i<GAME_PROFILE_ENV&&i<RUNTIME_ENV_MAX;++i)
-        if(!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
+        if((r->online||strncmp(ro->env[i],"PW_DEBUG_REGS=",14))&&!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
            (d3d_config||strncmp(ro->env[i],"WINE_D3D_CONFIG=",16))&&((caps&RUNTIME_CAP_CHILD_PROCESSES)||strncmp(ro->env[i],"PW_CHILDREN=",12)))
             copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,ro->env[i]);
+#if PS5PCGL_STEAM_ONLINE
+    /* Reserve the exact helper rows after player choices and before any engine defaults.
+     * so_plan is idempotent and rejects a conflicting name or exhausted five-row budget. */
+    if(r->online){
+        int rc=online_plan(&w->online,s);
+        if(rc)return online_fail(r,rc);
+    }
+#endif
     /* C39: the player's "Procesy pomocnicze" first (an explicit choice), unless the profile names PW_CHILDREN itself. */
     if(children&&!env_named(s,"PW_CHILDREN=")) {
         if(s->env_count<RUNTIME_ENV_MAX){copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CHILDREN=1");switches|=SWITCH_CHILDREN;}
@@ -1746,6 +1766,42 @@ static void dxvk_choice(const GameLaunchOps *o,Work *w,const GameLaunchReport *r
     int stage=rc==1?4:beam&&rep.copied?7:changed?(want?1:2):asked&&!has?5:asked&&!want?6:3;
     if(want||changed||rc==1||asked) diag_emit(DIAG_RUNTIME_STAGE,DIAG_DXVK3,stage+(want?10:0));
 }
+#if PS5PCGL_STEAM_ONLINE
+static void client_progress(void *ctx,uint64_t done,uint64_t total)
+{
+    const GameLaunchOps *o=ctx;
+    if(o->progress)o->progress(o->context,GAME_LAUNCH_STAGE_EXECUTABLE,done,total);
+}
+static int online_begin(const GameLaunchOps *o,Work *w,GameLaunchReport *r,const RuntimeInfo *info,uint64_t owner,atomic_int *cancel)
+{
+    OnlineLaunch *x=&w->online;SoLaunch *l=&x->launch;uint32_t app=w->record.appid;
+    int rc=online_options(owner,app,&l->options,0);
+    if(rc)return rc;
+    if(!l->options.mode)return online_forget(app,w->game);
+    if(!info->steam_online||!(info->capabilities&RUNTIME_CAP_CHILD_PROCESSES))return SO_RUNTIME;
+    if(online_recover(owner))return SO_IO;
+    if((rc=online_clear_ids(app,w->game))||(rc=game_online_originals(app,w->game)))return rc;
+    if((rc=so_ceg_scan(w->game,&x->scan,cancel)))return rc;
+    if(x->scan.count&&!info->debug_registers)return SO_RUNTIME;
+    if((x->scan.count!=0)!=(l->options.mode==SO_CEG))return SO_CONFLICT;
+    r->online=1;x->cancel=cancel;x->tile=o->tile&&l->options.keep;x->owner=owner;x->spec=&w->spec;
+    l->ceg=x->scan.count?&x->scan:NULL;l->debug_registers=info->debug_registers;l->caps=r->caps;
+    l->options.polish=o->polish;l->prefix=w->prefix;l->installdir=w->info.install_dir;l->branch="public";
+    l->install_bytes=w->record.size_on_disk;l->updated=w->record.updated_utc;
+    l->depots=x->depots;l->depot_count=w->record.depot_count;
+    for(unsigned i=0;i<l->depot_count;++i){
+        const InstallDepot *d=w->record.depots+i;
+        x->depots[i]=(SoDepot){d->depot_id,app,d->manifest_gid};
+        for(unsigned j=0;j<w->info.depot_count;++j)if(w->info.depots[j].depot_id==d->depot_id&&w->info.depots[j].dlc_appid)
+            x->depots[i].owner=w->info.depots[j].dlc_appid;
+    }
+    game_launch_presence_stop();
+    if(o->online_reserve&&o->online_reserve(o->context,1))return SO_CONFLICT;
+    rc=online_install(x,client_progress,(void *)o);
+    if(o->online_reserve)o->online_reserve(o->context,0);
+    return rc;
+}
+#endif
 static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *cancel,GameLaunchReport *r,Work *w)
 {
     /* 1. runtime */
@@ -1792,6 +1848,13 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     /* The game's languages (appinfo list + language depots; offline: the stored list) for the language fallback. */
     uint32_t lang_source=0,languages=steam_languages(o,appid,w->game,&w->info,!r->appinfo_cached,cancel,&lang_source);
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
+#if PS5PCGL_STEAM_ONLINE
+    if(o->online_call){
+        rc=online_begin(o,w,r,&info,steamid,cancel);
+        if(rc)return online_fail(r,rc);
+        if(r->online&&profile_load(appid,p)<0)return online_fail(r,SO_IO);
+    }
+#endif
     unsigned files=0;int steam_api=0;
     if(collect_files(w,&files,&steam_api)) return fail(r,GAME_LAUNCH_E_NOT_INSTALLED,errno,I18N_MOD_LAUNCH_REASON_INCOMPLETE);
     int chosen=pe_select_launch(&w->info,w->files,files,64,&w->choice)==0;
@@ -1816,7 +1879,10 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     r->stub_variant=w->stub.variant;
     char orig[STORAGE_PATH_MAX+16];struct stat ost;
     int have_orig=exe[0]&&snprintf(orig,sizeof(orig),"%s" UNWRAP_ORIG,w->source)<(int)sizeof(orig)&&!lstat(orig,&ost)&&S_ISREG(ost.st_mode);
-    if(have_image&&w->stub.variant==STEAMSTUB_NONE&&have_orig) {
+    if(r->online){
+        /* Original program and Steam API, including Unity games previously swapped in place. */
+        p->unwrapped[0]=0;
+    }else if(have_image&&w->stub.variant==STEAMSTUB_NONE&&have_orig) {
         /* swapped in place by an earlier launch: the program is the SteamStub-free one; the stub details come from the original */
         copy_utf8(w->rel_copy,sizeof(w->rel_copy),exe);copy_utf8(w->copy,sizeof(w->copy),w->source);unwrapped=w->rel_copy;
         PeReader kept;
@@ -1887,7 +1953,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
     if(p->compat==GAME_COMPAT_UNSUPPORTED&&(p->overrides&GAME_OVERRIDE_COMPAT))
         return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_LAUNCH_REASON_USER_UNSUPPORTED);
-    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!denuvo_allowed(p,r->runtime_version)) {
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!(r->online&&p->reason==GAME_REASON_STEAMSTUB)&&!denuvo_allowed(p,r->runtime_version)) {
         int error=p->reason==GAME_REASON_STEAMSTUB?GAME_LAUNCH_E_DRM:p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:
                   GAME_LAUNCH_E_UNSUPPORTED;
         unsigned why=w->stub.reason?steamstub_reason_key(w->stub.reason):NO_REASON,note=p->compat_code.code;
@@ -1953,7 +2019,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     }
     /* 6. Steamworks layer (gbe_fork from the runtime package) */
     stage(o,r,GAME_LAUNCH_STAGE_STEAMWORKS);
-    if(steam_api) {
+    if(steam_api&&!r->online) {
         /* The runtime package ships gbe_fork in the shared bundle (APP_PATH_GBE/<tag>);
          * a runtime without a "gbe" tag keeps it in <runtime>/steamworks. */
         if(w->gbe[0]?app_paths_build(APP_PATH_GBE,0,w->gbe,w->emulator,sizeof(w->emulator)):join(w->emulator,sizeof(w->emulator),rt,"steamworks"))
@@ -2025,7 +2091,16 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         return fail(r,GAME_LAUNCH_E_PREFIX,error,error==EIO?I18N_MOD_LAUNCH_REASON_TEMPLATE_DAMAGED:NO_REASON);
     }
     if(windows_reset_finish(w->prefix)) return fail(r,GAME_LAUNCH_E_PREFIX,errno,NO_REASON);   /* 7'. "Reset Windows" (P3) */
-    steam2_standin(w,p);   /* 7'a. Steam2 stand-in for 32-bit Steam2-era games: best effort */
+#if PS5PCGL_STEAM_ONLINE
+    if(r->online){
+        char path[PATH],*data=NULL;size_t n=0;
+        if(join(path,sizeof(path),w->prefix,"drive_c/windows/syswow64/steam.dll"))return online_fail(r,SO_IO);
+        int ours=!runtime_read_file(path,STEAM2_LIMIT,&data,&n)&&n==STEAM2_STUB_SIZE&&!memcmp(data,steam2_stub_dll,n);
+        memory_free(data);
+        if(ours&&unlink(path))return online_fail(r,SO_IO);
+    }else if(steam_api&&(rc=online_export(steamid,appid,w->prefix,w->game,r->steam_client)))return online_fail(r,rc);
+#endif
+    if(!r->online)steam2_standin(w,p);   /* 7'a. Steam2 stand-in for 32-bit Steam2-era games: best effort */
     /* 7''. L2 (docs/STEAM_INSTALL_L2.md): the save folders Steam would create, and the steamapps path of the game. */
     if(o->cloud_folders) {
         unsigned made=0;
@@ -2033,7 +2108,8 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         else if(made) diag_emit(DIAG_RUNTIME_STAGE,DIAG_CLOUD_FOLDERS,(int)made);
     }
     w->steam_win[0]=0;
-    if(w->opts.steam_path!=INSTALL_STEAM_PATH_ON) diag_emit(DIAG_RUNTIME_STAGE,DIAG_STEAM_PATH,3);
+    if(r->online){ /* so_prepare owns the link and windows_dir. */ }
+    else if(w->opts.steam_path!=INSTALL_STEAM_PATH_ON) diag_emit(DIAG_RUNTIME_STAGE,DIAG_STEAM_PATH,3);
     else if(!w->info.install_dir[0]) diag_emit(DIAG_RUNTIME_STAGE,DIAG_STEAM_PATH,4);
     else {
         int sl=runtime_prefix_steam_link(w->prefix,w->info.install_dir,w->game,w->steam_win,sizeof(w->steam_win));
@@ -2041,7 +2117,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         else diag_emit(DIAG_RUNTIME_STAGE,DIAG_STEAM_PATH,sl?2:1);
     }
     /* Valve's steam_api finds gbe's steamclient through the prefix registry (no loader process). */
-    if(steam_api) {
+    if(steam_api&&!r->online) {
         char a[PATH],b[PATH];int rc2;
         if(r->steam_client) {
             if(runtime_windows_path(w->game,STEAMWORKS_CLIENT_DIR "/steamclient.dll",a,sizeof(a))||runtime_windows_path(w->game,STEAMWORKS_CLIENT_DIR "/steamclient64.dll",b,sizeof(b)))
@@ -2063,6 +2139,13 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     unsigned written=0;
     if(runtime_presets_install(r->caps,&written)) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PRESETS);
     if(build_spec(o,w,appid,r->caps,r)) return -1;
+#if PS5PCGL_STEAM_ONLINE
+    if(r->online){
+        w->online.launch.language=language;
+        rc=online_prepare(&w->online,o->context,o->online_call);
+        if(rc||cancelled(cancel))return online_fail(r,cancelled(cancel)?SO_CANCEL:rc);
+    }
+#endif
     dxvk_choice(o,w,r);   /* C37: DXVK 3.1.1 or the template's in the prefix (best effort) */
     int render=runtime_profile_render(&w->spec,r->caps,w->text,sizeof(w->text),NULL);
     if(render) {
@@ -3309,6 +3392,9 @@ int game_launch_prepare(const GameLaunchOps *ops,uint32_t appid,atomic_int *canc
     if(!w) return fail(report,GAME_LAUNCH_E_FAILED,ENOMEM,NO_REASON);
     pthread_mutex_lock(&game_lock);
     int rc=epic?prepare_epic_locked(ops,appid,cancel,report,w):gog?prepare_gog_locked(ops,appid,cancel,report,w):local?prepare_local_locked(ops,appid,cancel,report,w):prepare_locked(ops,appid,cancel,report,w),error=errno;
+#if PS5PCGL_STEAM_ONLINE
+    if(rc&&report->online&&online_forget(appid,w->game))online_fail(report,SO_IO);
+#endif
     pthread_mutex_unlock(&game_lock);
     if(epic||gog) work_wipe(w); else memset(&w->info,0,sizeof(w->info));
     memory_free(w);
@@ -3334,6 +3420,18 @@ static void playtime_start(void *context,const char *session)
         else ctx->opened=1;}
 }
 
+#if PS5PCGL_STEAM_ONLINE
+static void abandon_locked(const GameLaunchOps *o,uint32_t app)
+{
+    char game[STORAGE_PATH_MAX];
+    if(!game_id_steam_appid(app))return;
+    (void)online_forget(app,o&&o->locate&&!o->locate(o->context,app,game,sizeof(game))?game:NULL);
+}
+void game_launch_abandon(const GameLaunchOps *o,uint32_t app)
+{
+    pthread_mutex_lock(&game_lock);abandon_locked(o,app);pthread_mutex_unlock(&game_lock);
+}
+#endif
 int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const GameLaunchReport *prepared,GameLaunchReport *r)
 {
     if(!r){errno=EINVAL;return -1;}
@@ -3343,6 +3441,9 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     int epic=GAME_ID_PROVIDER(appid)==PROVIDER_EPIC&&game_id_valid(appid),local=GAME_ID_PROVIDER(appid)==PROVIDER_LOCAL&&game_id_valid(appid),
         gog=GAME_ID_PROVIDER(appid)==PROVIDER_GOG&&game_id_valid(appid);
     if(!game_id_steam_appid(appid)&&!(epic&&o->epic_session)&&!(local&&o->local_info)&&!gog) return fail(r,GAME_LAUNCH_E_UNAVAILABLE,ENOTSUP,FOREIGN_PROVIDER);
+#if PS5PCGL_STEAM_ONLINE
+    if(prepared&&prepared->online&&(!o->backend||app_paths_prefix_safe(appid)))game_launch_abandon(o,appid);
+#endif
     if(!o->backend) return fail(r,GAME_LAUNCH_E_UNAVAILABLE,ENOSYS,NO_REASON);
     if(app_paths_prefix_safe(appid))return fail(r,GAME_LAUNCH_E_PREFIX,errno,I18N_MOD_LAUNCH_REASON_SAVES);
     Work *w=NULL;
@@ -3383,7 +3484,13 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     request.appid=appid;request.origin=origin;memcpy(request.profile_sha256,r->profile_sha256,sizeof(request.profile_sha256));
     /* Steam presence: the payload keeps the account "in game" while our app is closed (docs/PLAYTIME.md section 2). */
     int presence=0;
-    if(!epic&&!local&&!gog&&o->presence){
+#if PS5PCGL_STEAM_ONLINE
+    if(prepared&&prepared->online){
+        r->online=1;
+        if(online_warning()||!o->steamid||!online_pending(appid,o->steamid(o->context))){online_fail(r,SO_AUTH);goto done;}
+    }
+#endif
+    if(!epic&&!local&&!gog&&!r->online&&o->presence){
         if(o->steamid&&o->steamid(o->context)){presence=!o->presence(o->context,appid);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,presence?PRESENCE_APP_STARTED:0);}
         else diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_NO_SESSION);
     }
@@ -3398,6 +3505,9 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_STARTED,origin);
     rc=0;
 done:{int error=errno;
+#if PS5PCGL_STEAM_ONLINE
+    if(rc&&prepared&&prepared->online){abandon_locked(o,appid);if(online_warning())online_fail(r,SO_IO);}
+#endif
     if(epic&&rc) (void)epic_scrub(appid);   /* not started: the exchange code leaves the .profile now */
     if(w){work_wipe(w);memory_free(w);}
     pthread_mutex_unlock(&game_lock);errno=error;}
@@ -3601,6 +3711,9 @@ int game_launch_reset_windows(uint32_t appid)
     if(!game_id_valid(appid)){errno=EINVAL;return -1;}
     if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))) return -1;
     pthread_mutex_lock(&game_lock);   /* never while this game's launch is being prepared */
+#if PS5PCGL_STEAM_ONLINE
+    if(online_forget(appid,NULL)){pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
+#endif
     int rc=prefix_reset_begin(prefix),error=errno;
     pthread_mutex_unlock(&game_lock);
     if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_WINDOWS_RESET,error);
@@ -3612,6 +3725,12 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     if(console_model)*console_model=0;
     if(changes)*changes=0;
     if(!j||!j->appid){errno=EINVAL;return -1;}
+#if PS5PCGL_STEAM_ONLINE
+    if(game_id_steam_appid(j->appid)){
+        if(session&&session->online_failure)(void)online_forget(j->appid,NULL);
+        online_startup();
+    }
+#endif
     Finished f={j,j->state==RUNTIME_STATE_FAILED?RUNTIME_OUTCOME_START_FAILED:j->outcome};
     pthread_mutex_lock(&game_lock);
     if(game_id_valid(j->appid)) session_reason_note(j,session,f.outcome,console_model);   /* P1: before the Epic scrub rewrites the session log */
@@ -3630,6 +3749,10 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     if(!rc) diag_emit(DIAG_RUNTIME_STAGE,DIAG_FINISHED,f.outcome>=0&&f.outcome<RUNTIME_OUTCOME_COUNT?f.outcome:0);
     /* The launcher's game, handed over (Wine 1069): the next start runs it directly. */
     {Handoff h;int hr=handoff_read(j->appid,&h);
+#if PS5PCGL_STEAM_ONLINE
+     /* Never import a launcher command line from an authenticated online game. */
+     if(online_recent(j->appid)){memset(&h,0,sizeof(h));hr=0;}
+#endif
      if(hr==1){uint8_t saved=0;HandoffMerge merge={&h,&saved};
               if(profile_update(j->appid,merge_handoff,&merge,NULL))diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,2);
               else{diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_ACCEPTED);
@@ -3803,6 +3926,38 @@ static void merge_release(GameProfile *p,const void *ctx)
     if(p->drm==GAME_DRM_STEAMSTUB_UNWRAPPED) p->drm=GAME_DRM_STEAMSTUB;
     if(p->detected.drm==GAME_DRM_STEAMSTUB_UNWRAPPED) p->detected.drm=GAME_DRM_STEAMSTUB;
 }
+#if PS5PCGL_STEAM_ONLINE
+/* The caller holds game_lock. Recovery must succeed before scanning or submitting a handoff. */
+int game_online_originals(uint32_t app,const char *game)
+{
+    GameProfile *p=memory_calloc(1,sizeof(*p));if(!p)return SO_LIMIT;
+    int rc=profile_load(app,p)<0?SO_IO:0;
+    char path[PATH],orig[PATH+16],side[PATH];struct stat st;
+    if(!rc&&p->unwrapped[0]&&ends_ci(p->unwrapped,".ps5steam.exe")){
+        if((steamstub_unwrapped_path(p->executable,side,sizeof(side))||strcmp(side,p->unwrapped))&&
+           (!p->detected_valid||steamstub_unwrapped_path(p->detected.executable,side,sizeof(side))||strcmp(side,p->unwrapped)))rc=SO_CONFLICT;
+        else if(join(path,sizeof(path),game,p->unwrapped)||(unlink(path)&&errno!=ENOENT))rc=SO_IO;
+    }
+    const char *exe=p->unwrapped[0]&&!ends_ci(p->unwrapped,".ps5steam.exe")?p->unwrapped:p->executable;
+    if(!rc&&exe[0]){
+        if(join(path,sizeof(path),game,exe)||snprintf(orig,sizeof(orig),"%s" UNWRAP_ORIG,path)>=(int)sizeof(orig))rc=SO_LIMIT;
+        else if(!lstat(orig,&st)){
+            if(!S_ISREG(st.st_mode)||rename(orig,path))rc=SO_IO;
+        }else if(errno!=ENOENT||exe==p->unwrapped)rc=SO_IO;
+    }
+    if(!rc&&p->unwrapped[0]&&profile_update(app,merge_release,NULL,NULL))rc=SO_IO;
+    memory_free(p);
+    SteamworksResult sr;
+    if(!rc&&steamworks_restore(game,NULL,&sr))rc=SO_CONFLICT;
+    return rc;
+}
+void game_online_menu(OnlineTask *t,void *context,OnlineCall call)
+{
+    pthread_mutex_lock(&game_lock);
+    online_menu(t,context,call);
+    pthread_mutex_unlock(&game_lock);
+}
+#endif
 /* Remove the SteamStub-free copy named in the profile (licence-bound, rebuilt by the next launch). */
 static void drop_copy(uint32_t appid,const char *game_dir)
 {
@@ -3847,6 +4002,11 @@ int game_launch_release(void *ctx,uint32_t appid,const char *game_dir,int reason
     if(!appid||!game_dir||!game_dir[0]) return 0;
     pthread_mutex_lock(&game_lock);
     SteamworksResult sr;memset(&sr,0,sizeof(sr));
+#if PS5PCGL_STEAM_ONLINE
+    if(game_id_steam_appid(appid)&&online_forget(appid,game_dir)){
+        pthread_mutex_unlock(&game_lock);errno=EIO;return -1;
+    }
+#endif
     int s=steamworks_restore(game_dir,NULL,&sr);
     if(s) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RELEASE_FAILED,s);
     drop_copy(appid,game_dir);
@@ -3870,6 +4030,9 @@ static int purge(const GameLaunchOps *o,uint32_t appid,GameDataResult *r)
 {
     if(!game_id_valid(appid)){errno=EINVAL;if(r)memset(r,0,sizeof(*r));return -1;}
     pthread_mutex_lock(&game_lock);   /* never while this game's launch is being prepared */
+#if PS5PCGL_STEAM_ONLINE
+    if(online_forget(appid,NULL)){if(r)memset(r,0,sizeof(*r));pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
+#endif
     int rc=game_data_purge(appid,r),error=errno;
     (void)session_reason_memfix_forget(appid);   /* 1.4.5: the profile with the memory fix is gone - its answer goes too */
     {char prefix[PATH];if(!app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))&&prefix_reset_discard(prefix))
@@ -3886,6 +4049,9 @@ void game_launch_forget(void *ctx,uint32_t appid,const char *game_dir)
     if(!appid||!game_dir||!game_dir[0]) return;
     pthread_mutex_lock(&game_lock);
     SteamworksResult sr;memset(&sr,0,sizeof(sr));
+#if PS5PCGL_STEAM_ONLINE
+    (void)online_forget(appid,game_dir);
+#endif
     int s=steamworks_forget(game_dir,&sr);
     if(s) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RELEASE_FAILED,s);
     drop_copy(appid,game_dir);

@@ -80,7 +80,9 @@ CAPABILITIES = ("return", "exit", "stick_keys", "dualsense", "menu", "library128
                 # a game starts run as processes of their own (pw_child.elf through elfldr); app bit 29
                 "child_processes",
                 # .40: [hud] size = 3 and [stall] text_hint. Separate flags in the app.
-                "hud_xl", "stall_hint", "pad_switch")
+                "hud_xl", "stall_hint", "pad_switch",
+                # .45: 0164 (Wine 1307), 0165 (required Steam host). Separate flags in RuntimeInfo.
+                "debug_registers", "steam_online")
 # src/runtime_prospero.c safe_relative: printable ASCII minus \ : * ? " < > |
 PATH_CHARS = re.compile(r'^[^\x00-\x1f\x7f-\U0010ffff\\:*?"<>|]+$')
 VERSION_CHARS = re.compile(r"^[A-Za-z0-9._+-]+$")

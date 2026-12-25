@@ -804,3 +804,7 @@ gry”) w `<prywatny korzeń>/presets/presets.bin`; gry używające presetu dost
 - (2026-10-25) „Synchronizacja Steam Cloud” (rekord v4, wiersz huba „Profil gry”, ←/→ albo ✕): wyłączenie pomija oba
   kroki Cloud uruchomienia; opis i komunikaty ekranów w [STEAM_CLOUD.md](STEAM_CLOUD.md). Test
   `tests/test_game_profile.py::test_version_4_record_carries_the_cloud_switch_and_default_on_keeps_the_lower_versions`.
+
+## Steam Online 1.5.0
+
+[Steam Online](STEAM_ONLINE.md) zapisuje tryb, widoczność i zgodę dla kafelka PS5 oddzielnie dla każdego konta i gry. Domyślnie gra działa offline. Import profilu i kopie ustawień nie przenoszą tych wyborów. Start online używa oryginalnego EXE i Steam API. Pomocnik zajmuje cztery wpisy środowiska. CEG wymaga piątego, `PW_DEBUG_REGS=1`. Usuń sprzeczne wpisy przed uruchomieniem. Gra zachowuje prefiks i zapisy.

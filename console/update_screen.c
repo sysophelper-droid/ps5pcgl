@@ -32,7 +32,7 @@
 #define INSTALL_ROOT "/data/homebrew"
 #endif
 #define APP_PATH INSTALL_ROOT "/PPSA99587"
-#define MAX_FILES 10   /* one backup digit per file (backup_name): at most 10 */
+#define MAX_FILES 12
 #define MAX_DIRS 8
 typedef struct { char reserved[45]; char message[3075]; } notification_request;
 int sceKernelSendNotificationRequest(int,notification_request *,size_t,int);
@@ -140,9 +140,10 @@ static int absent(const char *path)
 static int backup_name(const char *name)
 {
     const char *prefix=".ps5steam-old-";size_t n=strlen(prefix);
-    if(strncmp(name,prefix,n)||strlen(name)!=n+14)return 0;
+    if(strncmp(name,prefix,n)||(strlen(name)!=n+14&&strlen(name)!=n+15))return 0;
     for(unsigned i=0;i<12;++i){char c=name[n+i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')))return 0;}
-    return name[n+12]=='-'&&name[n+13]>='0'&&name[n+13]<'0'+MAX_FILES;
+    if(name[n+12]!='-'||name[n+13]<'0'||name[n+13]>'9')return 0;
+    return !name[n+14]||(name[n+13]=='1'&&name[n+14]>='0'&&name[n+14]<'0'+MAX_FILES-10);
 }
 static int prune_backups(void)
 {

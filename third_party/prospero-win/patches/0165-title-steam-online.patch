@@ -1,0 +1,735 @@
+From f5a11366e6c507b3e7e8552ff02cda7d70640f63 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 25 Dec 2026 04:27:17 +0100
+Subject: [PATCH] title: require the Steam host handshake and poll its
+ notification channel
+
+pw_helper_channel and pw_helper_notify ported from leolobato/prospero-win e15fc3af1137f73b37e7a31295a000df5733fd24 (LGPL-2.1-or-later). Other helper profiles keep their optional semantics.
+---
+ native/pw_children_helper.c     |  10 ++-
+ native/pw_children_helper.h     |   9 ++-
+ native/pw_children_ps5.c        |   5 ++
+ native/pw_children_ps5.h        |   1 +
+ native/pw_helper_channel.c      |  82 ++++++++++++++++++++++
+ native/pw_helper_channel.h      |  60 ++++++++++++++++
+ native/pw_helper_notify.c       |  94 +++++++++++++++++++++++++
+ native/pw_helper_notify.h       |  34 +++++++++
+ native/pw_online.c              | 120 ++++++++++++++++++++++++++++++++
+ native/pw_online.h              |  24 +++++++
+ native/wine64_main.c            |  33 ++++++++-
+ tests/test_pw_children_helper.c |  21 +++++-
+ tools/build_native.sh           |   1 +
+ 13 files changed, 485 insertions(+), 9 deletions(-)
+ create mode 100644 native/pw_helper_channel.c
+ create mode 100644 native/pw_helper_channel.h
+ create mode 100644 native/pw_helper_notify.c
+ create mode 100644 native/pw_helper_notify.h
+ create mode 100644 native/pw_online.c
+ create mode 100644 native/pw_online.h
+
+diff --git a/native/pw_children_helper.c b/native/pw_children_helper.c
+index 626c4c7..1eb7de4 100644
+--- a/native/pw_children_helper.c
++++ b/native/pw_children_helper.c
+@@ -127,6 +127,7 @@ const char *pw_helper_status_name(int status)
+     case PW_HELPER_NO_SERVER: return "no_server";
+     case PW_HELPER_NO_ENV: return "no_env";
+     case PW_HELPER_NO_START: return "no_start";
++    case PW_HELPER_EXITED: return "exited";
+     case PW_HELPER_BAD_PATH: return "bad_path";
+     default: return "unknown";
+     }
+@@ -141,6 +142,12 @@ static int ready_says(const char *text, long n)
+     return 0;
+ }
+ 
++/* Only the dedicated Steam handoff requires a running helper. */
++int pw_helper_required_failed(const PwHelperConfig *config, int status)
++{
++    return status != PW_HELPER_READY && !strcmp(config->ready, "C:\\ps5pcgl\\steam-host.ready");
++}
++
+ static int finish(const PwHelperConfig *config, const PwHelperOps *ops, PwHelperResult *result, int status)
+ {
+     char line[192];
+@@ -202,8 +209,9 @@ int pw_helper_start(const PwHelperConfig *config, char *const *environ, const Pw
+         uint64_t now = ops->now_ms(ops->ctx);
+         int says = n > 0 ? ready_says(text, n) : 0;
+         result->waited_ms = (unsigned int)(now - start > limit ? limit : now - start);
+-        if (says == 1) return finish(config, ops, result, PW_HELPER_READY);
+         if (says == 2) return finish(config, ops, result, PW_HELPER_REPORTED_FAILED);
++        if (ops->alive && !ops->alive(ops->ctx, pid)) return finish(config, ops, result, PW_HELPER_EXITED);
++        if (says == 1) return finish(config, ops, result, PW_HELPER_READY);
+         if (now - start >= limit) return finish(config, ops, result, PW_HELPER_LATE);
+         ops->sleep_ms(ops->ctx, PW_HELPER_POLL_MS);
+     }
+diff --git a/native/pw_children_helper.h b/native/pw_children_helper.h
+index 51e5f27..3eec863 100644
+--- a/native/pw_children_helper.h
++++ b/native/pw_children_helper.h
+@@ -22,8 +22,8 @@
+  * Without PW_HELPER_READY the game goes on once the helper's Wine runs
+  * (READY of the loader); with it the title also waits, at most <seconds>
+  * (1..120, default 30), for the helper to write that file: "ok..." = ready,
+- * "failed..." = the helper gave up. In every case the game starts: a helper
+- * that cannot start, fails or is late only costs the wait. A file left from
++ * "failed..." = the helper gave up. The Steam host's dedicated readiness path requires
++ * success. Other helpers remain optional. A file left from
+  * an earlier start is removed first.
+  *
+  * Runs on Wine's main thread in the server-connected hook (Wine patch 1157),
+@@ -89,9 +89,10 @@ typedef struct PwHelperOps {
+     uint64_t (*now_ms)(void *ctx);
+     void (*sleep_ms)(void *ctx, unsigned int ms);
+     void (*log)(void *ctx, const char *line);
++    int (*alive)(void *ctx, int pid); /* 0 gone or zombie, -1 unknown */
+ } PwHelperOps;
+ 
+-/* Start outcomes (the log's status=; the game starts in every case). */
++/* Start outcomes (the log's status=). */
+ enum {
+     PW_HELPER_READY = 0,            /* the ready file said ok */
+     PW_HELPER_STARTED = 1,          /* running; no ready file was asked for */
+@@ -102,8 +103,10 @@ enum {
+     PW_HELPER_NO_ENV = 6,           /* the environment does not fit */
+     PW_HELPER_NO_START = 7,         /* the start failed (pw_children_run logged the step) */
+     PW_HELPER_BAD_PATH = 8,         /* a path did not map */
++    PW_HELPER_EXITED = 9,           /* helper died before readiness */
+ };
+ const char *pw_helper_status_name(int status);
++int pw_helper_required_failed(const PwHelperConfig *config, int status);
+ 
+ typedef struct PwHelperResult {
+     int status;
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 016a30a..38d5f26 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -168,6 +168,11 @@ static int alive_op(void *ctx, pid_t pid)
+     return signalled;
+ }
+ 
++int pw_children_ps5_alive(void *ctx, int pid)
++{
++    return alive_op(ctx, pid);
++}
++
+ /* Runtime .31: the section probe's object, made as Wine's server makes an anonymous section's (server/mapping.c). */
+ static int shm_anon_op(void *ctx, size_t bytes)
+ {
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index f19c799..d9fb670 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -32,6 +32,7 @@ typedef struct PwChildrenPs5 {
+  * started programs, as before). */
+ int pw_children_ps5_start(const PwChildrenPs5 *config);
+ int pw_children_ps5_started(void);
++int pw_children_ps5_alive(void *ctx, int pid);
+ 
+ /* Runtime .29: the spawn function ntdll and the profile's helper get - a slice of the title's direct-memory reserve
+  * goes back to the pool, then pw_children_run_spawn (the pid, or -1 with errno); a failed start takes it again. */
+diff --git a/native/pw_helper_channel.c b/native/pw_helper_channel.c
+new file mode 100644
+index 0000000..c4b089d
+--- /dev/null
++++ b/native/pw_helper_channel.c
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_helper_channel.h"
++
++#include <string.h>
++
++/* Decimal digits at text[*at, length) up to max: 1 with *value and *at past
++ * them, 0 when there are none or the number is above max. */
++static int number(const char *text, size_t length, size_t *at, uint64_t max, uint64_t *value)
++{
++    const size_t start = *at;
++    uint64_t v = 0;
++
++    while (*at < length && text[*at] >= '0' && text[*at] <= '9') {
++        const unsigned digit = (unsigned)(text[*at] - '0');
++
++        if (v > (max - digit) / 10u) return 0;
++        v = v * 10u + digit;
++        (*at)++;
++    }
++    if (*at == start) return 0;
++    *value = v;
++    return 1;
++}
++
++int pw_helper_question_parse(const char *text, size_t length, PwHelperQuestion *question)
++{
++    size_t end = 0, at = 0, n = 0;
++    uint64_t id = 0, seconds = 0;
++    int visible = 0;
++
++    memset(question, 0, sizeof(*question));
++    while (end < length && text[end] != '\n' && text[end] != '\r') end++;
++    if (!number(text, end, &at, UINT64_MAX, &id) || !id || at >= end || text[at] != ' ') return 0;
++    at++;
++    if (!number(text, end, &at, PW_HELPER_QUESTION_MAX_SECONDS, &seconds) || !seconds || at >= end || text[at] != ' ')
++        return 0;
++    for (at++; at < end && n + 1 < sizeof(question->text); at++) {
++        const char c = (unsigned char)text[at] < 0x20u || text[at] == 0x7f ? ' ' : text[at];
++
++        visible |= c != ' ';
++        question->text[n++] = c;
++    }
++    if (!visible) {
++        memset(question, 0, sizeof(*question));
++        return 0;
++    }
++    question->id = id;
++    question->seconds = (uint32_t)seconds;
++    return 1;
++}
++
++void pw_helper_answer_text(uint64_t id, int accepted, char *out, size_t size)
++{
++    /* The id in decimal, a space and the word; cut to size as snprintf cut
++     * it. No stdio: this is core code. */
++    char text[20 + 1 + 8 + 1 + 1], digits[20];
++    const char *word = accepted ? "accepted" : "expired";
++    size_t used = 0, count = 0, length;
++
++    if (!out || !size) return;
++    do { digits[count++] = (char)('0' + id % 10); id /= 10; } while (id);
++    while (count) text[used++] = digits[--count];
++    text[used++] = ' ';
++    length = strlen(word);
++    memcpy(text + used, word, length);
++    used += length;
++    text[used++] = '\n';
++    if (used >= size) used = size - 1;
++    memcpy(out, text, used);
++    out[used] = 0;
++}
++
++int pw_helper_say_allowed(PwHelperSayLimit *limit, uint64_t now_ms)
++{
++    uint64_t *oldest = &limit->sent[limit->next % PW_HELPER_SAY_BURST];
++    const uint64_t stamp = now_ms + 1u;   /* 0 is a slot never used */
++
++    if (*oldest && stamp - *oldest < PW_HELPER_SAY_WINDOW_MS) return 0;
++    *oldest = stamp;
++    limit->next = (limit->next + 1u) % PW_HELPER_SAY_BURST;
++    return 1;
++}
+diff --git a/native/pw_helper_channel.h b/native/pw_helper_channel.h
+new file mode 100644
+index 0000000..570c7fe
+--- /dev/null
++++ b/native/pw_helper_channel.h
+@@ -0,0 +1,60 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_HELPER_CHANNEL_H
++#define PW_HELPER_CHANNEL_H
++/*
++ * How a [helper]'s program reaches the player while the game runs
++ * (native/pw_helper_ps5.c), through files beside its ready file. The title
++ * makes them as the helper starts and the game runs, so the program learns
++ * what the title can do from which of them are there:
++ *
++ *   <ready>.say     There, empty, when the title shows the program's
++ *                   messages. The program adds lines; the title shows each
++ *                   whole line as a notification, at most PW_HELPER_SAY_BURST
++ *                   in any PW_HELPER_SAY_WINDOW_MS, and drops the rest.
++ *   <ready>.answer  There, empty, once the title can also ask the player.
++ *                   The program asks by writing <ready>.ask whole (another
++ *                   name first, then a rename): one line,
++ *                   "<id> <seconds> <text>". The title shows the text and,
++ *                   for that many seconds, takes L3+R3 as the answer
++ *                   (src/pw_invite_prompt.h). It then writes "<id> accepted"
++ *                   or "<id> expired" to <ready>.answer the same way. A
++ *                   question with a new id replaces an open one, which gets
++ *                   no answer.
++ *
++ * The title removes <ready>.ask and <ready>.answer as the helper starts, so
++ * an answer never belongs to an earlier run. Nothing here knows which helper
++ * runs.
++ */
++#include <stddef.h>
++#include <stdint.h>
++
++#include "pw_helper_notify.h"
++
++enum { PW_HELPER_SAY_BURST = 4, PW_HELPER_QUESTION_MAX_SECONDS = 60 };
++#define PW_HELPER_SAY_WINDOW_MS 10000u
++
++typedef struct PwHelperQuestion {
++    uint64_t id;                        /* above 0 */
++    uint32_t seconds;                   /* 1 to PW_HELPER_QUESTION_MAX_SECONDS */
++    char text[PW_HELPER_NOTIFY_TEXT];
++} PwHelperQuestion;
++
++/* The question file's first line: 1 with *question filled when it is
++ * "<id> <seconds> <text>" with an id above 0, 1 to
++ * PW_HELPER_QUESTION_MAX_SECONDS seconds and some text (control characters
++ * show as spaces, a long one is cut); 0 and an empty question otherwise. */
++int pw_helper_question_parse(const char *text, size_t length, PwHelperQuestion *question);
++
++/* The answer file's text: "<id> accepted\n" or "<id> expired\n". */
++void pw_helper_answer_text(uint64_t id, int accepted, char *out, size_t size);
++
++/* Whether one more message (or question) may show at now_ms, a steady
++ * clock: at most PW_HELPER_SAY_BURST in any PW_HELPER_SAY_WINDOW_MS. One that
++ * may is counted. */
++typedef struct PwHelperSayLimit {
++    uint64_t sent[PW_HELPER_SAY_BURST];
++    unsigned next;
++} PwHelperSayLimit;
++int pw_helper_say_allowed(PwHelperSayLimit *limit, uint64_t now_ms);
++
++#endif
+diff --git a/native/pw_helper_notify.c b/native/pw_helper_notify.c
+new file mode 100644
+index 0000000..3d951cf
+--- /dev/null
++++ b/native/pw_helper_notify.c
+@@ -0,0 +1,94 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#include "pw_helper_notify.h"
++
++#include <string.h>
++
++/* Adds text to out (NUL-terminated, size bytes), cut to fit. */
++static void append(char *out, size_t size, const char *text)
++{
++    size_t n = strlen(out);
++
++    while (*text && n + 1 < size) out[n++] = *text++;
++    out[n] = 0;
++}
++
++static void copy_clean(char *out, size_t size, const char *text, size_t length)
++{
++    size_t n = 0;
++
++    if (!size) return;
++    for (size_t i = 0; i < length && text[i] && n + 1 < size; i++)
++        out[n++] = (unsigned char)text[i] < 0x20u || text[i] == 0x7f ? ' ' : text[i];
++    out[n] = 0;
++}
++
++void pw_helper_display_name(const char *program, char *out, size_t size)
++{
++    const char *base = program ? program : "";
++    const char *dot;
++    size_t length;
++
++    if (!size) return;
++    for (const char *at = base; *at; at++)
++        if (*at == '\\' || *at == '/') base = at + 1;
++    dot = strrchr(base, '.');
++    length = dot && dot != base ? (size_t)(dot - base) : strlen(base);
++    copy_clean(out, size, base, length);
++    if (!out[0]) {
++        append(out, size, "The helper");
++        return;
++    }
++    if (out[0] >= 'a' && out[0] <= 'z') out[0] = (char)(out[0] - 'a' + 'A');
++}
++
++void pw_helper_failure_text(const char *name, const char *reason, char *out, size_t size)
++{
++    char clean[PW_HELPER_NOTIFY_TEXT];
++
++    if (!size) return;
++    copy_clean(clean, sizeof(clean), reason ? reason : "", reason ? strlen(reason) : 0);
++    out[0] = 0;
++    append(out, size, name);
++    append(out, size, " didn't start");
++    if (clean[0]) {
++        size_t n = strlen(clean);
++
++        while (n && (clean[n - 1] == ' ' || clean[n - 1] == '.')) clean[--n] = 0;
++        append(out, size, ": ");
++        append(out, size, clean);
++    }
++    append(out, size, ".");
++    /* A reason of more than one sentence carries its own advice. */
++    if (!strstr(clean, ". ")) append(out, size, " Close the game and try again.");
++}
++
++int pw_helper_ready_failed(const char *text, size_t length, char *reason, size_t size)
++{
++    size_t end = 0;
++
++    if (size) reason[0] = 0;
++    while (end < length && text[end] != '\n' && text[end] != '\r') end++;
++    if (end < 6 || memcmp(text, "failed", 6) != 0 || (end > 6 && text[6] != ' ')) return 0;
++    if (end > 7) copy_clean(reason, size, text + 7, end - 7);
++    return 1;
++}
++
++int pw_helper_next_line(const char *buffer, size_t used, size_t *at, char *out, size_t size)
++{
++    while (*at < used) {
++        const char *end = memchr(buffer + *at, '\n', used - *at);
++        size_t length;
++
++        if (!end) return 0;
++        length = (size_t)(end - (buffer + *at));
++        if (length && buffer[*at + length - 1] == '\r') length--;
++        if (!length) {
++            *at = (size_t)(end - buffer) + 1;
++            continue;
++        }
++        copy_clean(out, size, buffer + *at, length);
++        *at = (size_t)(end - buffer) + 1;
++        return 1;
++    }
++    return 0;
++}
+diff --git a/native/pw_helper_notify.h b/native/pw_helper_notify.h
+new file mode 100644
+index 0000000..2b5c427
+--- /dev/null
++++ b/native/pw_helper_notify.h
+@@ -0,0 +1,34 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_HELPER_NOTIFY_H
++#define PW_HELPER_NOTIFY_H
++/*
++ * What the title shows about its [helper] while the game waits for it
++ * (native/pw_helper_ps5.c): the program's start, step by step, when a notify
++ * file is beside its ready file, and why it did not get ready, always. The
++ * text names the helper by its program, so nothing here knows which helper
++ * runs.
++ */
++#include <stddef.h>
++
++enum { PW_HELPER_NOTIFY_NAME = 64, PW_HELPER_NOTIFY_TEXT = 256 };
++
++/* The helper's name for the player: its program's file name without the
++ * extension, the first letter upper case ("Z:\\a\\steam.exe" -> "Steam").
++ * "The helper" when the program has no usable name. */
++void pw_helper_display_name(const char *program, char *out, size_t size);
++
++/* "<name> didn't start: <reason>. Close the game and try again." A reason of
++ * more than one sentence ("No sign-in. Sign in first") ends the text instead
++ * of the advice. Control characters in reason show as spaces. */
++void pw_helper_failure_text(const char *name, const char *reason, char *out, size_t size);
++
++/* A ready file's first line: 1 and its reason when it is "failed <reason>",
++ * 0 for anything else (the program is ready). */
++int pw_helper_ready_failed(const char *text, size_t length, char *reason, size_t size);
++
++/* The next complete line ('\n'-terminated) in buffer[*at, used): 1 with the
++ * line in out (without its line end, cut to fit) and *at past it; 0 when no
++ * whole line is left. Empty lines are skipped. */
++int pw_helper_next_line(const char *buffer, size_t used, size_t *at, char *out, size_t size);
++
++#endif
+diff --git a/native/pw_online.c b/native/pw_online.c
+new file mode 100644
+index 0000000..cc5c956
+--- /dev/null
++++ b/native/pw_online.c
+@@ -0,0 +1,120 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* PS5 PC Game Launcher. Companion to the existing PW_HELPER in the title. */
++#include "pw_online.h"
++#include <errno.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#define BASE "steam-host.ready."
++#define TMP ".steam-host.ready.answer.new"
++static int make(int dir,const char *name,const char *data)
++{
++    int fd=openat(dir,name,O_NOFOLLOW|O_WRONLY|O_EXCL|O_CREAT,0600);
++    if(fd<0)return -1;
++    size_t n=strlen(data);
++    int ok=!n||write(fd,data,n)==(ssize_t)n;
++    if(close(fd)||!ok){unlinkat(dir,name,0);return -1;}
++    return 0;
++}
++static void reset(int dir)
++{
++    const char *names[]={BASE "ask",BASE "ask.tmp",BASE "answer",BASE "say",TMP};
++    for(size_t i=0;i<sizeof(names)/sizeof(names[0]);++i)unlinkat(dir,names[i],0);
++}
++static void close_channel(PwOnline *s)
++{
++    if(s->fd>=0){reset(s->fd);close(s->fd);s->fd=-1;}
++}
++static int begin_locked(PwOnline *s,const char *prefix)
++{
++    close_channel(s);
++    s->pressed=1;s->next=s->seen=s->open=s->until=s->offset=0;
++    s->limit=(PwHelperSayLimit){0};
++    if(!prefix||*prefix!='/')return -1;
++    int p=openat(AT_FDCWD,prefix,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(p<0)return -1;
++    int c=openat(p,"drive_c",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(p);if(c<0)return -1;
++    s->fd=openat(c,"ps5pcgl",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(c);
++    if(s->fd<0)return -1;
++    reset(s->fd);
++    if(unlinkat(s->fd,"steam-host.ready",0)&&errno!=ENOENT){close_channel(s);return -1;}
++    if(make(s->fd,BASE "say","")||make(s->fd,BASE "answer","")){close_channel(s);return -1;}
++    return 0;
++}
++int pw_online_begin(PwOnline *s,const char *prefix)
++{
++    if(!s)return -1;
++    pthread_mutex_lock(&s->lock);
++    int rc=begin_locked(s,prefix);
++    pthread_mutex_unlock(&s->lock);
++    return rc;
++}
++static size_t read_text(int dir,const char *name,size_t offset,char *text,size_t cap)
++{
++    int fd=openat(dir,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW);if(fd<0)return 0;
++    struct stat st;ssize_t n=0;
++    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_nlink<=1&&st.st_size<=1048576)
++        n=pread(fd,text,cap,(off_t)offset);
++    close(fd);return n>0?(size_t)n:0;
++}
++static size_t response(PwOnline *s,char *buf,size_t cap)
++{
++    if(!s)return 0;
++    pthread_mutex_lock(&s->lock);
++    size_t n=s->fd<0?0:read_text(s->fd,"steam-host.ready",0,buf,cap);
++    pthread_mutex_unlock(&s->lock);
++    return n;
++}
++int pw_online_ready(PwOnline *s,int helper_status)
++{
++    char buf[4];
++    return !helper_status&&response(s,buf,sizeof(buf))==3&&!memcmp(buf,"ok\n",3);
++}
++int pw_online_error(PwOnline *s)
++{
++    char buf[11];
++    if(response(s,buf,sizeof(buf))!=10||memcmp(buf,"failed ",7)||buf[9]!='\n'||
++       buf[7]<'0'||buf[7]>'1'||buf[8]<'0'||buf[8]>'9')return 0;
++    int code=(buf[7]-'0')*10+buf[8]-'0';
++    return code<=13?code:0;
++}
++static void poll_locked(PwOnline *s,uint64_t now,int both,int (*notify)(const char *))
++{
++    if(!s||s->fd<0||!notify)return;
++    int edge=both&&!s->pressed;s->pressed=!!both;
++    if(now>=s->next){
++        s->next=now+200;
++        char buf[1024],line[PW_HELPER_NOTIFY_TEXT];size_t at=0;
++        size_t n=read_text(s->fd,BASE "ask",0,buf,sizeof(buf));
++        PwHelperQuestion q;
++        if(n&&pw_helper_question_parse(buf,n,&q)&&q.id>s->seen){
++            s->seen=q.id;s->open=0;edge=0;
++            if(pw_helper_say_allowed(&s->limit,now)&&notify(q.text)==0){
++                s->open=q.id;s->until=now+1000u*q.seconds;
++            }
++        }
++        n=read_text(s->fd,BASE "say",s->offset,buf,sizeof(buf));
++        while(pw_helper_next_line(buf,n,&at,line,sizeof(line)))
++            if(pw_helper_say_allowed(&s->limit,now))notify(line);
++        s->offset+=at?at:(n==sizeof(buf)?n:0);
++    }
++    if(s->open&&(now>=s->until||edge)){
++        char answer[48];pw_helper_answer_text(s->open,edge&&now<s->until,answer,sizeof(answer));
++        if(!make(s->fd,TMP,answer))renameat(s->fd,TMP,s->fd,BASE "answer");
++        s->open=0;
++    }
++}
++void pw_online_poll(PwOnline *s,uint64_t now,int both,int (*notify)(const char *))
++{
++    if(!s||pthread_mutex_trylock(&s->lock))return;
++    poll_locked(s,now,both,notify);
++    pthread_mutex_unlock(&s->lock);
++}
++void pw_online_end(PwOnline *s)
++{
++    if(!s)return;
++    pthread_mutex_lock(&s->lock);
++    close_channel(s);
++    pthread_mutex_unlock(&s->lock);
++}
+diff --git a/native/pw_online.h b/native/pw_online.h
+new file mode 100644
+index 0000000..7bac191
+--- /dev/null
++++ b/native/pw_online.h
+@@ -0,0 +1,24 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_ONLINE_H
++#define PW_ONLINE_H
++#include "pw_helper_channel.h"
++#include <pthread.h>
++/* Initialize once before either thread starts. Do not copy a live mutex. */
++#define PW_ONLINE_INIT { .lock=PTHREAD_MUTEX_INITIALIZER, .fd=-1 }
++typedef struct {
++    pthread_mutex_t lock;
++    int fd,pressed;
++    uint64_t next,seen,open,until;
++    size_t offset;
++    PwHelperSayLimit limit;
++} PwOnline;
++/* Wine main thread, before starting the helper. Send "say" notifications via
++ * title_notify. Both sticks must be newly pressed after the prompt appears. */
++int pw_online_begin(PwOnline *state,const char *prefix);
++/* 1 permits the title to enter the game. Pass the return of pw_helper_start. */
++int pw_online_ready(PwOnline *state,int helper_status);
++/* Only 1..13 are recognized host stage codes. Zero means no recognized error. */
++int pw_online_error(PwOnline *state);
++void pw_online_poll(PwOnline *state,uint64_t now_ms,int both,int (*notify)(const char *));
++void pw_online_end(PwOnline *state);
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index c2550c5..262dbf3 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -42,6 +42,7 @@
+ #include "pw_cef_budget.h"
+ #include "pw_cef_frames.h"
+ #include "pw_children_helper.h"
++#include "pw_online.h"
+ #include "pw_log_redact.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_audio_queue.h"
+@@ -1496,7 +1497,9 @@ static int cef_budget;
+ static _Atomic int census_lookup_done;
+ 
+ /* ---- C39 P4: a helper the profile names (PW_HELPER, PW_HELPER_READY with PW_CHILDREN=1; native/pw_children_helper.h),
+- * started from the hook below on Wine's main thread before the game loads; the game starts whatever happens. */
++ * started from the hook below on Wine's main thread before the game loads. */
++static PwOnline online = PW_ONLINE_INIT;
++static int online_required; /* set before either thread starts */
+ static PwHelperConfig children_helper;
+ static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
+ static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
+@@ -1535,13 +1538,20 @@ static void children_helper_start(void)
+     char **environ_now = environ_symbol ? *(char ***)environ_symbol : NULL;
+     const PwHelperOps ops = {
+         NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
+-        helper_read, helper_now_ms, helper_sleep_ms, helper_log,
++        helper_read, helper_now_ms, helper_sleep_ms, helper_log, online_required ? pw_children_ps5_alive : NULL,
+     };
+     PwHelperResult result;
+ 
+     if (!children_helper_wanted) return;
+     children_helper_wanted = 0;                  /* once a run */
+-    (void)pw_helper_start(&children_helper, environ_now, &ops, &result);
++    const int channel = online_required ? pw_online_begin(&online, children_helper_prefix) : 0;
++    const int status = channel ? PW_HELPER_BAD_PATH : pw_helper_start(&children_helper, environ_now, &ops, &result);
++    /* exit runs the title's registered on_exit_report, including leave_game. */
++    if (online_required && (pw_helper_required_failed(&children_helper, status) || pw_online_ready(&online, status) != 1)) {
++        PS5LOG_LOG("PW_ONLINE status=%d stage=%d", status, pw_online_error(&online));
++        pw_online_end(&online);
++        exit(1);
++    }
+ }
+ 
+ static void children_server_connected(void)
+@@ -1895,6 +1905,7 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+  * title's launcher. Returns only when none of these worked. */
+ static void leave_game(const char *reason)
+ {
++    if (online_required) pw_online_end(&online);
+     if (cef_budget > 0) {
+         if (!pw_cef_claim_exit(&cef_leaving)) {
+             pw_cef_wait_exit(&cef_leaving, usleep);
+@@ -2718,6 +2729,10 @@ int main(int argc, char **argv)
+                 if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
+                     kit && pw_restart_game(&launch)) restart_host = 1;
+ #endif
++                if (!strcmp(debug_env[i].name, PW_HELPER_READY_ENV)) {
++                    const char *path = strchr(debug_env[i].value, ':');
++                    if (!strcmp(path ? path + 1 : debug_env[i].value, "ps5pcgl/steam-host.ready")) online_required = 1;
++                }
+                 if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
+                 if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
+             }
+@@ -3201,6 +3216,13 @@ int main(int argc, char **argv)
+                            !strcmp(library_root, PW_WINE64_ROOT_DATA));
+             }
+         }
++        /* A missing server hook or loader would otherwise bypass the readiness check entirely. */
++        if (online_required && (!children.hook_set || !children_helper_wanted ||
++            !pw_helper_required_failed(&children_helper, PW_HELPER_NO_START))) {
++            PS5LOG_LOG("PW_ONLINE setup=0");
++            leave_game("start-failed");
++            return 1;
++        }
+         if (cef_budget && !pw_children_ps5_started()) {
+             PS5LOG_LOG("PW_CEF setup=0");
+             leave_game("start-failed");
+@@ -3371,6 +3393,11 @@ int main(int argc, char **argv)
+         }
+ #endif
+         int pad_read = pad_status == PW_OK && post_input && pw_pad_ps5_read(&pad) == PW_OK;
++        if (online_required) {
++            const unsigned sticks = 0x2u | 0x4u; /* L3 and R3, before player remapping */
++            pw_online_poll(&online, now_ns() / 1000000u,
++                           pad_read && !pad.intercepted && (pad.core.previous_buttons & sticks) == sticks, title_notify);
++        }
+         if (pad_read) {
+             static int pad_state = -1;
+             int state = pad.intercepted ? 2 : pad.core.connected ? 1 : 0;
+diff --git a/tests/test_pw_children_helper.c b/tests/test_pw_children_helper.c
+index 0e8f124..913854a 100644
+--- a/tests/test_pw_children_helper.c
++++ b/tests/test_pw_children_helper.c
+@@ -168,9 +168,16 @@ static uint64_t f_now(void *ctx) { return ((Fake *)ctx)->now; }
+ static void f_sleep(void *ctx, unsigned int ms) { Fake *f = ctx; f->now += ms; f->slept += ms; }
+ static void f_log(void *ctx, const char *line) { Fake *f = ctx; snprintf(f->log, sizeof(f->log), "%s", line); }
+ 
++static int f_alive(void *ctx, int pid)
++{
++    Fake *f = ctx;
++    assert(pid == f->spawn_pid);
++    return f->slept < 200 ? -1 : 0;
++}
++
+ static PwHelperOps ops_for(Fake *f)
+ {
+-    PwHelperOps o = {f, f_socket, f_spawn, f_close, f_host, f_exists, f_remove, f_read, f_now, f_sleep, f_log};
++    PwHelperOps o = {f, f_socket, f_spawn, f_close, f_host, f_exists, f_remove, f_read, f_now, f_sleep, f_log, NULL};
+     return o;
+ }
+ 
+@@ -205,6 +212,16 @@ static void test_start(void)
+ 
+     /* ready file: an old one removed before the start; "ok" after 5 reads -> ready, ~500 ms waited */
+     assert(pw_helper_parse("C:/steam/steam.exe", "10:steam/host.ready", &c) == PW_HELPER_PARSE_OK);
++    assert(!pw_helper_required_failed(&c, PW_HELPER_EXITED));
++    assert(pw_helper_parse("C:/steam/steam.exe", "90:ps5pcgl/steam-host.ready", &c) == PW_HELPER_PARSE_OK);
++    assert(pw_helper_required_failed(&c, PW_HELPER_EXITED));
++    assert(pw_helper_required_failed(&c, PW_HELPER_LATE));
++    assert(!pw_helper_required_failed(&c, PW_HELPER_READY));
++    f = fake(); o = ops_for(&f); o.alive = f_alive;
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_EXITED && r.waited_ms == 200);
++    f = fake(); f.ready_text = "ok\n"; f.ready_after_reads = 2; o = ops_for(&f); o.alive = f_alive;
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_EXITED && r.waited_ms == 200);
++    assert(pw_helper_parse("C:/steam/steam.exe", "10:steam/host.ready", &c) == PW_HELPER_PARSE_OK);
+     f = fake(); f.ready_text = "ok\n"; f.ready_after_reads = 5; o = ops_for(&f);
+     assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_READY && r.pid == 777 && r.waited_ms == 500);
+     assert(f.calls[0] == 1 && f.calls[1] == 2 && f.calls[2] == 1 && f.calls[3] == 3 && f.calls[4] == 4 &&
+@@ -248,7 +265,7 @@ static void test_start(void)
+     PwHelperConfig empty;
+     memset(&empty, 0, sizeof(empty));
+     assert(pw_helper_start(&empty, env, &o, &r) == PW_HELPER_NO_START);
+-    for (int s = PW_HELPER_READY; s <= PW_HELPER_BAD_PATH; s++) assert(strcmp(pw_helper_status_name(s), "unknown"));
++    for (int s = PW_HELPER_READY; s <= PW_HELPER_EXITED; s++) assert(strcmp(pw_helper_status_name(s), "unknown"));
+     assert(!strcmp(pw_helper_status_name(99), "unknown"));
+ }
+ 
+diff --git a/tools/build_native.sh b/tools/build_native.sh
+index 2450e85..fe81e94 100755
+--- a/tools/build_native.sh
++++ b/tools/build_native.sh
+@@ -196,6 +196,7 @@ sources=(
+     native/pw_wine_display.c native/pw_wine_library.c native/pw_hid_ps5.c native/pw_wine_prefix.c native/pw_stall.c native/pw_game_ini.c native/pw_title_sandbox.c
+     native/pw_session_state.c src/pw_memory_guard.c native/pw_overlay.c native/pw_perf_hud.c native/pw_url_overlay.c native/pw_url_qr.c
+     native/pw_display_quiesce.c native/pw_netctl_ps5.c native/pw_children.c native/pw_children_io.c native/pw_children_run.c native/pw_children_ps5.c native/pw_children_helper.c
++    native/pw_helper_channel.c native/pw_helper_notify.c native/pw_online.c
+     src/pw_result.c src/pw_wine_start.c src/pw_wine_launch.c src/pw_game_profile.c src/pw_prefix_temp.c
+     src/pw_app_profile.c src/pw_profile_catalog.c src/pw_launcher_render.c src/pw_present.c
+     src/pw_pad.c src/pw_hid.c src/pw_spinner.c src/pw_script_input.c src/pw_tsc_calibrate.c
+-- 
+2.55.0
+

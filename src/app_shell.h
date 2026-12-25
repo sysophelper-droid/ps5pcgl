@@ -31,7 +31,7 @@ enum { APP_MENU_NONE, APP_MENU_LIBRARY, APP_MENU_DETAIL, APP_MENU_MANAGE,
         * one preset (AppShell.preset_index), the drive of an export, the files of an import */
        APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT,
        /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Runtime" and "Aktualizacja aplikacji" actions (no game) */
-       APP_MENU_RUNTIME, APP_MENU_UPDATE, APP_MENU_OFFLINE };
+       APP_MENU_RUNTIME, APP_MENU_UPDATE, APP_MENU_OFFLINE, APP_MENU_ONLINE };
 #define APP_MENU_IS_SYSTEM(kind) ((kind) == APP_MENU_RUNTIME || (kind) == APP_MENU_UPDATE)
 #define APP_MENU_IS_PRESET(kind) ((kind) >= APP_MENU_PRESETS && (kind) <= APP_MENU_PRESET_IMPORT)
 enum {
@@ -105,6 +105,7 @@ enum {
     APP_ITEM_SET_LIGHTBAR,   /* 1.4.5: Ogólne > "Podświetlenie pada" (ui-ext.bin, docs/LIGHT_BAR.md) */
     APP_ITEM_SET_LAN_WEB,   /* 1.4.5: "Dostęp przez sieć" of Biblioteka i pobieranie (docs/LAN_ACCESS.md; this run only) */
     APP_ITEM_SET_THEME,
+    APP_ITEM_ONLINE, APP_ITEM_ONLINE_ROW,
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */

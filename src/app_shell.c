@@ -249,6 +249,7 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         push_install_items(s,m,appid,1);
         push(s,APP_ITEM_FAVORITE,m->favorites_loaded);
         push(s,APP_ITEM_PROFILE,m->profile_feature==UI_FEATURE_READY&&!(g&&g->app_type==1));
+        if(installed&&GAME_ID_IS_STEAM(appid)&&m->steam_online)push(s,APP_ITEM_ONLINE,1);
         push(s,APP_ITEM_COVER,m->cover_feature==UI_FEATURE_READY);
         if(GAME_ID_PROVIDER(appid)!=PROVIDER_LOCAL)push(s,APP_ITEM_CLOUD,m->cloud_feature==UI_FEATURE_READY&&installed);   /* no Cloud for local games */
         /* One tile row: "Usuń kafelek…" while the game has a tile (or a registration left behind), else "Utwórz kafelek". */
@@ -295,6 +296,10 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
             if(here&&p->files_state==UI_PRESETS_READY&&p->file_count)for(uint32_t i=0;i<p->file_count&&i<UI_PRESET_FILES;++i)push_at(s,APP_ITEM_PRESET_FILE,ready,i);
             else push(s,APP_ITEM_PRESET_FILES_STATUS,0);
         }
+    }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_ONLINE&&appid){
+        const UiOnline *u=&m->steam_panel;
+        if(u->app!=appid||u->busy)push_at(s,APP_ITEM_ONLINE_ROW,u->busy,ONLINE_ROWS);
+        else for(unsigned i=0;i<u->count&&i<ONLINE_ROWS;++i)push_at(s,APP_ITEM_ONLINE_ROW,u->rows[i].command!=0,i);
     }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_DLC&&appid){
         /* One row per DLC of the list asked for (cross turns it on/off: an update in the queue); a state row otherwise. */
         const UiDlcList *d=&m->dlc;
@@ -455,9 +460,15 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME,I18N_ONLINE_TITLE,I18N_ONLINE_WORKING};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
+    if(m&&it->item==APP_ITEM_ONLINE_ROW){
+        if(it->index>=ONLINE_ROWS)return tx(I18N_ONLINE_CANCEL);
+        const UiOnlineRow *r=&m->steam_panel.rows[it->index];
+        if(value&&capacity&&r->value)snprintf(value,capacity,"%s",tx(i18n_key_find(r->value)));
+        return *r->title?r->title:r->label?tx(i18n_key_find(r->label)):tx(I18N_ONLINE_WORKING);
+    }
     if(m&&it->item==APP_ITEM_LAUNCH_RETRY&&app_shell_launch_runtime(s,m)==APP_RT_LINE_READY)label=tx(I18N_RUNTIME_FETCH_ITEM_PLAY);
     if(m&&m->launch.state==UI_LAUNCH_RESULT&&m->launch.relaunch_changes) {
         if(it->item==APP_ITEM_LAUNCH_RETRY)label=tx(I18N_RELAUNCH_START);
@@ -892,7 +903,7 @@ uint32_t app_shell_game(const AppShell *s,const Navigation *n)
     if(n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_UNINSTALL||s->confirm_kind==APP_CONFIRM_TILE_REMOVE||s->confirm_kind==APP_CONFIRM_SIGN_IN||
                               s->confirm_kind==APP_CONFIRM_WINDOWS_RESET))
         return s->confirm_appid?s->confirm_appid:s->game_appid;
-    if(n->view==NAV_CONTEXT&&(s->menu_kind==APP_MENU_MANAGE||s->menu_kind==APP_MENU_LIBRARY||s->menu_kind==APP_MENU_DLC||APP_MENU_IS_PRESET(s->menu_kind)))
+    if(n->view==NAV_CONTEXT&&(s->menu_kind==APP_MENU_MANAGE||s->menu_kind==APP_MENU_LIBRARY||s->menu_kind==APP_MENU_DLC||s->menu_kind==APP_MENU_ONLINE||APP_MENU_IS_PRESET(s->menu_kind)))
         return s->game_appid;
     if(profile_view(n->view)||n->view==NAV_COVER||n->view==NAV_META)return s->game_appid;
     /* Any other dialog over a game's screen (Options menu, a confirmation): the screen under it still shows that game -
@@ -1423,6 +1434,14 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_RESUME:add_intent(a,UI_INTENT_RESUME,appid,0);close_menu(n);break;
     case APP_ITEM_CANCEL:close_menu(n);s->confirm_kind=APP_CONFIRM_CANCEL;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);break;
     case APP_ITEM_UNINSTALL:close_menu(n);s->confirm_kind=APP_CONFIRM_UNINSTALL;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);break;
+    case APP_ITEM_ONLINE:
+        open_menu(s,n,APP_MENU_ONLINE,appid);add_intent(a,UI_INTENT_ONLINE,appid,ONLINE_OPEN);break;
+    case APP_ITEM_ONLINE_ROW:
+        if(m&&m->steam_panel.app==appid){
+            unsigned cmd=m->steam_panel.busy?ONLINE_CANCEL:s->run_index<ONLINE_ROWS?m->steam_panel.rows[s->run_index].command:0;
+            if(cmd){add_intent(a,UI_INTENT_ONLINE,appid,cmd);nav_focus(n,0);}
+        }
+        break;
     case APP_ITEM_MANAGE:open_menu(s,n,APP_MENU_MANAGE,appid);break;
     case APP_ITEM_VERIFY:add_intent(a,UI_INTENT_VERIFY,appid,0);close_menu(n);break;
     case APP_ITEM_UPDATE:add_intent(a,UI_INTENT_UPDATE,appid,0);close_menu(n);break;

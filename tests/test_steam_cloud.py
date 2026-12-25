@@ -834,6 +834,26 @@ class SteamCloudTests(unittest.TestCase):
         out = self.env.run('ufs\t0\t0', 'check')
         self.assertEqual(cmd(out, 'check')['status'], NONE)
 
+    def test_online_private_files_never_uploaded_overwritten_or_backed_up(self):
+        env = self.env
+        paths = ['game/bin/online-session.txt', 'game/bin/steam-host.ready.say', 'game/bin/steam_appid.txt',
+                 'game/steam-online/online.account', 'game/steam_settings/mods.json',
+                 'prefix/drive_c/users/prospero/AppData/Local/Steam/local.vdf',
+                 'prefix/drive_c/ps5pcgl/online-launch.txt']
+        for path in paths:
+            env.put(path, b'refresh_token=synthetic-secret')
+        env.put('game/saves/test.sav', b'good')
+        env.cloud([('%GameInstall%bin/ONLINE-session.txt', b'bad', 1),
+                   ('%WinAppDataLocal%Steam/local.vdf', b'bad', 1)])
+        result = env.run('ufs\t1000000\t100', 'rule\tgameinstall\t\t*\t1\t1\t0',
+                         'rule\tWinAppDataLocal\t\t*\t1\t1\t0', 'check', 'resolve\t2\t1', 'apply')
+        plan = cmd(result, 'check')
+        self.assertEqual((plan['unmapped'], plan['downloads']), (2, 0), plan)
+        self.assertEqual([x['name'] for x in plan['items']], ['%GameInstall%saves/test.sav'])
+        for path in paths:
+            self.assertEqual(env.read(path), b'refresh_token=synthetic-secret')
+        self.assertFalse((env.state() / 'backup').exists())
+
     def test_game_folder_rule_never_touches_ps5steam_metadata_or_steam_settings(self):
         # Wave 4: a GameInstall rule for the whole folder scanned and wrote .ps5steam/ and steam_settings/.
         env = self.env

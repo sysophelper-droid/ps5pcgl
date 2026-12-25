@@ -809,3 +809,7 @@ format v1–v11 unchanged). Export/import to `.ps5pcgl` files. Description: [GAM
 - (2026-10-25) “Steam Cloud sync” (record v4, a row of the “Game profile” hub, ←/→ or ✕): turning it off skips both
   Cloud steps of the launch; description and screen messages in [STEAM_CLOUD.md](STEAM_CLOUD.md). Test
   `tests/test_game_profile.py::test_version_4_record_carries_the_cloud_switch_and_default_on_keeps_the_lower_versions`.
+
+## Steam Online 1.5.0
+
+[Steam Online](STEAM_ONLINE.md) stores mode, visibility and PS5 Home consent separately for each account and game. The default is offline. Profile imports and backups carry none of these settings. An online launch uses the original EXE and Steam API. Four environment entries belong to the helper. CEG requires a fifth, `PW_DEBUG_REGS=1`. Remove conflicting overrides before launching. The game keeps its prefix and saves.

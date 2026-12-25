@@ -307,7 +307,7 @@ class Package(unittest.TestCase):
                                                    "players4", "pad_playstation", "overlay", "base_layers",
                                                    "stall_text", "url_open", "chromium_memory", "game_locale"] +
                          sorted(set(self.pw["fork"]["capabilities"]) & {"dxvk3", "wine_d3d_config", "child_processes",
-                                                                         "hud_xl", "stall_hint", "pad_switch"},
+                                                                         "hud_xl", "stall_hint", "pad_switch", "debug_registers", "steam_online"},
                                 key=rm.CAPABILITIES.index))
         self.assertEqual(package["eboot_sha256"], sha(b"fork-eboot"))
         zip_path = self.tmp / "p1" / package["zip"]

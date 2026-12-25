@@ -20,6 +20,9 @@
 #endif
 #if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
 #include "app_paths.h"
+#if PS5PCGL_STEAM_ONLINE
+#include "steam_online_app.h"
+#endif
 #include "app_update.h"
 #include "download_manager.h"
 #include "i18n_store.h"
@@ -112,11 +115,18 @@ static int prepare_data_root(int argc, char **argv)
 #if defined(PS5PCGL_LOADEXEC_PROBE) && PS5PCGL_LOADEXEC_PROBE
     if (granted) native_loadexec_probe(argc, argv);   /* docs/research/RUNTIME_PRIVATE.md R1, test build only */
 #endif
+#if PS5PCGL_STEAM_ONLINE
+    if(!conflict)online_startup(); /* also before a Home tile exits without opening the UI */
+#endif
     if (returned) {
         /* A game a Home tile started (fork 0106): close at once, as the old separate runtime title left the app closed;
          * the journal still says LAUNCHED, so the next start reads the session's log (runtime_launch_recover). */
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-        if (back.home) {diag_emit(DIAG_RUNTIME_STAGE, 605, 0); native_exit_home();}
+        if (back.home
+#if PS5PCGL_STEAM_ONLINE
+            && !online_warning()
+#endif
+        ) {diag_emit(DIAG_RUNTIME_STAGE, 605, 0); native_exit_home();}
 #endif
         ui_bridge_net_set_return(back.from_runtime, back.session, back.has_exit, back.exit_code);
     }

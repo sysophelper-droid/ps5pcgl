@@ -433,6 +433,7 @@ def unused_keys(pl):
     (i18n.c looks the fmt.* keys up by name, i18n_language_name builds "lang.name.<code>")."""
     sources = [p for p in sorted((ROOT / 'src').glob('*.[ch]')) if p.name not in (KEYS_H.name, BUILTIN_H.name)]
     sources += sorted((ROOT / 'console').rglob('*.[ch]'))
+    sources += sorted((ROOT / 'steam_online').glob('*.[ch]'))
     used = ' '.join(p.read_text(errors='replace') for p in sources)
     # scripts/lan_assets.py converts {{key}} into an I18N_LAN_WEB_* reference at build time.
     markup = (ROOT / 'assets/lan/index.html').read_text()

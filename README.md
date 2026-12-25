@@ -23,13 +23,14 @@ controlled with the DualSense controller.
   (Wine, DXVK, VKD3D-Proton, Mesa RADV), with per-game profiles for graphics, arguments, controls and DualSense
   features.
 - **Home tiles:** add installed games to the PS5 Home screen and launch them directly.
+- [**Steam Online (experimental)**](docs/en/STEAM_ONLINE.md) adds per-game online play, friends, invitations and Workshop sync. Offline remains the default.
 - **Cloud saves:** Steam Cloud, Epic and GOG.
 - **Interface:** Polish and English, ready for community translations ([docs/en/I18N.md](docs/en/I18N.md)).
 
 ## Owned games only
 
 The launcher shows and starts only games your account owns. SteamStub DRM is removed only from a local copy of a
-game after the app has confirmed the license on your account. Steamworks calls are answered offline by
+game after the app has confirmed the license on your account. By default, Steamworks calls are answered offline by
 [gbe_fork](https://github.com/Detanup01/gbe_fork) for games you own. The launcher does not unlock games you have not
 bought and contains no tools for that.
 
@@ -72,7 +73,7 @@ LLVM 18.1.8 and the open [ps5-payload-sdk](https://github.com/ps5-payload-dev/sd
 
 ```sh
 make setup                                     # LLVM 18.1.8 + ps5-payload-sdk v0.44 into .toolchain/
-python3 scripts/service.py setup --host 127.0.0.1 --ps5 127.0.0.1   # local network config (config/, not tracked)
+python3 scripts/service.py setup --host 127.0.0.1 --ps5 127.0.0.1   # optional for the app, required for local HTTPS tests
 make doctor
 python3 scripts/native_app.py build            # the app folder in dist/PPSA99587/
 make test                                      # host tests (no console needed)

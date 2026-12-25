@@ -124,7 +124,7 @@ class InstallerTests(unittest.TestCase):
 
     def test_package_with_lapy_and_psfwd_template_installs_nested_folders(self):
         names = ['eboot.bin', 'sce_module/libc.prx', 'sce_sys/icon0.png', 'lapy.elf', 'psfwd/eboot.bin',
-                 'psfwd/sce_module/libc.prx', 'psfwd/launcher.elf', 'sce_sys/param.json']
+                 'psfwd/sce_module/libc.prx', 'psfwd/launcher.elf', 'steam-online/steam.exe', 'steam-online/steam-ceg.exe', 'sce_sys/param.json']
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
             run = subprocess.run([self.compile_installer(work, names)], capture_output=True, text=True)

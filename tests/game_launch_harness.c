@@ -31,6 +31,10 @@
 #include "epic_overlay.h"
 #include "epic_playtime.h"
 #include "game_launch.h"
+#if PS5PCGL_STEAM_ONLINE
+int fixture_panel(const char *,uint64_t);
+int fixture_online_call(void *,uint64_t,int (*)(void *,SteamNative *),void *,atomic_int *);
+#endif
 #include "game_fixes.h"
 #include "game_id.h"
 #include "game_profile.h"
@@ -636,6 +640,19 @@ int main(int argc, char **argv)
     }
     GameLaunchOps ops;
     ops_init(&ops, (int)num(argc, argv, "backend", 1));
+#if PS5PCGL_STEAM_ONLINE
+    ops.online_call=fixture_online_call;ops.tile=(int)num(argc,argv,"online_tile",0);
+    if(!strcmp(cmd,"online-panel")){
+        int rc=fixture_panel(fake.game,fake.steamid);
+        printf("{\"rc\":%d,\"diag_bad\":%d,\"managed_end\":%llu}\n",rc,diag_bad,managed());
+        return 0;
+    }
+    if(!strcmp(cmd,"online-recover")||!strcmp(cmd,"online-logout")){
+        int rc=!strcmp(cmd,"online-logout")?online_logout():online_recover(fake.steamid);
+        printf("{\"rc\":%d,\"warning\":%d,\"diag_bad\":0,\"managed_end\":%zu}\n",rc,online_warning(),(size_t)managed());
+        return 0;
+    }
+#endif
     if (listdlc) ops.owned_dlc = f_owned_dlc;
     fake.installdir = opt(argc, argv, "installdir", NULL);
     if (num(argc, argv, "cloudfolders", 0)) ops.cloud_folders = f_cloud_folders;

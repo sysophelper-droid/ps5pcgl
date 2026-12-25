@@ -1,0 +1,122 @@
+From 0e891223f40dd0eb3474282efbbf18eb948b605a Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Fri, 25 Dec 2026 04:49:07 +0100
+Subject: [PATCH] title: restrict Steam session diagnostics to status records
+
+---
+ native/pw_diagnostics.c | 21 +++++++++++++++++++++
+ native/pw_diagnostics.h |  1 +
+ native/wine64_main.c    | 23 ++++++++++++++++-------
+ 3 files changed, 38 insertions(+), 7 deletions(-)
+
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+index c8a202e..51ec327 100644
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -284,8 +284,29 @@ out:
+     return result;
+ }
+ 
++/* A Steam host or a game can print arbitrary account data. Discard its
++ * entire output (also partial lines) before either disk or TCP formatting.
++ * Allow only title-generated status records needed for session recovery. */
++static int private_session;
++void pw_diagnostics_private(void)
++{
++    __atomic_store_n(&private_session, 1, __ATOMIC_RELEASE);
++}
++
++static int session_format(const char *format)
++{
++    static const char alive[] = "PW_WINE64 alive tick=%llu sink_calls=%lu ";
++    return !strcmp(format, "PW_ONLINE status=%d stage=%d") ||
++           !strcmp(format, "PW_WINE64 session_end reason=%s") ||
++           !strcmp(format, "PW_WINE64 exit sink_calls=%lu") ||
++           !strcmp(format, "PW_WINE64 done status=%d stage=%d") ||
++           !strcmp(format, "PW_WINE64 loading done by=%s spinner_steps=%u") ||
++           !strncmp(format, alive, sizeof(alive) - 1);
++}
++
+ void pw_diagnostics_log(const char *format, ...)
+ {
++    if (__atomic_load_n(&private_session, __ATOMIC_ACQUIRE) && !session_format(format)) return;
+     /* The same capacity as ps5log's own records; a longer message is cut and
+      * says so, in the saved file and on the network alike. */
+     static const char marker[] = " [truncated]";
+diff --git a/native/pw_diagnostics.h b/native/pw_diagnostics.h
+index 3b2cec7..2ad474d 100644
+--- a/native/pw_diagnostics.h
++++ b/native/pw_diagnostics.h
+@@ -18,6 +18,7 @@ int pw_diagnostics_open(const char *root, const char *build, const char *profile
+                         uint32_t cycle);
+ /* Any thread: formats the record into the buffer and returns; a writer
+  * thread saves it and sends it. Never waits for the file or the network. */
++void pw_diagnostics_private(void);
+ void pw_diagnostics_log(const char *format, ...);
+ /* Asks the writer for a pass, at most every 100 ms; never waits for it. */
+ void pw_diagnostics_tick(uint64_t now_ns);
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index 262dbf3..4054690 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -2515,6 +2515,19 @@ int main(int argc, char **argv)
+         return 1;
+     }
+     (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
++    game = launch.app ? pw_wine_library_find(&library, launch.app->id) : NULL;
++    if (game) {
++        PwGameEnv env[PW_GAME_DEBUG_ENV_MAX];
++        size_t count = pw_game_debug_env(game, env);
++        for (size_t i = 0; i < count; ++i) {
++            if (strcmp(env[i].name, PW_HELPER_READY_ENV)) continue;
++            const char *path = strchr(env[i].value, ':');
++            if (!strcmp(path ? path + 1 : env[i].value, "ps5pcgl/steam-host.ready")) {
++                online_required = 1;
++                pw_diagnostics_private();
++            }
++        }
++    }
+     (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
+                               launch.app ? launch.app->id : "launcher", launch.cycle);
+     PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
+@@ -2563,7 +2576,6 @@ int main(int argc, char **argv)
+     /* The game's profile: its prefix, desktop, scaling and input. A bare
+      * path= runs in the default prefix with nothing bound. */
+     pw_game_input_init(&game_input);
+-    game = launch.app ? pw_wine_library_find(&library, launch.app->id) : NULL;
+     if (game && strcmp(game->app.prefix, "default"))
+         snprintf(prefix, sizeof(prefix), "%s/prefixes/%s", library_root, game->app.prefix);
+     else
+@@ -2712,7 +2724,8 @@ int main(int argc, char **argv)
+             PS5LOG_LOG("PW_WINE64 cpu=%s prefix_cpu=%d", cpu_count ? "native" : "translator", installed);
+         }
+         /* [debug] winedebug: this game's channels in place of the title's. */
+-        if (game->winedebug[0]) {
++        if (online_required) extra[0].value = "-all";
++        else if (game->winedebug[0]) {
+             extra[0].value = game->winedebug;
+             PS5LOG_LOG("PW_WINE64 winedebug=%s", game->winedebug);
+         }
+@@ -2729,10 +2742,6 @@ int main(int argc, char **argv)
+                 if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
+                     kit && pw_restart_game(&launch)) restart_host = 1;
+ #endif
+-                if (!strcmp(debug_env[i].name, PW_HELPER_READY_ENV)) {
+-                    const char *path = strchr(debug_env[i].value, ':');
+-                    if (!strcmp(path ? path + 1 : debug_env[i].value, "ps5pcgl/steam-host.ready")) online_required = 1;
+-                }
+                 if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
+                 if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
+             }
+@@ -3219,7 +3228,7 @@ int main(int argc, char **argv)
+         /* A missing server hook or loader would otherwise bypass the readiness check entirely. */
+         if (online_required && (!children.hook_set || !children_helper_wanted ||
+             !pw_helper_required_failed(&children_helper, PW_HELPER_NO_START))) {
+-            PS5LOG_LOG("PW_ONLINE setup=0");
++            PS5LOG_LOG("PW_ONLINE status=%d stage=%d", PW_HELPER_NO_START, 0);
+             leave_game("start-failed");
+             return 1;
+         }
+-- 
+2.55.0
+

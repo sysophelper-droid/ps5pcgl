@@ -1321,6 +1321,74 @@ enum {
     I18N_OFFLINE_SCANNING,   /* offline.scanning */
     I18N_OFFLINE_TITLE,   /* offline.title */
     I18N_OFFLINE_VERSION,   /* offline.version */
+    I18N_ONLINE_ACCOUNT_ERROR,   /* online.account_error */
+    I18N_ONLINE_ASK,   /* online.ask */
+    I18N_ONLINE_AWAY,   /* online.away */
+    I18N_ONLINE_AWAY_OFF,   /* online.away_off */
+    I18N_ONLINE_BACK,   /* online.back */
+    I18N_ONLINE_BUSY,   /* online.busy */
+    I18N_ONLINE_CANCEL,   /* online.cancel */
+    I18N_ONLINE_CANCELLED,   /* online.cancelled */
+    I18N_ONLINE_CEG,   /* online.ceg */
+    I18N_ONLINE_CEG_ERROR,   /* online.ceg_error */
+    I18N_ONLINE_CHAIN,   /* online.chain */
+    I18N_ONLINE_CLEANUP,   /* online.cleanup */
+    I18N_ONLINE_CONFLICT,   /* online.conflict */
+    I18N_ONLINE_DATA_ERROR,   /* online.data_error */
+    I18N_ONLINE_DISABLE,   /* online.disable */
+    I18N_ONLINE_EMPTY,   /* online.empty */
+    I18N_ONLINE_ENABLE,   /* online.enable */
+    I18N_ONLINE_FRIEND,   /* online.friend */
+    I18N_ONLINE_FRIENDS,   /* online.friends */
+    I18N_ONLINE_HOST_ERROR,   /* online.host_error */
+    I18N_ONLINE_INCOMPLETE,   /* online.incomplete */
+    I18N_ONLINE_INVISIBLE,   /* online.invisible */
+    I18N_ONLINE_INVITE,   /* online.invite */
+    I18N_ONLINE_INVITES,   /* online.invites */
+    I18N_ONLINE_ITEM,   /* online.item */
+    I18N_ONLINE_JOIN,   /* online.join */
+    I18N_ONLINE_JOIN_NOW,   /* online.join_now */
+    I18N_ONLINE_KEEP,   /* online.keep */
+    I18N_ONLINE_LIMIT_ERROR,   /* online.limit_error */
+    I18N_ONLINE_LOCAL,   /* online.local */
+    I18N_ONLINE_LOGIN,   /* online.login */
+    I18N_ONLINE_MODE,   /* online.mode */
+    I18N_ONLINE_NETWORK_ERROR,   /* online.network_error */
+    I18N_ONLINE_NEXT,   /* online.next */
+    I18N_ONLINE_NO,   /* online.no */
+    I18N_ONLINE_NOTICE,   /* online.notice */
+    I18N_ONLINE_OFF,   /* online.off */
+    I18N_ONLINE_OFFLINE,   /* online.offline */
+    I18N_ONLINE_ON,   /* online.on */
+    I18N_ONLINE_ONCE,   /* online.once */
+    I18N_ONLINE_PAGE,   /* online.page */
+    I18N_ONLINE_PREFIX,   /* online.prefix */
+    I18N_ONLINE_PRESENCE,   /* online.presence */
+    I18N_ONLINE_PREVIOUS,   /* online.previous */
+    I18N_ONLINE_PROGRESS,   /* online.progress */
+    I18N_ONLINE_READY,   /* online.ready */
+    I18N_ONLINE_REFRESH,   /* online.refresh */
+    I18N_ONLINE_REMOVE,   /* online.remove */
+    I18N_ONLINE_REPORT,   /* online.report */
+    I18N_ONLINE_RETRY,   /* online.retry */
+    I18N_ONLINE_RUNTIME_ERROR,   /* online.runtime_error */
+    I18N_ONLINE_SELECTED,   /* online.selected */
+    I18N_ONLINE_SHOW,   /* online.show */
+    I18N_ONLINE_STORAGE_ERROR,   /* online.storage_error */
+    I18N_ONLINE_SUBSCRIBED,   /* online.subscribed */
+    I18N_ONLINE_SYNC,   /* online.sync */
+    I18N_ONLINE_TITLE,   /* online.title */
+    I18N_ONLINE_TRUST,   /* online.trust */
+    I18N_ONLINE_VALVE,   /* online.valve */
+    I18N_ONLINE_VERIFY_ERROR,   /* online.verify_error */
+    I18N_ONLINE_VISIBLE,   /* online.visible */
+    I18N_ONLINE_WAIT_FRIENDS,   /* online.wait_friends */
+    I18N_ONLINE_WARN_JOIN,   /* online.warn_join */
+    I18N_ONLINE_WARN_KEEP,   /* online.warn_keep */
+    I18N_ONLINE_WARN_PLAY,   /* online.warn_play */
+    I18N_ONLINE_WORKING,   /* online.working */
+    I18N_ONLINE_WORKSHOP,   /* online.workshop */
+    I18N_ONLINE_YES,   /* online.yes */
     I18N_OVERLAY_BACK,   /* overlay.back */
     I18N_OVERLAY_CLOSE,   /* overlay.close */
     I18N_OVERLAY_CONTROLLER,   /* overlay.controller */

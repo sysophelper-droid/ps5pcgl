@@ -7,6 +7,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "lan_fs.h"
+#include "steam_private.h"
 #include "diagnostics.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +21,7 @@
 static int safe_char(int c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||(c&&strchr(" _.,'()+&!#@=~[]{}-",c));}
 int lan_fs_name_check(const char *name,size_t n){
     if(!name||!n||n>LAN_FS_NAME_MAX||name[0]=='.'||name[0]==' '||name[n-1]=='.'||name[n-1]==' ')return 0;
+    if(steam_private_component(name,n))return 0;
     for(size_t i=0;i<n;++i)if(!safe_char((unsigned char)name[i]))return 0;
     size_t p=sizeof(LAN_FS_PART)-1;if(n>=p&&!strncasecmp(name+n-p,LAN_FS_PART,p))return 0;
     return storage_name_component_check(name,n)==STORAGE_NAME_OK;
@@ -39,7 +41,7 @@ int lan_fs_folder_ok(const char *name){
  * names. Newly created components use the stricter import rules. */
 int lan_fs_visible_name(int games,const char *name,size_t n){
     if(!games)return lan_fs_name_check(name,n);
-    return n&&n<256&&name[0]!='.'&&storage_name_component_check(name,n)==STORAGE_NAME_OK;
+    return n&&n<256&&name[0]!='.'&&!steam_private_component(name,n)&&storage_name_component_check(name,n)==STORAGE_NAME_OK;
 }
 int lan_fs_tree_path(int games,const char *path){
     const char *slash=strchr(path,'/');

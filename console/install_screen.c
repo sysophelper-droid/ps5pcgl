@@ -20,7 +20,7 @@
 #endif
 #define APP_PATH INSTALL_ROOT "/PPSA99587"
 /* Created in this order, removed in reverse on failure. */
-static const char *const install_dirs[] = {"sce_sys", "sce_module", "psfwd", "psfwd/sce_module"};
+static const char *const install_dirs[] = {"sce_sys", "sce_module", "psfwd", "psfwd/sce_module", "steam-online"};
 #define INSTALL_DIRS (sizeof(install_dirs) / sizeof(install_dirs[0]))
 
 typedef struct { char reserved[45]; char message[3075]; } notification_request;

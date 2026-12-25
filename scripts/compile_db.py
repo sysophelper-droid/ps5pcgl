@@ -82,7 +82,8 @@ def commands(root=ROOT, compiler=None):
     extras = {"console": {k: ["-I", str(root / v)] for k, v in CONSOLE_WORK.items()}, "tests": harness_defines(root)}
     extras["console"]["reregister_screen.c"] += ["-DREREGISTER_MODE=2"]   # native_app.py REREGISTER_MODES["full"]
     out = []
-    for folder, flags in [("src", app), ("console", console), ("tests", host)]:
+    app += ["-I", str(root / "steam_online"), "-DPS5PCGL_STEAM_ONLINE=1"]
+    for folder, flags in [("src", app), ("steam_online", app), ("steam_online/host/core", app), ("console", console), ("tests", host)]:
         for source in sorted((root / folder).glob("*.c")):
             rel = source.relative_to(root).as_posix()
             extra = extras.get(folder, {}).get(source.name, [])

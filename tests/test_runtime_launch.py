@@ -193,6 +193,13 @@ class RuntimeLaunchTests(unittest.TestCase):
     def classify(self,text,appid=220,not_before=1700000000):
         p=self.work/'log';p.write_bytes(text.encode() if isinstance(text,str) else text)
         r=self.h('classify',p,appid,not_before);self.assertEqual((r['rc'],r['managed_end']),(0,0));return r['report']
+    def test_online_failure_requires_a_complete_title_record(self):
+        for stage in range(14):
+            line = 'PW_ONLINE status=2 stage=' + str(stage)
+            self.assertEqual(self.classify(LOGS['clean'] + rec(7, line))['name'], 'start-failed')
+            for bad in ['STDOUT ' + line, line + ' extra', 'PW_ONLINE status=2 stage=14']:
+                self.assertEqual(self.classify(LOGS['clean'] + rec(7, bad))['name'], 'clean')
+
     def test_session_log_classification(self):
         expect={'clean':'clean','crash':'crash','fault_top_only':'clean','no_frame':'no-frame','alive_only':'clean','timeout':'close-timeout',
                 'start_failed':'start-failed','done_failed':'start-failed','done_ok_cut':'unknown','unknown':'unknown',

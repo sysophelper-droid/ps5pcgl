@@ -21,7 +21,8 @@ static void fuzz_private_fields(GameProfile *profile,char *out,size_t cap,IssueR
     for(unsigned i=0;i<256;++i){
         /* Strings can contain arbitrary bytes, including values legal in a profile's debug environment. */
         const char *secrets[]={"DXVK_SECRET=ghp_SyntheticCredential","VK_LAYER_PATH=/private/SecretFolder",
-            "RADV_TEST=192.0.2.123","account=private-user","76561198012345678","game-name-from-a-path.exe"};
+            "RADV_TEST=192.0.2.123","account_name=private-user","76561198012345678","game-name-from-a-path.exe",
+            "refresh_token=synthetic-secret","connect_lobby=1234567890","invite=76561198012345678"};
         char *fields[]={profile->executable,profile->arguments,profile->working_dir,profile->unwrapped,
             profile->detected.note,profile->compat_note,profile->runtime.env[0],profile->runtime.env[1],profile->wine_channels};
         size_t sizes[]={sizeof(profile->executable),sizeof(profile->arguments),sizeof(profile->working_dir),sizeof(profile->unwrapped),
@@ -29,7 +30,7 @@ static void fuzz_private_fields(GameProfile *profile,char *out,size_t cap,IssueR
             sizeof(profile->wine_channels)};
         for(unsigned j=0;j<sizeof(fields)/sizeof(fields[0]);++j){
             for(size_t k=0;k<sizes[j];++k){seed=seed*1664525u+1013904223u;fields[j][k]=(char)(seed>>24);}
-            if(i%2==0) snprintf(fields[j],sizes[j],"%s",secrets[(i+j)%6]);
+            if(i%2==0) snprintf(fields[j],sizes[j],"%s",secrets[(i+j)%(sizeof(secrets)/sizeof(*secrets))]);
         }
         profile->wine_channels[0]='+';
         profile->appid=seed;profile->last_played=seed;
