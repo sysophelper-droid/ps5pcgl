@@ -2,10 +2,14 @@
 /* Test-only interposition. Include system declarations before the macros. */
 #pragma once
 #include <dirent.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 extern unsigned cut_after;
+extern atomic_int *cancel_hash;
+extern int fail_exe_open;
+ssize_t test_read(int,void *,size_t);
 extern int tracked;
 int test_openat(int,const char *,int,...);
 int test_unlinkat(int,const char *,int);
@@ -33,6 +37,7 @@ int test_fsync(int);
 #define opendir test_opendir
 #define mkdir test_mkdir
 #define open test_open
+#define read test_read
 #define write test_write
 #define pwrite test_pwrite
 #define fsync test_fsync

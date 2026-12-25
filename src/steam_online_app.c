@@ -66,8 +66,8 @@ int online_install(OnlineLaunch *x,SoProgress progress,void *context)
     char app0[SO_PATH],hosts[SO_PATH];SoClient client;
     if(online_parent(x->parent,sizeof(x->parent),1)||app_paths_app0(app0,sizeof(app0))||
        snprintf(hosts,sizeof(hosts),"%s/steam-online",app0)>=(int)sizeof(hosts))return SO_IO;
-    x->launch.parent=x->parent;
-    return x->tile?so_client_check(x->parent,&client):so_client_install(x->parent,hosts,x->cancel,progress,context,&client);
+    x->launch.parent=x->parent;x->launch.cancel=x->cancel;
+    return x->tile?so_client_verify(x->parent,&client,SO_OFF,x->cancel):so_client_install(x->parent,hosts,x->cancel,progress,context,&client);
 }
 static int prepare(void *context,SteamNative *s)
 {
@@ -185,6 +185,8 @@ static int workshop(void *ctx,SteamNative *s)
             if(!rc&&report.failed)rc=report.first_error;
         }else if(!p->selected)rc=SO_CONFLICT;
         else rc=t->cmd==ONLINE_TOGGLE?so_workshop_enable(job,p->selected,!p->enabled):so_workshop_remove(job,p->selected);
+        if(!rc&&(t->cmd==ONLINE_REMOVE||(t->cmd==ONLINE_TOGGLE&&p->enabled)))
+            rc=so_workshop_prune(job,subs,p->selected);
         p->selected=0;
         int exported=so_workshop_export(job,NULL);
         if(!rc)rc=exported;
@@ -267,6 +269,8 @@ static int command(OnlineTask *t,void *context,OnlineCall call)
             if((rc=so_ceg_scan(t->game,&scan,t->job.cancel)))return rc;
             m->ceg=scan.count!=0;
             if(m->ceg&&!t->debug_registers)return SO_RUNTIME;
+            if(m->ceg)u->status="online.ceg_env";
+            else if(scan.incomplete)u->status="online.scan_hint";
         }
         const char *q=NULL;
         rc=so_menu_change(m,which,confirmed,&q);

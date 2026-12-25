@@ -38,3 +38,6 @@ online.verify_error = Steam file integrity check failed.
 online.runtime_error = This runtime version does not support the selected Steam mode.
 online.cancelled = Cancelled
 online.network_error = Could not reach Steam. Try again.
+online.package_gone = Valve no longer offers the required Steam files. Update the launcher or play offline.
+online.scan_hint = The CEG check was incomplete. Starting in standard Online mode.
+online.ceg_env = CEG needs all five environment entries. Custom entries are skipped for this launch.

@@ -733,7 +733,8 @@ static inline int ui_launch_upload_pending(const UiLaunch *launch){
 /* 1.4.5 memory fix question on the result screen (docs/GAME_PROFILES.md "Poprawka pamięci po awarii"). */
 enum { UI_MEMFIX_NONE, UI_MEMFIX_ASK, UI_MEMFIX_SAVING, UI_MEMFIX_ENABLED, UI_MEMFIX_DECLINED, UI_MEMFIX_FAILED };
 /* Offline start notes (game_launch report): Epic without login words, Steam licence from the saved library. */
-enum { UI_LAUNCH_NOTE_NONE, UI_LAUNCH_NOTE_EPIC_OFFLINE, UI_LAUNCH_NOTE_CACHED_LICENCE };
+enum { UI_LAUNCH_NOTE_NONE, UI_LAUNCH_NOTE_EPIC_OFFLINE, UI_LAUNCH_NOTE_CACHED_LICENCE,
+       UI_LAUNCH_NOTE_CEG, UI_LAUNCH_NOTE_SCAN };
 
 #define UI_UPDATES_ACTIONS 3u
 #define UI_UPDATES_ROWS 7u

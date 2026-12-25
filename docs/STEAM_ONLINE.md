@@ -11,6 +11,10 @@
 3. Launcher przywróci oryginalne pliki i sprawdzi, czy gra wymaga CEG. Możesz anulować sprawdzanie. Przy pierwszym starcie pobiera potrzebne pliki klienta od Valve i sprawdza ich sumy. Gra ruszy dopiero po potwierdzeniu gotowości klienta. Gra i środowisko Windows muszą pozwalać na zapis.
 4. Aby wrócić do emulacji, wybierz **Emulacja offline**. Zapisy pozostają w tym samym środowisku gry. Osiągnięcia zdobyte offline nie przechodzą do Steam. W razie konfliktu Steam Cloud sprawdź daty i rozmiary obu kopii przed wyborem.
 
+Jeśli sprawdzanie objęło tylko część plików, launcher zachowuje każde potwierdzone wykrycie CEG. Gdy niczego nie wykryje, wyświetli wskazówkę i uruchomi zwykły tryb online. Niepełny wynik nie wyklucza CEG. Błąd odczytu lub anulowanie przerywa start.
+
+CEG zajmuje wszystkie pięć wpisów środowiska. Własne wpisy z profilu są pomijane tylko przy takim uruchomieniu. Jeśli Valve wycofa wymaganą wersję klienta, sprawdź aktualizacje aplikacji lub wybierz tryb offline.
+
 ## Logowanie z kafelka PS5
 
 Domyślnie launcher przekazuje sesję tylko do jednego startu. Jeśli gra otwiera dodatkowy program, możesz zezwolić na przekazanie sesji następnemu procesowi.

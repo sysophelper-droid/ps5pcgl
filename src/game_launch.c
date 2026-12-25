@@ -1459,7 +1459,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* VKD3D_ lines only for a parser that takes them (runtime .16, RUNTIME_CAP_VKD3D_ENV): an older one refuses the profile. */
     /* WINE_D3D_CONFIG only for wine_d3d_config, PW_CHILDREN only for child_processes (runtime .23; an older title refuses the first
      * and has no helper processes for the second). */
-    for(unsigned i=0;i<ro->env_count&&i<GAME_PROFILE_ENV&&i<RUNTIME_ENV_MAX;++i)
+    /* CEG owns all five rows. Leave the saved profile intact for other starts. */
+    for(unsigned i=0;!r->online_ceg&&i<ro->env_count&&i<GAME_PROFILE_ENV&&i<RUNTIME_ENV_MAX;++i)
         if((r->online||strncmp(ro->env[i],"PW_DEBUG_REGS=",14))&&!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
            (d3d_config||strncmp(ro->env[i],"WINE_D3D_CONFIG=",16))&&((caps&RUNTIME_CAP_CHILD_PROCESSES)||strncmp(ro->env[i],"PW_CHILDREN=",12)))
             copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,ro->env[i]);
@@ -1477,7 +1478,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         else switches|=SWITCH_CHILDREN_NO_LINE;
     }
     /* #8: the helpers' memory budget. Reserve a slot before optional engine defaults. */
-    if(beam&&cef&&children&&!env_named(s,"PW_CEF_BUDGET=")) {
+    if(!r->online_ceg&&beam&&cef&&children&&!env_named(s,"PW_CEF_BUDGET=")) {
         if(s->env_count>=RUNTIME_ENV_MAX) return fail(r,GAME_LAUNCH_E_PROFILE,E2BIG,NO_REASON);
         copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_CEF_BUDGET=1");took|=RECIPE_ENV;
     }
@@ -1783,6 +1784,13 @@ static int online_begin(const GameLaunchOps *o,Work *w,GameLaunchReport *r,const
     if((rc=online_clear_ids(app,w->game))||(rc=game_online_originals(app,w->game)))return rc;
     if((rc=so_ceg_scan(w->game,&x->scan,cancel)))return rc;
     if(x->scan.count&&!info->debug_registers)return SO_RUNTIME;
+    r->online_ceg=x->scan.count!=0;
+    r->online_scan_hint=x->scan.incomplete&&!x->scan.count;
+    if(r->online_scan_hint&&l->options.mode==SO_CEG){
+        /* An uncertain negative must not enable debug registers. A kept CEG
+         * handoff is tied to the other client ABI, so use a fresh session. */
+        l->options.mode=SO_ONLINE;l->options.keep=0;
+    }
     if((x->scan.count!=0)!=(l->options.mode==SO_CEG))return SO_CONFLICT;
     r->online=1;x->cancel=cancel;x->tile=o->tile&&l->options.keep;x->owner=owner;x->spec=&w->spec;
     l->ceg=x->scan.count?&x->scan:NULL;l->debug_registers=info->debug_registers;l->caps=r->caps;

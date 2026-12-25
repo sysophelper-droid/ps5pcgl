@@ -2144,8 +2144,10 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             message = i18n_text(GAME_ID_PROVIDER(l->appid) == PROVIDER_EPIC ? I18N_SYS_LAUNCH_DECISION_EPIC : GAME_ID_PROVIDER(l->appid) == PROVIDER_GOG ?
                       I18N_SYS_LAUNCH_DECISION_GOG : I18N_SYS_LAUNCH_DECISION_STEAM);
         else if (l->state == UI_LAUNCH_CLOUD && m->cloud.pending_remote) message = i18n_text(I18N_SYS_LAUNCH_PENDING_REMOTE);
-        /* Offline start notes (the player's decision 2026-10-26: installed games play offline). */
-        if (!failed && !*second) second = l->note == UI_LAUNCH_NOTE_EPIC_OFFLINE ? i18n_text(I18N_SYS_LAUNCH_NOTE_EPIC_OFFLINE) :
+        /* Per-launch notes use the actual prepared profile. */
+        if (!failed && !*second) second = l->note == UI_LAUNCH_NOTE_CEG ? i18n_text(I18N_ONLINE_CEG_ENV) :
+                                          l->note == UI_LAUNCH_NOTE_SCAN ? i18n_text(I18N_ONLINE_SCAN_HINT) :
+                                          l->note == UI_LAUNCH_NOTE_EPIC_OFFLINE ? i18n_text(I18N_SYS_LAUNCH_NOTE_EPIC_OFFLINE) :
                                           l->cloud_offline ? i18n_text(I18N_SYS_LAUNCH_NOTE_CLOUD_OFFLINE) :
                                           l->note == UI_LAUNCH_NOTE_CACHED_LICENCE ? i18n_text(I18N_SYS_LAUNCH_NOTE_CACHED_LICENCE) : "";
         if (*message) (void)ui_text_wrap(c, UI_FONT_SMALL, message, 600, 680, 1200, 2, 36, color);

@@ -23,7 +23,7 @@
 static const char *package,*depot_file="depot";
 static int synthetic,space_error,chunk_reads,interrupted,deny_depot;
 static uint64_t first_range=UINT64_MAX;
-static int denied,fault,requests,changes,notifications;
+static int denied,fault,requests,changes,notifications,http_status;
 static SteamNative session;
 static atomic_int cancel;
 static unsigned char answer[8192];
@@ -56,6 +56,7 @@ int steam_http_get_persistent(const char *host,const char *path,const char *acce
     assert(ugc||(!strcmp(host,"client-update.akamai.steamstatic.com")&&!strcmp(path,"/" SHC_ARCHIVE)));
     uint64_t lo,hi;assert(sscanf(headers,"Range: bytes=%" SCNu64 "-%" SCNu64,&lo,&hi)==2&&hi-lo+1==max);
     assert(max<=256*1024);
+    if(http_status){*status=http_status;return 0;}
     if(first_range==UINT64_MAX)first_range=lo;
     if(interrupted&&lo)return -1;
     *status=206;file(ugc?"legacy":package,lo,max,out,size);
@@ -192,17 +193,42 @@ static void check_launch(const char *base,const char *parent)
     atomic_store(&cancel,1);
     assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_CANCEL&&!scan.count);
     atomic_store(&cancel,0);
-    put("game/bad.exe","not a PE");
-    assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_FORMAT&&!scan.count);assert(!unlink("game/bad.exe"));
+    put("game/bad.exe","MZ DOS tool");put("game/odd?.txt","data");
+    assert(!symlink("foo.exe","game/not-a-program"));
+    const char *ignored[]={"game/.ps5steam","game/.ps5steam-cache","game/_CommonRedist","game/ReDiSt"};
+    for(unsigned i=0;i<4;i++){
+        char path[80];assert(!mkdir(ignored[i],0700));snprintf(path,sizeof(path),"%s/link.exe",ignored[i]);
+        assert(!symlink("foo.exe",path));
+    }
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&!scan.incomplete&&scan.count==1);
+    assert(!unlink("game/not-a-program")&&!unlink("game/odd?.txt")&&!unlink("game/bad.exe"));
+    for(unsigned i=0;i<4;i++){
+        char path[80];snprintf(path,sizeof(path),"%s/link.exe",ignored[i]);
+        assert(!unlink(path)&&!rmdir(ignored[i]));
+    }
     assert(!symlink("foo.exe","game/link.exe"));
-    assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_FORMAT&&!scan.count);assert(!unlink("game/link.exe"));
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&scan.count==1);assert(!unlink("game/link.exe"));
+    assert(!link("game/foo.exe","game/hard.exe"));
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&!scan.count);
+    assert(!unlink("game/hard.exe"));
+    put("game/odd?.exe","unrepresentable");
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&scan.count==1);assert(!unlink("game/odd?.exe"));
+    /* A real PE with a broken import RVA still contains a definite marker. */
+    unsigned char *image;size_t bytes;
+    file("game/foo.exe",0,1u<<20,&image,&bytes);
+    size_t off=steam_le32(image+60)+24+112+8;assert(off+8<bytes);
+    memset(image+off,0xff,8);
+    FILE *bad=fopen("game/import.exe","wb");assert(bad&&fwrite(image,1,bytes,bad)==bytes&&!fclose(bad));memory_free(image);
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&scan.count==2);
+    assert(!unlink("game/import.exe"));
+    fail_exe_open=1;assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_IO&&!scan.count);fail_exe_open=0;
     char deep[100]="game";
     for(unsigned i=0;i<11;++i){strcat(deep,"/d");assert(!mkdir(deep,0700));}
-    assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_LIMIT&&!scan.count);
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&scan.count==1);
     for(unsigned i=0;i<11;++i){assert(!rmdir(deep));*strrchr(deep,'/')=0;}
     char long_dir[256];memset(long_dir,'a',sizeof(long_dir)-1);long_dir[255]=0;
     assert(!chdir("game")&&!mkdir(long_dir,0700)&&!chdir(long_dir)&&!mkdir("next",0700)&&!chdir("../.."));
-    assert(so_ceg_scan(spec.install_dir,&scan,&cancel)==SO_LIMIT&&!scan.count);
+    assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.incomplete&&scan.count==1);
     assert(!chdir("game")&&!chdir(long_dir)&&!rmdir("next")&&!chdir("..")&&!rmdir(long_dir)&&!chdir(".."));
     assert(!so_ceg_scan(spec.install_dir,&scan,&cancel)&&scan.count==1&&!strcmp(scan.paths[0],"foo.exe"));
     assert(!so_get_options(parent,APP,&l.options)&&l.options.mode==SO_OFF);
@@ -390,7 +416,18 @@ static void check_workshop(const char *base)
     memory_free(data);
     file("settings/mods.json",0,8192,&data,&n);
     assert(!runtime_json_validate((char *)data,n)&&strstr((char *)data,"\"88\":{}")&&strstr((char *)data,"item.vpk"));memory_free(data);
+    const char *partial=ITEM ".ps5pcgl-aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d.part";
+    const char *stale=ITEM ".ps5pcgl-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.part";
+    const char *manual=ITEM ".ps5pcgl-other.part";
+    put(partial,"he");put(stale,"abandoned");put(manual,"user");
+    l->complete=0;assert(!so_workshop_sync(&job,&session,l,&report)&&!access(stale,F_OK));
+    l->complete=1;
     assert(!so_workshop_sync(&job,&session,l,&report)&&report.kept==2);
+    assert(access(stale,F_OK)&&!access(partial,F_OK)&&!access(manual,F_OK));
+    put(stale,"old");
+    assert(!so_workshop_remove(&job,2)&&!so_workshop_prune(&job,l,2));
+    assert(access(stale,F_OK)&&access(partial,F_OK)&&!access(manual,F_OK));
+    assert(!so_workshop_sync(&job,&session,l,&report)&&report.downloaded==1);
     fault=1;l->items[0].updated++;l->items[1].updated++;
     assert(so_workshop_sync(&job,&session,l,&report)==SO_VERIFY&&report.failed==2);
     fault=0;assert(!access(ITEM "1/Data/level.txt",F_OK)&&!access(ITEM "2/item.vpk",F_OK));
@@ -459,6 +496,14 @@ int main(int argc,char **argv)
         assert(first_range==7&&access("online/." SHC_ARCHIVE ".part",F_OK));
         first_range=UINT64_MAX;
     }
+    const char *old_part="online/.bins_win64.zip.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.part";
+    const char *foreign="online/.bins_win64.zip.custom.part";
+    put(old_part,"old");put(foreign,"user");
+    assert(!strcmp(so_message(SO_PACKAGE_GONE),"online.package_gone"));
+    http_status=404;assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_PACKAGE_GONE);
+    http_status=410;assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_PACKAGE_GONE);
+    http_status=503;assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_NET);
+    http_status=0;assert(access(old_part,F_OK)&&!access(foreign,F_OK));
     interrupted=1;
     assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_NET&&first_range==0);
     interrupted=0;first_range=UINT64_MAX;
@@ -473,8 +518,31 @@ int main(int argc,char **argv)
     if(synthetic)power_cuts(argv[1],parent,argv[2]);
     check_launch(argv[1],parent);
     check_workshop(argv[1]);
-    put(synthetic?"online/client/bin/shaders/example":"online/client/bin/audio.dll","damaged");
+    put(synthetic?"online/client/bin/shaders/example":"online/client/bin/service_current_versions.vdf","rewritten");
+    first_range=UINT64_MAX;
+    assert(!so_client_check(parent,&client)&&!so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)&&first_range==UINT64_MAX);
+    const char *injected[]={"online/client/unknown.DlL","online/client/new.exe","online/client/bin/steam.exe","online/client/bin/extra.dll"};
+    for(unsigned i=0;i<4;++i){
+        put(injected[i],"unexpected");assert(so_client_check(parent,&client)==SO_VERIFY);
+        assert(so_client_verify(parent,&client,SO_ONLINE,&cancel)==SO_VERIFY);
+        assert(!unlink(injected[i]));
+    }
+    assert(!symlink("steamclient64.dll","online/client/link.dll"));
+    assert(so_client_check(parent,&client)==SO_VERIFY&&!unlink("online/client/link.dll"));
+    cancel_hash=&cancel;
+    assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_CANCEL&&first_range==UINT64_MAX);
+    atomic_store(&cancel,0);
+    assert(!so_client_verify(parent,&client,SO_CEG,&cancel)&&!atomic_load(&cancel));
+    assert(so_client_verify(parent,&client,SO_ONLINE,&cancel)==SO_CANCEL);
+    cancel_hash=NULL;atomic_store(&cancel,0);
+    assert(!so_client_verify(parent,&client,SO_ONLINE,&cancel));
+    /* Selected DLLs only at handoff. Full preflight still detects unrelated tampering. */
+    assert(!rename("online/client/steamclient.dll","online/client32"));
+    put("online/client/steamclient.dll","damaged");
+    assert(!so_client_verify(parent,&client,SO_ONLINE,&cancel)&&client.dll64[0]&&!client.dll32[0]);
+    assert(so_client_verify(parent,&client,SO_CEG,&cancel)==SO_VERIFY);
     assert(so_client_check(parent,&client)==SO_VERIFY);
+    assert(!rename("online/client32","online/client/steamclient.dll"));
     /* The other ABI must fail even when the on-disk marker agrees with it. */
     SoClient other={0};strcpy(other.version,"1797911173");
     strcpy(other.dll64,"86733271337f4da121be79dbf1112373ffe1dc96484e4f5d8882f4bdafe0a8b1");
@@ -485,6 +553,8 @@ int main(int argc,char **argv)
     /* Corrupt a DLL while leaving the trusted list intact. */
     assert(!rename("online/client/steamclient64.dll","online/original"));
     put("online/client/steamclient64.dll","damaged");
+    assert(!so_client_verify(parent,&client,SO_CEG,&cancel)&&client.dll32[0]&&client.service[0]&&!client.dll64[0]);
+    assert(so_client_verify(parent,&client,SO_ONLINE,&cancel)==SO_VERIFY);
     assert(so_client_check(parent,&client)==SO_VERIFY);
     assert(!rename("online/original","online/client/steamclient64.dll"));
     put("online/client/.ps5pcgl-files","short");

@@ -58,11 +58,56 @@ class Runtime45(unittest.TestCase):
         for s in ('PW_ONLINE_INIT', 'PW_HELPER_EXITED', 'pw_children_ps5_alive', '!children.hook_set',
                   '!children_helper_wanted', 'pw_online_poll', 'title_notify', 'ps5pcgl/steam-host.ready'):
             self.assertIn(s, self.title)
-        steps = ['pw_online_begin(', 'pw_helper_start(', 'pw_online_ready(&online, status) != 1',
+        steps = ['pw_online_begin(', 'pw_helper_start(', 'pw_online_ready(&online, status) == 1',
                  'pw_online_error(', 'pw_online_end(', 'exit(1)']
         self.assertEqual([title.index(s) for s in steps], sorted(title.index(s) for s in steps))
         self.assertIn('online_required ? pw_children_ps5_alive : NULL', title)
         self.assertIn('if (online_required &&', title)
+
+    def test_unavailable_loader_and_unconfirmed_helper_abort(self):
+        title = added(self.title, 'native/wine64_main.c')
+        standalone = added((SOURCE / 'title-helper-exit.patch').read_text(), 'native/wine64_main.c')
+        self.assertEqual(standalone, title)
+        self.assertIn('if (online_required && !helper_ready)', title)
+        setup = title[title.index('    if (online_required && (!children.hook_set'):].split('    }', 1)[0] + '    }'
+        hook = title[title.index('    int status = PW_HELPER_NO_START;'):title.index('        exit(1);')] + '        exit(1);\n    }'
+        source = r"""
+#include <assert.h>
+enum { PW_HELPER_READY, PW_HELPER_NO_START=7, PW_HELPER_BAD_PATH=8 };
+struct { int hook_set; } children;
+static int online_required, children_helper_wanted, children_helper, online, ready, result, closed, logged, calls;
+static int pw_helper_required_failed(int *cfg,int status){return *cfg && status;}
+#define pw_online_begin(s,path) channel_error
+#define pw_helper_start(...) (++calls,result)
+static int pw_online_ready(int *s,int status){assert(s==&online && !status);return ready;}
+static int pw_online_error(int *s){assert(!closed);return 9;}
+static void pw_online_end(int *s){assert(logged==9);closed=1;}
+#define PS5LOG_LOG(fmt,code,stage) (logged=(stage))
+#define leave_game(reason) ((void)0)
+#define exit(status) return status
+static int run(int channel_error) {
+""" + setup.replace('PS5LOG_LOG("PW_ONLINE setup=0");','') + '\n' + hook + r"""
+    return 0;
+}
+int main(void){
+    online_required=1;
+    for(int bits=0;bits<7;++bits){
+        children.hook_set=bits&1;children_helper_wanted=bits&2;children_helper=bits&4;
+        assert(run(0)==1 && calls==0);
+    }
+    children.hook_set=children_helper_wanted=children_helper=1;
+    ready=1;assert(run(-1)==1 && closed && !calls);
+    closed=0;children_helper_wanted=1;result=9;assert(run(0)==1 && closed);
+    closed=0;children_helper_wanted=1;result=0;ready=0;assert(run(0)==1 && closed);
+    closed=0;children_helper_wanted=1;ready=-1;assert(run(0)==1 && closed);
+    closed=0;children_helper_wanted=1;ready=1;assert(!run(0) && !closed);
+    online_required=0;children.hook_set=children_helper_wanted=0;assert(!run(0));
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['clang','-x','c','-std=c11','-','-o',tmp+'/gate'],input=source,text=True,check=True)
+            subprocess.run([tmp+'/gate'],check=True)
 
     def test_channel_from_the_export(self):
         with tempfile.TemporaryDirectory() as work:

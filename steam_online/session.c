@@ -304,7 +304,7 @@ int so_prepare_tile(uint64_t owner,const SoLaunch *l,RuntimeLaunchSpec *spec)
     RuntimeLaunchSpec copy=*spec;
     int rc=so_plan(&copy,l);if(rc)return rc;
     SoClient client;
-    if((rc=so_cleanup(l->prefix,l->parent,owner))||(rc=so_client_check(l->parent,&client)))return rc;
+    if((rc=so_cleanup(l->prefix,l->parent,owner))||(rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel)))return rc;
     int p=so_root(l->prefix);if(p<0)return SO_IO;
     int d=so_dir(p,SO_SESSION,0);close(p);if(d<0)return SO_AUTH;
     int f=so_file(d,"online-session.txt");if(f<0){close(d);return SO_AUTH;}
@@ -354,7 +354,7 @@ int so_prepare(SteamNative *s,const SoLaunch *l,RuntimeLaunchSpec *spec)
        steam_native_token_identity(s->token,&id)||id!=a->owner||steam_native_owns_app(s,spec->appid)!=1)return SO_AUTH;
     char social[768],text[12288];SoClient client;
     if((rc=so_social(l->friends,id,spec->appid,&l->social,social,sizeof(social)))||
-       (rc=so_client_check(l->parent,&client))||(rc=so_cleanup(l->prefix,l->parent,0)))return rc;
+       (rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel?l->cancel:s->cancelled))||(rc=so_cleanup(l->prefix,l->parent,0)))return rc;
     int p=so_root(l->prefix),r=so_root(l->parent),d=-1;
     rc=SO_IO;
     if(p<0||r<0||(d=so_dir(p,SO_SESSION,1))<0||fchmod(d,0700))goto done;

@@ -40,6 +40,9 @@ int so_workshop_list(const SoWorkshop *,SoLocal *,unsigned capacity,unsigned *co
 int so_workshop_enabled(const SoWorkshop *,uint64_t id,int *enabled);
 int so_workshop_enable(const SoWorkshop *,uint64_t id,int enabled);
 int so_workshop_remove(const SoWorkshop *,uint64_t id);
+/* Run after an explicit removal with the current snapshot. Never infer
+ * abandonment from an incomplete subscription list. */
+int so_workshop_prune(const SoWorkshop *,const SoSubscriptions *,uint64_t removed);
 int so_workshop_sync(const SoWorkshop *,SteamNative *,const SoSubscriptions *,SoReport *);
 /* Export the local view, also usable offline. settings may be NULL for Online.
  * SO_CONFLICT protects existing hand-authored files. */

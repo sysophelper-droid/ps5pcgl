@@ -168,6 +168,7 @@ typedef struct {
     char runtime_version[32];
     uint32_t caps;                       /* RUNTIME_CAP_* of the installed runtime */
     uint8_t online;                      /* suppress the separate presence payload */
+    uint8_t online_ceg,online_scan_hint;  /* report only the effective mode and incomplete non-CEG scan */
     uint8_t pad_switch;                  /* installed runtime accepts [overlay] pad_switch */
     uint8_t hud_xl;                      /* manifest accepts [hud] size = 3 */
     uint8_t stall_hint;                  /* installed runtime accepts [stall] text_hint */

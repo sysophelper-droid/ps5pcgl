@@ -23,6 +23,10 @@ int so_client_check(const char *root,SoClient *c)
     memset(c,0,sizeof(*c));memset(c->dll32,'a',64);memset(c->dll64,'b',64);memset(c->service,'c',64);
     return 0;
 }
+int so_client_verify(const char *root,SoClient *c,unsigned mode,atomic_int *cancel)
+{
+    (void)mode;return cancel&&atomic_load(cancel)?SO_CANCEL:so_client_check(root,c);
+}
 int so_client_install(const char *root,const char *host,atomic_int *stop,SoProgress cb,void *arg,SoClient *out)
 {
     assert(host&&strstr(host,"/app0/steam-online"));if(atomic_load(stop))return SO_CANCEL;

@@ -148,11 +148,12 @@ int pe_import_names(const PeReader *r,const PeImage *o,int (*fn)(void *ctx,const
   PeDirectory d=o->directories[dir];if(!d.rva||!d.size)continue;uint32_t entry=delay?32u:20u;
   for(uint32_t i=0;i<PE_MAX_IMPORT_DLLS;++i){
    uint64_t rva=(uint64_t)d.rva+(uint64_t)i*entry;unsigned char e[32];
-   if(rva>UINT32_MAX-entry||pe_read_rva(r,o,(uint32_t)rva,e,entry))return fail(EINVAL);
+   if(rva>UINT32_MAX-entry)return fail(EINVAL);
+   if(pe_read_rva(r,o,(uint32_t)rva,e,entry))return -1;
    int zero=1;for(uint32_t k=0;k<entry;++k)if(e[k]){zero=0;break;}
    uint32_t name=le32(e+(delay?4:12));if(zero||!name)break;
    if(delay&&!(le32(e)&1u)){uint32_t converted;if(pe_va_to_rva(o,name,&converted))continue;name=converted;}
-   char text[256];if(read_string(r,o,name,text,sizeof(text)))continue;
+   char text[256];errno=0;if(read_string(r,o,name,text,sizeof(text))){if(errno&&errno!=EINVAL)return -1;continue;}
    if(fn(ctx,text,delay))return 0;
   }
  }

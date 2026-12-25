@@ -28,6 +28,10 @@ int so_atomic(int dir,const char *name,const void *data,size_t n);
 int so_remove(int dir,const char *name);
 int so_tree(int dir,const char *name,unsigned depth);
 int so_hash(int dir,const char *name,char hex[65]);
+int so_hash_cancel(int dir,const char *name,char hex[65],atomic_int *cancel);
+/* SO_OFF checks every binary during preflight. A launch mode rechecks its host and loaded DLLs. */
+int so_client_verify(const char *parent,SoClient *,unsigned mode,atomic_int *cancel);
+int so_prune_parts(int dir,const char *prefix,const char (*keep)[41],unsigned count,atomic_int *cancel);
 int so_number(const char *,uint64_t *);
 int so_partial(int dir,const char *name,uint64_t bytes,uint64_t *have);
 int so_range(const char *host,const char *path,uint64_t bytes,int fd,atomic_int *,SoProgress,void *);

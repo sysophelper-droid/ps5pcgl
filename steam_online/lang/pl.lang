@@ -38,3 +38,6 @@ online.verify_error = Nie udało się potwierdzić integralności plików Steam.
 online.runtime_error = Ta wersja środowiska uruchomieniowego nie obsługuje wybranego trybu Steam.
 online.cancelled = Anulowano
 online.network_error = Nie udało się połączyć ze Steam. Spróbuj ponownie.
+online.package_gone = Valve nie udostępnia już wymaganych plików Steam. Zaktualizuj aplikację lub graj offline.
+online.scan_hint = Nie udało się sprawdzić całej gry pod kątem CEG. Start w zwykłym trybie online.
+online.ceg_env = CEG wymaga pięciu wpisów środowiska. Ten start pomija własne wpisy.

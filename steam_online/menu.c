@@ -67,6 +67,7 @@ const char *so_message(int result)
     case SO_FORMAT:return "online.data_error";
     case SO_CONFLICT:return "online.conflict";
     case SO_VERIFY:return "online.verify_error";
+    case SO_PACKAGE_GONE:return "online.package_gone";
     case SO_RUNTIME:return "online.runtime_error";
     case SO_CANCEL:return "online.cancelled";
     default:return "online.network_error";

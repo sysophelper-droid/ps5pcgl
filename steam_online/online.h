@@ -7,7 +7,7 @@
 /* Standalone, single writer on the Steam worker. No UI, logging or global session.
  * The caller owns all plain structs. Zero-initialise options (offline) and snapshots. */
 enum { SO_OK=0, SO_IO=-100, SO_FORMAT=-101, SO_AUTH=-102, SO_CONFLICT=-103,
-       SO_LIMIT=-104, SO_VERIFY=-105, SO_RUNTIME=-106, SO_CANCEL=-107, SO_NET=-108 };
+       SO_LIMIT=-104, SO_VERIFY=-105, SO_RUNTIME=-106, SO_CANCEL=-107, SO_NET=-108, SO_PACKAGE_GONE=-109 };
 enum { SO_OFF, SO_ONLINE, SO_CEG }; /* explicit opt-in, per game */
 enum { SO_INVITES_OFF, SO_JOIN, SO_ASK, SO_SHOW };
 typedef struct {
@@ -52,8 +52,9 @@ int so_client_install(const char *parent,const char *hosts,atomic_int *cancel,So
 int so_client_check(const char *parent,SoClient *);
 
 #define SO_CEG_MAX 32
-typedef struct { unsigned count; char paths[SO_CEG_MAX][260]; } SoCeg;
-/* On any nonzero result the scan is inconclusive and the output is cleared. */
+typedef struct { unsigned count; char paths[SO_CEG_MAX][260]; int incomplete; } SoCeg;
+/* A successful partial scan keeps confirmed hits. Without hits, use normal
+ * Online and show the incomplete-scan hint. Cancellation or I/O clears out. */
 int so_ceg_scan(const char *game,SoCeg *,atomic_int *cancel);
 typedef struct { uint32_t id,owner; uint64_t manifest; } SoDepot;
 typedef struct {
@@ -68,6 +69,7 @@ typedef struct {
     SoOptions options;
     uint32_t caps;
     int debug_registers; /* set only for a runtime with the companion patch */
+    atomic_int *cancel; /* optional UI cancellation while validating the handoff */
 } SoLaunch;
 /* Before publishing a profile. Preserves the spec on failure. Restores the game's
  * original Steam API. Offline callers continue the existing pipeline unchanged. */

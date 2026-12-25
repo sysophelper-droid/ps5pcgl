@@ -3705,3 +3705,6 @@ online.trust = Instaluj tylko zaufane mody. Zsynchronizować subskrypcje?
 online.retry = Spróbuj ponownie
 online.host_error = Nie udało się uruchomić Steam. Spróbuj ponownie z biblioteki.
 online.ceg_error = Steam nie przygotował gry. Sprawdź dostęp do plików i zaloguj się ponownie.
+online.package_gone = Valve nie udostępnia już wymaganych plików Steam. Zaktualizuj aplikację lub graj offline.
+online.scan_hint = Nie udało się sprawdzić całej gry pod kątem CEG. Start w zwykłym trybie online.
+online.ceg_env = CEG wymaga pięciu wpisów środowiska. Ten start pomija własne wpisy.

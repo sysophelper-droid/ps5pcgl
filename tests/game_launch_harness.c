@@ -380,6 +380,9 @@ static void json_text(const char *key, const char *s)
 static void print_report(const char *key, int rc, const GameLaunchReport *r)
 {
     printf("\"%s\":{\"rc\":%d,\"stage\":%d,\"error\":%d,\"errno\":%d,", key, rc, r->stage, r->error, r->sys_errno);
+#if PS5PCGL_STEAM_ONLINE
+    printf("\"online_ceg\":%u,\"online_scan_hint\":%u,",r->online_ceg,r->online_scan_hint);
+#endif
     json_text("reason", r->reason);
     {   /* the detail as a code (docs/I18N.md section 9): its Polish text equals reason, English resolves too */
         char pl[256], en[256];

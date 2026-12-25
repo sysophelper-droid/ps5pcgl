@@ -2884,3 +2884,6 @@ online.trust = Install only mods you trust. Sync subscriptions?
 online.retry = Try again
 online.host_error = Steam did not start. Try again from the game library.
 online.ceg_error = Steam could not prepare the game. Check file access and sign in again.
+online.package_gone = Valve no longer offers the required Steam files. Update the launcher or play offline.
+online.scan_hint = The CEG check was incomplete. Starting in standard Online mode.
+online.ceg_env = CEG needs all five environment entries. Custom entries are skipped for this launch.

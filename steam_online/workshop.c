@@ -113,6 +113,45 @@ int so_workshop_enabled(const SoWorkshop *j,uint64_t id,int *enabled)
     char name[80];off_name(name,j,id);*enabled=!exists(d,name);
     close(d);close(w);return 0;
 }
+int so_ws_legacy_url(const char *url,char host[128],const char **path,char digest[41])
+{
+    const char domain[]="steamusercontent.com";
+    if(strncmp(url,"https://",8))return SO_FORMAT;
+    const char *h=url+8,*p=strchr(h,'/');if(!p||strncmp(p,"/ugc/",5))return SO_FORMAT;
+    size_t n=(size_t)(p-h),m=sizeof(domain)-1;
+    if(n>=128||n<m||memcmp(p-m,domain,m)||(n!=m&&(n<=m+1||p[-(int)m-1]!='.')))return SO_FORMAT;
+    memcpy(host,h,n);host[n]=0;
+    if(strspn(host,"abcdefghijklmnopqrstuvwxyz0123456789-.")!=n||host[0]=='.'||strstr(host,".."))return SO_FORMAT;
+    *path=p;p+=5;n=strspn(p,"0123456789");
+    if(!n||n>20||p[n]!='/')return SO_FORMAT;
+    p+=n+1;
+    if(strspn(p,"0123456789ABCDEFabcdef")!=40||(p[40]&&strcmp(p+40,"/")))return SO_FORMAT;
+    for(unsigned i=0;i<40;++i)digest[i]=(char)(p[i]>='A'&&p[i]<='F'?p[i]+32:p[i]);
+    digest[40]=0;return 0;
+}
+static int prune_parts(int dir,const SoWorkshop *job,const SoSubscriptions *l,uint64_t removed)
+{
+    if(!l->complete||l->received!=l->total)return 0;
+    char (*keep)[41]=memory_alloc(SO_ITEMS*sizeof(*keep));if(!keep)return SO_LIMIT;
+    unsigned n=0;
+    for(unsigned i=0;i<l->count;++i){
+        const SoItem *item=&l->items[i];char host[128];const char *path;
+        if(!item->legacy||item->id==removed)continue;
+        /* A malformed reference is not evidence that a partial is stale. */
+        if(!memchr(item->url,0,sizeof(item->url))||so_ws_legacy_url(item->url,host,&path,keep[n])){
+            memory_free(keep);return 0;
+        }
+        ++n;
+    }
+    int rc=so_prune_parts(dir,".ps5pcgl-",keep,n,job->cancel);
+    memory_free(keep);return rc;
+}
+int so_workshop_prune(const SoWorkshop *job,const SoSubscriptions *l,uint64_t removed)
+{
+    if(!job||!l||l->count>SO_ITEMS||!l->pages||l->app!=job->app||l->owner!=job->owner)return SO_FORMAT;
+    int w,d,rc=so_ws_directory(job,&w,&d);if(rc)return rc;
+    rc=prune_parts(d,job,l,removed);close(d);close(w);return rc;
+}
 static int discard(int d,const SoWorkshop *j,uint64_t id)
 {
     SoInstalled r;int rc=local(d,j,id,&r);
@@ -208,7 +247,8 @@ int so_workshop_sync(const SoWorkshop *j,SteamNative *s,const SoSubscriptions *l
         if(discard(d,j,before[i].id)){failure(report,SO_IO);rc=SO_IO;goto done;}
         ++report->removed;
     }
-    rc=report->first_error;
+    rc=prune_parts(d,j,l,0);
+    if(!rc)rc=report->first_error;
 done:
     memory_free(before);close(d);close(w);return rc;
 }

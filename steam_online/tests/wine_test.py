@@ -34,12 +34,17 @@ def check(wine):
         assert 'signal_bp_forget(' in section(vm,'static void delete_view(', 'static void register_view(')
         assert 'watch_page_invalidate_range(' in section(vm,'static NTSTATUS decommit_pages(', '    set_page_vprot_bits( base, size, 0, VPROT_COMMITTED );')
         assert 'free_xol_slot( data )' in vm
+        lock=section(vm,'void virtual_bp_enter(', 'BOOL virtual_bp_patch(')
+        assert 'server_enter_uninterrupted_section' not in lock and 'mutex_lock( &virtual_mutex )' in lock
+        assert 'hw_exec_step_generation = generation' in section(signal,'case TRAP_x86_BPTFLT:', '/* fall through */\n    default:\n        rec.ExceptionCode = EXCEPTION_BREAKPOINT;')
         wow=section(signal,'NTSTATUS get_thread_wow64_context(', '    if (!(wow_frame = get_cpu_area')
         after=wow.split('if (ret || !self) return ret;')[1].split('if (!(needed_flags')[0]
         # Include the post-server branch verbatim, so a stale context write is observable.
         pieces=[
             section(vm,'void virtual_bp_enter(', 'void *virtual_watch_get_alias('),
-            section(signal,'struct sw_exec_bp\n', 'static BOOL sw_exec_bp_step_done('),
+            section(signal,'static inline unsigned int hw_bp_dr7_mode(', '/* The instruction at fault_rip'),
+            section(signal,'static void hw_bp_promote_exec_page(', 'static int hw_x86_modrm_len_ext('),
+            section(signal,'static void hw_bp_sync(', 'static BYTE hw_exec_match_mask('),
             section(vm,'struct watch_page\n','static int watch_page_prot_mask('),
             section(vm,'static void watch_page_invalidate_range( const void *base, size_t size, BOOL decommit )\n{','static char *watch_alias_pool_base;'),
             section(vm,'void *virtual_watch_get_alias(', 'static int get_host_page_unix_prot('),

@@ -1,20 +1,20 @@
-From 57f10713bdd1935f1809ccfbea21c46cd405fe37 Mon Sep 17 00:00:00 2001
+From 444f86351cfb6bf2f34ff52be408e61aa213c2cc Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Fri, 25 Dec 2026 04:27:17 +0100
 Subject: [PATCH] wine: add opt-in PS5 debug registers for Steam CEG (1307)
 
 Ported from leolobato/prospero-win e15fc3af1137f73b37e7a31295a000df5733fd24, Wine 1034 and 1059 (LGPL-2.1-or-later). Original attribution in the Wine patch.
 ---
- ...07-ntdll-ps5-emulate-debug-registers.patch | 2990 +++++++++++++++++
- 1 file changed, 2990 insertions(+)
+ ...07-ntdll-ps5-emulate-debug-registers.patch | 3002 +++++++++++++++++
+ 1 file changed, 3002 insertions(+)
  create mode 100644 wine/patches/1307-ntdll-ps5-emulate-debug-registers.patch
 
 diff --git a/wine/patches/1307-ntdll-ps5-emulate-debug-registers.patch b/wine/patches/1307-ntdll-ps5-emulate-debug-registers.patch
 new file mode 100644
-index 0000000..81d75c2
+index 0000000..a379a8f
 --- /dev/null
 +++ b/wine/patches/1307-ntdll-ps5-emulate-debug-registers.patch
-@@ -0,0 +1,2990 @@
+@@ -0,0 +1,3002 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: prospero-win <prospero-win@invalid>
 +Date: Tue, 8 Dec 2026 04:00:00 +0100
@@ -35,10 +35,11 @@ index 0000000..81d75c2
 +
 +Enable this only for PW_DEBUG_REGS=1 at process initialization. Serialize
 +breakpoints with Wine's mappings, discard stale backing on decommit and
-+recycle thread step slots. No additional diagnostic output.
++recycle thread step slots. Track each promoted breakpoint generation and
++keep signal paths out of slow-lock diagnostics. No additional diagnostic output.
 +---
 +diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
-+index 803009c..83a4116 100644
++index 803009c..fc15882 100644
 +--- a/dlls/ntdll/unix/signal_x86_64.c
 ++++ b/dlls/ntdll/unix/signal_x86_64.c
 +@@ -837,6 +837,10 @@ struct amd64_thread_data
@@ -52,7 +53,7 @@ index 0000000..81d75c2
 + #endif
 + };
 +
-+@@ -917,6 +921,1682 @@ static BOOL pw_suspend_deferred( struct thread_data *data, int signal )
++@@ -917,6 +921,1684 @@ static BOOL pw_suspend_deferred( struct thread_data *data, int signal )
 + }
 + #endif
 +
@@ -76,7 +77,7 @@ index 0000000..81d75c2
 ++
 ++struct sw_exec_bp
 ++{
-++    ULONG64      addr;
+++    ULONG64      addr, generation;
 ++    unsigned int refcount;
 ++    BYTE         orig_byte;
 ++};
@@ -85,6 +86,7 @@ index 0000000..81d75c2
 ++/* Serialized by virtual_mutex, including the mapping lifetime and its protections.
 ++ * Only the fast negative check is lock-free. */
 ++static unsigned int sw_exec_bp_count;
+++static ULONG64 sw_exec_bp_generation; /* monotonically assigned under virtual_mutex, zero is never armed */
 ++
 ++static BOOL sw_exec_bp_any(void)
 ++{
@@ -106,7 +108,16 @@ index 0000000..81d75c2
 ++    }
 ++}
 ++
-++static BOOL sw_exec_bp_arm_locked( ULONG64 addr )
+++static struct sw_exec_bp *sw_exec_bp_find_locked( ULONG64 addr, ULONG64 generation )
+++{
+++    unsigned int i;
+++    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); ++i)
+++        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr && sw_exec_bps[i].generation == generation)
+++            return &sw_exec_bps[i];
+++    return NULL;
+++}
+++
+++static ULONG64 sw_exec_bp_arm_locked( ULONG64 addr )
 ++{
 ++    int free_idx = -1;
 ++    unsigned int i;
@@ -116,7 +127,7 @@ index 0000000..81d75c2
 ++        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
 ++        {
 ++            sw_exec_bps[i].refcount++;
-++            return TRUE;
+++            return sw_exec_bps[i].generation;
 ++        }
 ++        if (!sw_exec_bps[i].refcount && free_idx < 0) free_idx = (int)i;
 ++    }
@@ -124,32 +135,22 @@ index 0000000..81d75c2
 ++    {
 ++        BYTE orig;
 ++        if (!virtual_bp_patch( addr, 0xcc, &orig )) return FALSE;
+++        if (!++sw_exec_bp_generation) ++sw_exec_bp_generation;
+++        sw_exec_bps[free_idx].generation = sw_exec_bp_generation;
 ++        sw_exec_bps[free_idx].addr = addr;
 ++        sw_exec_bps[free_idx].refcount = 1;
 ++        sw_exec_bps[free_idx].orig_byte = orig;
 ++        __atomic_add_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
-++        return TRUE;
+++        return sw_exec_bp_generation;
 ++    }
 ++}
 ++
-++static void sw_exec_bp_disarm_locked( ULONG64 addr )
+++static void sw_exec_bp_disarm_locked( struct sw_exec_bp *bp )
 ++{
-++    unsigned int i;
-++
-++    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); i++)
-++    {
-++        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
-++        {
-++            if (--sw_exec_bps[i].refcount == 0)
-++            {
-++                virtual_bp_patch( addr, sw_exec_bps[i].orig_byte, NULL );
-++                sw_exec_bps[i].addr = 0;
-++                sw_exec_bps[i].orig_byte = 0;
-++                __atomic_sub_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
-++            }
-++            return;
-++        }
-++    }
+++    if (--bp->refcount) return;
+++    virtual_bp_patch( bp->addr, bp->orig_byte, NULL );
+++    memset( bp, 0, sizeof(*bp) );
+++    __atomic_sub_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
 ++}
 ++
 ++static BOOL sw_exec_bp_prepare_step( struct thread_data *data, ULONG64 addr )
@@ -165,6 +166,7 @@ index 0000000..81d75c2
 ++        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
 ++        {
 ++            virtual_bp_patch( addr, sw_exec_bps[i].orig_byte, NULL );
+++            data->hw_exec_step_generation = sw_exec_bps[i].generation;
 ++            data->hw_exec_step = addr;
 ++            armed = TRUE;
 ++            break;
@@ -176,24 +178,16 @@ index 0000000..81d75c2
 ++
 ++static BOOL sw_exec_bp_step_done( struct thread_data *data )
 ++{
-++    ULONG64 addr;
-++    unsigned int i;
-++
+++    ULONG64 addr, generation;
 ++    sigset_t mask;
 ++
 ++    if (!data || !data->hw_exec_step) return FALSE;
 ++    addr = data->hw_exec_step;
-++    data->hw_exec_step = 0;
+++    generation = data->hw_exec_step_generation;
+++    data->hw_exec_step = data->hw_exec_step_generation = 0;
 ++
 ++    virtual_bp_enter( &mask );
-++    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); i++)
-++    {
-++        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
-++        {
-++            virtual_bp_patch( addr, 0xcc, NULL );
-++            break;
-++        }
-++    }
+++    if (sw_exec_bp_find_locked( addr, generation )) virtual_bp_patch( addr, 0xcc, NULL );
 ++    virtual_bp_leave( &mask );
 ++    return TRUE;
 ++}
@@ -231,13 +225,14 @@ index 0000000..81d75c2
 ++    {
 ++        if (amd64_data->hw_bp_mode[i] == 2 && ((struct teb_data *)amd64_data)->hw_bp_armed[i] == fault_page && dr[i])
 ++        {
-++            BOOL ok;
+++            ULONG64 generation;
 ++            sigset_t mask;
 ++            virtual_bp_enter( &mask );
 ++            virtual_watch_page_update( (void *)(uintptr_t)fault_page, 2, NULL, 0 );
-++            ok = sw_exec_bp_arm_locked( dr[i] );
-++            if (ok)
+++            generation = sw_exec_bp_arm_locked( dr[i] );
+++            if (generation)
 ++            {
+++                ((struct teb_data *)amd64_data)->hw_bp_generation[i] = generation;
 ++                amd64_data->hw_bp_mode[i] = 4;
 ++                ((struct teb_data *)amd64_data)->hw_bp_armed[i] = dr[i];
 ++            }
@@ -626,14 +621,22 @@ index 0000000..81d75c2
 ++            new_page = (dr[i] & ~(len - 1)) & ~(ULONG64)host_mask;
 ++        }
 ++
-++        if (old_mode == 4 && new_mode == 2 && old_armed == dr[i]) continue;
 ++        if (old_mode == new_mode && old_armed == new_page) continue;
 ++
 ++        if (old_mode == 4 && old_armed)
 ++        {
+++            struct teb_data *teb = (struct teb_data *)amd64_data;
+++            struct sw_exec_bp *bp;
 ++            sigset_t mask;
 ++            virtual_bp_enter( &mask );
-++            sw_exec_bp_disarm_locked( old_armed );
+++            bp = sw_exec_bp_find_locked( old_armed, teb->hw_bp_generation[i] );
+++            if (bp && new_mode == 2 && old_armed == dr[i])
+++            {
+++                virtual_bp_leave( &mask );
+++                continue;
+++            }
+++            if (bp) sw_exec_bp_disarm_locked( bp );
+++            teb->hw_bp_generation[i] = 0;
 ++            virtual_bp_leave( &mask );
 ++            old_mode = 0;
 ++            old_armed = 0;
@@ -1735,7 +1738,7 @@ index 0000000..81d75c2
 + static unsigned int frame_size;
 + static unsigned int xstate_size = sizeof(XSAVE_AREA_HEADER);
 + static UINT64 xstate_extended_features;
-+@@ -1753,8 +3433,16 @@ static void restore_context( struct thread_data *data, const struct xcontext *xc
++@@ -1753,8 +3435,16 @@ static void restore_context( struct thread_data *data, const struct xcontext *xc
 +         amd64_data->dr3 = context->Dr3;
 +         amd64_data->dr6 = context->Dr6;
 +         amd64_data->dr7 = context->Dr7;
@@ -1752,7 +1755,7 @@ index 0000000..81d75c2
 +     if (FPU_sig(sigcontext)) memcpy( FPU_sig(sigcontext), &context->FltSave, sizeof(context->FltSave) );
 + #ifdef __PROSPERO__
 +     if (!resumed) pw_set_host_fs( data, sigcontext );
-+@@ -1824,6 +3512,20 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
++@@ -1824,6 +3514,20 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
 +     }
 +     else flags &= ~CONTEXT_XSTATE;
 +
@@ -1773,7 +1776,7 @@ index 0000000..81d75c2
 +     /* debug registers require a server call */
 +     if (self && (flags & CONTEXT_DEBUG_REGISTERS))
 +         self = (amd64_data->dr0 == context->Dr0 &&
-+@@ -1849,6 +3551,9 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
++@@ -1849,6 +3553,9 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
 +             amd64_data->dr3 = context->Dr3;
 +             amd64_data->dr6 = context->Dr6;
 +             amd64_data->dr7 = context->Dr7;
@@ -1783,7 +1786,7 @@ index 0000000..81d75c2
 +         }
 +     }
 +
-+@@ -2033,6 +3738,10 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
++@@ -2033,6 +3740,10 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
 +             frame->restore_flags |= CONTEXT_XSTATE;
 +         }
 +     }
@@ -1794,7 +1797,7 @@ index 0000000..81d75c2
 +     /* update the cached version of the debug registers */
 +     if (needed_flags & CONTEXT_DEBUG_REGISTERS)
 +     {
-+@@ -2043,6 +3752,7 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
++@@ -2043,6 +3754,7 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
 +         amd64_data->dr6 = context->Dr6;
 +         amd64_data->dr7 = context->Dr7;
 +     }
@@ -1802,7 +1805,7 @@ index 0000000..81d75c2
 +     set_context_exception_reporting_flags( &context->ContextFlags, CONTEXT_SERVICE_ACTIVE );
 +     return STATUS_SUCCESS;
 + }
-+@@ -2064,6 +3774,19 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
++@@ -2064,6 +3776,19 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
 +     if (size != sizeof(I386_CONTEXT)) return STATUS_INFO_LENGTH_MISMATCH;
 +     if (self && !frame) return STATUS_ACCESS_DENIED;
 +
@@ -1822,7 +1825,7 @@ index 0000000..81d75c2
 +     /* debug registers require a server call */
 +     if (self && (flags & CONTEXT_I386_DEBUG_REGISTERS))
 +         self = (amd64_data->dr0 == context->Dr0 &&
-+@@ -2085,6 +3808,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
++@@ -2085,6 +3810,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
 +             amd64_data->dr3 = context->Dr3;
 +             amd64_data->dr6 = context->Dr6;
 +             amd64_data->dr7 = context->Dr7;
@@ -1832,7 +1835,7 @@ index 0000000..81d75c2
 +         }
 +         if (!(flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return ret;
 +     }
-+@@ -2110,6 +3836,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
++@@ -2110,6 +3838,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
 +         wow_frame->EFlags = context->EFlags;
 +         wow_frame->SegCs  = context->SegCs;
 +         wow_frame->SegSs  = context->SegSs;
@@ -1842,7 +1845,7 @@ index 0000000..81d75c2
 +         cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
 +     }
 +     if (flags & CONTEXT_I386_SEGMENTS)
-+@@ -2184,6 +3913,10 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
++@@ -2184,6 +3915,10 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
 +     {
 +         NTSTATUS ret = get_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_I386 );
 +         if (ret || !self) return ret;
@@ -1853,7 +1856,7 @@ index 0000000..81d75c2
 +         /* update the cached version of the debug registers */
 +         if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS)
 +         {
-+@@ -2194,6 +3927,7 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
++@@ -2194,6 +3929,7 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
 +             amd64_data->dr6 = context->Dr6;
 +             amd64_data->dr7 = context->Dr7;
 +         }
@@ -1861,7 +1864,7 @@ index 0000000..81d75c2
 +         if (!(needed_flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return ret;
 +     }
 +
-+@@ -3656,6 +5390,169 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
++@@ -3656,6 +5392,169 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
 +         rec.NumberParameters = 2;
 +         rec.ExceptionInformation[0] = (ERROR_sig(sigcontext) >> 1) & 0x09;
 +         rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
@@ -2031,7 +2034,7 @@ index 0000000..81d75c2
 +         if (!virtual_handle_fault( data, &rec, (void *)RSP_sig(sigcontext) ) ||
 +             check_invalid_gsbase( data, sigcontext )
 + #ifdef __PROSPERO__
-+@@ -3664,7 +5561,7 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
++@@ -3664,7 +5563,7 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
 +             )
 +         {
 +             /* a neighbour's protection only: run the instruction, then close the host page */
@@ -2040,7 +2043,7 @@ index 0000000..81d75c2
 +             leave_handler( data, sigcontext );
 +             return;
 +         }
-+@@ -3743,12 +5640,74 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
++@@ -3743,12 +5642,74 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
 + #endif
 +     if (handle_syscall_trap( data, sigcontext, siginfo )) return;
 +
@@ -2116,7 +2119,7 @@ index 0000000..81d75c2
 +
 +     save_context( data, &context, sigcontext );
 +
-+@@ -3772,6 +5731,67 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
++@@ -3772,6 +5733,70 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
 +         break;
 +     case TRAP_x86_BPTFLT:
 +         rec.ExceptionAddress = (char *)rec.ExceptionAddress - 1;  /* back up over the int3 instruction */
@@ -2128,6 +2131,7 @@ index 0000000..81d75c2
 ++            sigset_t mask;
 ++            BOOL is_sw_bp = FALSE;
 ++            BYTE orig_byte = 0;
+++            ULONG64 generation = 0;
 ++            unsigned int i;
 ++
 ++            virtual_bp_enter( &mask );
@@ -2137,6 +2141,7 @@ index 0000000..81d75c2
 ++                {
 ++                    is_sw_bp = TRUE;
 ++                    orig_byte = sw_exec_bps[i].orig_byte;
+++                    generation = sw_exec_bps[i].generation;
 ++                    break;
 ++                }
 ++            }
@@ -2170,6 +2175,7 @@ index 0000000..81d75c2
 ++                else
 ++                {
 ++                    virtual_bp_patch( bp_addr, orig_byte, NULL );
+++                    data->hw_exec_step_generation = generation;
 ++                    data->hw_exec_step = bp_addr;
 ++                    virtual_bp_leave( &mask );
 ++                    RIP_sig(sigcontext) = bp_addr;
@@ -2184,7 +2190,7 @@ index 0000000..81d75c2
 +         /* fall through */
 +     default:
 +         rec.ExceptionCode = EXCEPTION_BREAKPOINT;
-+@@ -4335,6 +6355,12 @@ void signal_free_thread( TEB *teb )
++@@ -4335,6 +6360,12 @@ void signal_free_thread( TEB *teb )
 +
 + #ifndef __PROSPERO__
 +     if (teb->WowTebOffset && !fs32_sel) ldt_free_entry( thread_data->fs );
@@ -2198,10 +2204,10 @@ index 0000000..81d75c2
 + }
 +
 +diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
-+index fa44e32..f997994 100644
++index fa44e32..987dc70 100644
 +--- a/dlls/ntdll/unix/unix_private.h
 ++++ b/dlls/ntdll/unix/unix_private.h
-+@@ -122,7 +122,12 @@ struct thread_data
++@@ -122,7 +122,13 @@ struct thread_data
 +     unsigned int ps5_mutex_token; /* occupies the padding before ps5_sleep_asked on x86_64 */
 + #endif
 +     LONGLONG     ps5_sleep_asked;   /* microseconds of sleep asked since then */
@@ -2209,23 +2215,25 @@ index 0000000..81d75c2
 ++    void        *subpage_step[4];   /* host pages to close again after a single step (virtual_handle_fault) */
 ++#ifdef __PROSPERO__
 ++    ULONG64      hw_exec_step;      /* emulated execute breakpoint address being stepped over */
+++    ULONG64      hw_exec_step_generation;
 ++    void          *hw_xol_slot;
 ++    ULONG64        hw_xol_orig_rip;
 ++#endif
 +     char         debug_info[0x800]; /* debug_info structure */
 +     char         signal_stack[];    /* signal stack */
 +     /* char kernel_stack[] */
-+@@ -142,6 +147,9 @@ struct teb_data
++@@ -142,6 +148,10 @@ struct teb_data
 +     SYSTEM_SERVICE_TABLE     *syscall_table; /* 214/0370 syscall table */
 +     struct syscall_frame     *syscall_frame; /* 218/0378 current syscall frame */
 +     int                       syscall_trace; /* 21c/0380 syscall trace flag */
 ++#if defined(__PROSPERO__) && defined(__x86_64__)
 ++    ULONG64                   hw_bp_armed[4]; /* keep the syscall table and SUD fields at their ABI offsets */
+++    ULONG64                   hw_bp_generation[4]; /* identity of a promoted breakpoint, not just its address */
 ++#endif
 + };
 +
 + C_ASSERT( sizeof(struct teb_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
-+@@ -368,6 +376,23 @@ extern void virtual_init_user_shared_data(void);
++@@ -368,6 +378,23 @@ extern void virtual_init_user_shared_data(void);
 + extern SIZE_T virtual_host_page_size(void);
 + extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
 + extern BOOL virtual_subpage_step_done( struct thread_data *data );
@@ -2250,7 +2258,7 @@ index 0000000..81d75c2
 + extern ssize_t virtual_locked_read( int fd, void *addr, size_t size );
 + extern ssize_t virtual_locked_pread( int fd, void *addr, size_t size, off_t offset );
 +diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-+index d17e41f..d6379a8 100644
++index d17e41f..d6cab13 100644
 +--- a/dlls/ntdll/unix/virtual.c
 ++++ b/dlls/ntdll/unix/virtual.c
 +@@ -2492,8 +2492,21 @@ static void unregister_view( struct file_view *view )
@@ -2293,7 +2301,7 @@ index 0000000..81d75c2
 +     {
 +         TRACE( "forcing exec permission on %p-%p\n", base, (char *)base + size - 1 );
 +         if (!mprotect( base, size, unix_prot | PROT_EXEC )) return 0;
-+@@ -2665,6 +2685,536 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
++@@ -2665,6 +2685,540 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
 +  * because of such a neighbour are stepped over in virtual_handle_fault, until
 +  * they run hot beside an inaccessible page (subpage_hot).
 +  */
@@ -2567,12 +2575,16 @@ index 0000000..81d75c2
 ++void virtual_bp_enter( sigset_t *mask )
 ++{
 ++    ps5_suspend_guard_enter();
-++    server_enter_uninterrupted_section( &virtual_mutex, mask );
+++    /* The server wrapper can print a slow-lock diagnostic from SIGTRAP.
+++     * Keep its signal masking for ordinary callers, with no logging here. */
+++    pthread_sigmask( SIG_BLOCK, &server_block_set, mask );
+++    mutex_lock( &virtual_mutex );
 ++}
 ++
 ++void virtual_bp_leave( sigset_t *mask )
 ++{
-++    server_leave_uninterrupted_section( &virtual_mutex, mask );
+++    mutex_unlock( &virtual_mutex );
+++    pthread_sigmask( SIG_SETMASK, mask, NULL );
 ++    ps5_suspend_guard_leave();
 ++}
 ++
@@ -2830,7 +2842,7 @@ index 0000000..81d75c2
 + static int get_host_page_unix_prot( const void *addr, const char *start, const char *end, BYTE set, BYTE clear )
 + {
 +     const char *page = ROUND_ADDR( addr, host_page_mask );
-+@@ -2674,19 +3224,24 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
++@@ -2674,19 +3228,24 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
 +     size_t i;
 +
 +     prot = get_unix_prot( (get_host_page_vprot( addr ) & ~clear) | set );
@@ -2866,7 +2878,7 @@ index 0000000..81d75c2
 +     return prot ? prot : PROT_NONE;
 + }
 +
-+@@ -3419,6 +3974,13 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size
++@@ -3419,6 +3978,13 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size
 +     }
 +
 + #ifdef __PROSPERO__
@@ -2880,7 +2892,7 @@ index 0000000..81d75c2
 +     if (host_start < host_end &&
 +         anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 ) == MAP_FAILED)
 +     {
-+@@ -4876,6 +5438,7 @@ void virtual_init(void)
++@@ -4876,6 +5442,7 @@ void virtual_init(void)
 + #endif
 +
 + #ifdef __PROSPERO__
@@ -2888,7 +2900,7 @@ index 0000000..81d75c2
 +     /* Wine patch 1260: read once here, single-threaded, and said once when on */
 +     if (pw_wine_vm_env_on( getenv( "PW_PS5_VIRTUAL_LIMIT" ) ))
 +     {
-+@@ -5400,6 +5963,9 @@ void virtual_free_thread_data( struct thread_data *data )
++@@ -5400,6 +5967,9 @@ void virtual_free_thread_data( struct thread_data *data )
 +
 +     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
 +     signal_free_thread( teb );
@@ -2898,7 +2910,7 @@ index 0000000..81d75c2
 +     list_remove( &data->entry );
 +     ptr = teb;
 +     if (!is_win64) ptr = (char *)ptr - teb_offset;
-+@@ -5916,6 +6482,27 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
++@@ -5916,6 +6486,27 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
 + }
 +
 +
@@ -2926,7 +2938,7 @@ index 0000000..81d75c2
 + /***********************************************************************
 +  *           virtual_handle_fault
 +  */
-+@@ -5926,6 +6513,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++@@ -5926,6 +6517,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
 +     void *addr = (void *)rec->ExceptionInformation[1];
 +     char *page = ROUND_ADDR( addr, host_page_mask );
 +     struct thread_stack_info stack_info;
@@ -2934,7 +2946,7 @@ index 0000000..81d75c2
 +     BYTE vprot;
 +
 +     mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
-+@@ -6023,8 +6611,33 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++@@ -6023,8 +6615,33 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
 +     /* A thread can fault again on the host page it is stepping over when another thread
 +      * protects that page again first (restore_write_access, virtual_subpage_step_done):
 +      * it is opened again for the same instruction. */
@@ -2969,7 +2981,7 @@ index 0000000..81d75c2
 +     {
 +         /* The page itself allows the access and the host page only refuses it for a
 +          * neighbour's sake: open the host page for one instruction, and close it
-+@@ -6059,7 +6672,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++@@ -6059,7 +6676,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
 +         }
 +         else if (!mprotect_exec( page, host_page_size, get_unix_prot( get_host_page_vprot( page ) ) ))
 +         {
@@ -2978,7 +2990,7 @@ index 0000000..81d75c2
 +             ret = STATUS_SUCCESS;
 +         }
 +     }
-+@@ -6080,17 +6693,20 @@ report_fault:
++@@ -6080,17 +6697,20 @@ report_fault:
 + /***********************************************************************
 +  *           virtual_subpage_step_done
 +  *

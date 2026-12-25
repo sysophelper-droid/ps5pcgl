@@ -108,16 +108,46 @@ int so_tree(int dir,const char *name,unsigned depth)
     closedir(d);
     return rc||unlinkat(dir,name,AT_REMOVEDIR)?SO_IO:0;
 }
-int so_hash(int dir,const char *name,char hex[65])
+int so_hash_cancel(int dir,const char *name,char hex[65],atomic_int *cancel)
 {
     int fd=so_file(dir,name);
     if(fd<0)return SO_IO;
     RuntimeSha256 h;unsigned char buf[16384],digest[32];ssize_t n;
     runtime_sha256_init(&h);
-    while((n=read(fd,buf,sizeof(buf)))>0)runtime_sha256_update(&h,buf,(size_t)n);
+    for(;;){
+        if(so_stop(cancel)){close(fd);return SO_CANCEL;}
+        n=read(fd,buf,sizeof(buf));
+        if(n<0&&errno==EINTR)continue;
+        if(n<=0)break;
+        runtime_sha256_update(&h,buf,(size_t)n);
+    }
     close(fd);
     if(n<0)return SO_IO;
     runtime_sha256_final(&h,digest);runtime_sha256_hex(digest,hex);return 0;
+}
+int so_hash(int dir,const char *name,char hex[65]){return so_hash_cancel(dir,name,hex,NULL);}
+
+/* Only the downloader owns these exact lowercase SHA-1 filenames. Keep
+ * foreign names, directories, links and files with a second hard link. */
+int so_prune_parts(int dir,const char *prefix,const char (*keep)[41],unsigned count,atomic_int *cancel)
+{
+    size_t n=strlen(prefix);unsigned visited=0;int rc=0;
+    int fd=openat(dir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return SO_IO;
+    DIR *d=fdopendir(fd);if(!d){close(fd);return SO_IO;}
+    for(;;){
+        if(so_stop(cancel)){rc=SO_CANCEL;break;}
+        errno=0;struct dirent *e=readdir(d);
+        if(!e){if(errno)rc=SO_IO;break;}
+        if(++visited>16384){rc=SO_LIMIT;break;}
+        const char *name=e->d_name;
+        if(strncmp(name,prefix,n)||strspn(name+n,"0123456789abcdef")!=40||strcmp(name+n+40,".part"))continue;
+        unsigned i=0;while(i<count&&memcmp(name+n,keep[i],40))++i;
+        if(i<count)continue;
+        struct stat st;
+        if(fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)){if(errno==ENOENT)continue;rc=SO_IO;break;}
+        if(S_ISREG(st.st_mode)&&st.st_nlink<=1&&so_remove(dir,name)){rc=SO_IO;break;}
+    }
+    closedir(d);return rc;
 }
 /* Only open private, content-addressed partials. Recheck the whole digest
  * before publication, including bytes left by a previous process. */
@@ -147,6 +177,7 @@ int so_range(const char *host,const char *path,uint64_t bytes,int fd,atomic_int 
             int err=steam_http_get_persistent(host,path,"application/octet-stream",header,n,flag,&data,&got,&status);
             if(!err&&got==n&&(status==206||(status==200&&at==0&&n==bytes)))rc=so_write(fd,data,n);
             memory_free(data);
+            if(!err&&(status==404||status==410))return STEAM_IO_NOT_FOUND;
             if(rc!=SO_NET||(!err&&status>=400&&status<500))break;
         }
         if(so_stop(flag))return SO_CANCEL;

@@ -1,4 +1,4 @@
-From 0e891223f40dd0eb3474282efbbf18eb948b605a Mon Sep 17 00:00:00 2001
+From 35406257545e0ded7695fd70fc023bb5da027f75 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Fri, 25 Dec 2026 04:49:07 +0100
 Subject: [PATCH] title: restrict Steam session diagnostics to status records
@@ -56,10 +56,10 @@ index 3b2cec7..2ad474d 100644
  /* Asks the writer for a pass, at most every 100 ms; never waits for it. */
  void pw_diagnostics_tick(uint64_t now_ns);
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 262dbf3..4054690 100644
+index 755cdb1..d088913 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2515,6 +2515,19 @@ int main(int argc, char **argv)
+@@ -2519,6 +2519,19 @@ int main(int argc, char **argv)
          return 1;
      }
      (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
@@ -79,7 +79,7 @@ index 262dbf3..4054690 100644
      (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
                                launch.app ? launch.app->id : "launcher", launch.cycle);
      PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
-@@ -2563,7 +2576,6 @@ int main(int argc, char **argv)
+@@ -2567,7 +2580,6 @@ int main(int argc, char **argv)
      /* The game's profile: its prefix, desktop, scaling and input. A bare
       * path= runs in the default prefix with nothing bound. */
      pw_game_input_init(&game_input);
@@ -87,7 +87,7 @@ index 262dbf3..4054690 100644
      if (game && strcmp(game->app.prefix, "default"))
          snprintf(prefix, sizeof(prefix), "%s/prefixes/%s", library_root, game->app.prefix);
      else
-@@ -2712,7 +2724,8 @@ int main(int argc, char **argv)
+@@ -2716,7 +2728,8 @@ int main(int argc, char **argv)
              PS5LOG_LOG("PW_WINE64 cpu=%s prefix_cpu=%d", cpu_count ? "native" : "translator", installed);
          }
          /* [debug] winedebug: this game's channels in place of the title's. */
@@ -97,7 +97,7 @@ index 262dbf3..4054690 100644
              extra[0].value = game->winedebug;
              PS5LOG_LOG("PW_WINE64 winedebug=%s", game->winedebug);
          }
-@@ -2729,10 +2742,6 @@ int main(int argc, char **argv)
+@@ -2733,10 +2746,6 @@ int main(int argc, char **argv)
                  if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
                      kit && pw_restart_game(&launch)) restart_host = 1;
  #endif
@@ -108,7 +108,7 @@ index 262dbf3..4054690 100644
                  if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
                  if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
              }
-@@ -3219,7 +3228,7 @@ int main(int argc, char **argv)
+@@ -3223,7 +3232,7 @@ int main(int argc, char **argv)
          /* A missing server hook or loader would otherwise bypass the readiness check entirely. */
          if (online_required && (!children.hook_set || !children_helper_wanted ||
              !pw_helper_required_failed(&children_helper, PW_HELPER_NO_START))) {

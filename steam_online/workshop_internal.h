@@ -18,6 +18,7 @@ typedef struct {
     char primary[256];
 } SoInstalled;
 int so_page(SoSubscriptions *,SteamSlice msg);
+int so_ws_legacy_url(const char *,char host[128],const char **path,char digest[41]);
 int so_ws_download(const SoWorkshop *,SteamNative *,uint32_t depot,const SoItem *,int content,int stage,SoInstalled *);
 int so_ws_directory(const SoWorkshop *job,int *workshop,int *content);
 int so_ws_read(int dir,const char *name,SoInstalled *);

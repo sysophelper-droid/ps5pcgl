@@ -1330,6 +1330,7 @@ enum {
     I18N_ONLINE_CANCEL,   /* online.cancel */
     I18N_ONLINE_CANCELLED,   /* online.cancelled */
     I18N_ONLINE_CEG,   /* online.ceg */
+    I18N_ONLINE_CEG_ENV,   /* online.ceg_env */
     I18N_ONLINE_CEG_ERROR,   /* online.ceg_error */
     I18N_ONLINE_CHAIN,   /* online.chain */
     I18N_ONLINE_CLEANUP,   /* online.cleanup */
@@ -1361,6 +1362,7 @@ enum {
     I18N_ONLINE_OFFLINE,   /* online.offline */
     I18N_ONLINE_ON,   /* online.on */
     I18N_ONLINE_ONCE,   /* online.once */
+    I18N_ONLINE_PACKAGE_GONE,   /* online.package_gone */
     I18N_ONLINE_PAGE,   /* online.page */
     I18N_ONLINE_PREFIX,   /* online.prefix */
     I18N_ONLINE_PRESENCE,   /* online.presence */
@@ -1372,6 +1374,7 @@ enum {
     I18N_ONLINE_REPORT,   /* online.report */
     I18N_ONLINE_RETRY,   /* online.retry */
     I18N_ONLINE_RUNTIME_ERROR,   /* online.runtime_error */
+    I18N_ONLINE_SCAN_HINT,   /* online.scan_hint */
     I18N_ONLINE_SELECTED,   /* online.selected */
     I18N_ONLINE_SHOW,   /* online.show */
     I18N_ONLINE_STORAGE_ERROR,   /* online.storage_error */

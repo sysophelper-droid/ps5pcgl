@@ -145,6 +145,19 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse((self.g.game / 'bin/.ps5pcgl-online-appid').exists())
         self.assertFalse((self.g.game / 'bin/steam_appid.txt').exists())
 
+    def test_partial_scan_keeps_positive_and_warns_on_negative(self):
+        self.setup_game(caps=(*CAPS, 'debug_registers'))
+        (self.g.game / 'ignored.exe').symlink_to('bin/Game.exe')
+        out = self.launch()['prepare']
+        self.assertEqual((out['rc'], out['online_scan_hint'], out['online_ceg']), (0, 1, 0), out)
+        self.assertNotIn('PW_DEBUG_REGS', self.g.profile_text())
+        self.options(2)
+        with (self.g.game / 'bin/Game.exe').open('ab') as f:
+            f.write(b'steam_drm_ipc')
+        out = self.launch()['prepare']
+        self.assertEqual((out['rc'], out['online_scan_hint'], out['online_ceg']), (0, 0, 1), out)
+        self.assertIn('PW_DEBUG_REGS=1', self.g.profile_text())
+
     def test_ceg_requires_second_flag(self):
         self.setup_game()
         self.options(2)
@@ -152,12 +165,18 @@ class OnlineLaunch(unittest.TestCase):
             f.write(b'steam_drm_ipc')
         self.assertNotEqual(self.launch()['prepare']['rc'], 0)
         self.g.runtime(caps=(*CAPS, 'debug_registers'))
+        self.assertEqual(self.g.h('override', env_fill=5)['rc'], 0)
         out = self.launch()
         self.assertEqual(out['prepare']['rc'], 0, out)
         text = self.g.profile_text()
         self.assertIn('PW_DEBUG_REGS=1', text)
         self.assertIn('PW_HELPER_READY=120:', text)
         self.assertEqual(len(self.g.env_lines(text)), 5)
+        self.assertNotIn('PW_FILL', text)
+        self.assertEqual(out['prepare']['online_ceg'], 1)
+        self.options(0)
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertEqual(len([v for v in self.g.env_lines(self.g.profile_text()) if v.startswith('PW_FILL')]), 5)
 
     def test_cancel_capability_and_profile_conflict(self):
         self.setup_game(caps=('return', 'exit', 'child_processes'))

@@ -1,4 +1,4 @@
-From f5a11366e6c507b3e7e8552ff02cda7d70640f63 Mon Sep 17 00:00:00 2001
+From a42c4e01d8cb1bb605573b0e9b37286970373b8b Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Fri, 25 Dec 2026 04:27:17 +0100
 Subject: [PATCH] title: require the Steam host handshake and poll its
@@ -16,10 +16,10 @@ pw_helper_channel and pw_helper_notify ported from leolobato/prospero-win e15fc3
  native/pw_helper_notify.h       |  34 +++++++++
  native/pw_online.c              | 120 ++++++++++++++++++++++++++++++++
  native/pw_online.h              |  24 +++++++
- native/wine64_main.c            |  33 ++++++++-
+ native/wine64_main.c            |  41 +++++++++--
  tests/test_pw_children_helper.c |  21 +++++-
  tools/build_native.sh           |   1 +
- 13 files changed, 485 insertions(+), 9 deletions(-)
+ 13 files changed, 491 insertions(+), 11 deletions(-)
  create mode 100644 native/pw_helper_channel.c
  create mode 100644 native/pw_helper_channel.h
  create mode 100644 native/pw_helper_notify.c
@@ -580,7 +580,7 @@ index 0000000..7bac191
 +void pw_online_end(PwOnline *state);
 +#endif
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index c2550c5..262dbf3 100644
+index c2550c5..755cdb1 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -42,6 +42,7 @@
@@ -602,7 +602,7 @@ index c2550c5..262dbf3 100644
  static PwHelperConfig children_helper;
  static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
  static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
-@@ -1535,13 +1538,20 @@ static void children_helper_start(void)
+@@ -1535,13 +1538,24 @@ static void children_helper_start(void)
      char **environ_now = environ_symbol ? *(char ***)environ_symbol : NULL;
      const PwHelperOps ops = {
          NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
@@ -611,13 +611,19 @@ index c2550c5..262dbf3 100644
      };
      PwHelperResult result;
  
-     if (!children_helper_wanted) return;
-     children_helper_wanted = 0;                  /* once a run */
+-    if (!children_helper_wanted) return;
+-    children_helper_wanted = 0;                  /* once a run */
 -    (void)pw_helper_start(&children_helper, environ_now, &ops, &result);
-+    const int channel = online_required ? pw_online_begin(&online, children_helper_prefix) : 0;
-+    const int status = channel ? PW_HELPER_BAD_PATH : pw_helper_start(&children_helper, environ_now, &ops, &result);
-+    /* exit runs the title's registered on_exit_report, including leave_game. */
-+    if (online_required && (pw_helper_required_failed(&children_helper, status) || pw_online_ready(&online, status) != 1)) {
++    int status = PW_HELPER_NO_START;
++    if (children_helper_wanted) {
++        children_helper_wanted = 0;              /* once a run */
++        const int channel = online_required ? pw_online_begin(&online, children_helper_prefix) : 0;
++        status = channel ? PW_HELPER_BAD_PATH : pw_helper_start(&children_helper, environ_now, &ops, &result);
++    }
++    /* Wine 1157 loads the game image when this hook returns. A skipped start
++     * is a failure too. Other profiles keep optional helpers. */
++    const int helper_ready = online_required && status == PW_HELPER_READY && pw_online_ready(&online, status) == 1;
++    if (online_required && !helper_ready) {
 +        PS5LOG_LOG("PW_ONLINE status=%d stage=%d", status, pw_online_error(&online));
 +        pw_online_end(&online);
 +        exit(1);
@@ -625,7 +631,7 @@ index c2550c5..262dbf3 100644
  }
  
  static void children_server_connected(void)
-@@ -1895,6 +1905,7 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+@@ -1895,6 +1909,7 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
   * title's launcher. Returns only when none of these worked. */
  static void leave_game(const char *reason)
  {
@@ -633,7 +639,7 @@ index c2550c5..262dbf3 100644
      if (cef_budget > 0) {
          if (!pw_cef_claim_exit(&cef_leaving)) {
              pw_cef_wait_exit(&cef_leaving, usleep);
-@@ -2718,6 +2729,10 @@ int main(int argc, char **argv)
+@@ -2718,6 +2733,10 @@ int main(int argc, char **argv)
                  if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
                      kit && pw_restart_game(&launch)) restart_host = 1;
  #endif
@@ -644,7 +650,7 @@ index c2550c5..262dbf3 100644
                  if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
                  if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
              }
-@@ -3201,6 +3216,13 @@ int main(int argc, char **argv)
+@@ -3201,6 +3220,13 @@ int main(int argc, char **argv)
                             !strcmp(library_root, PW_WINE64_ROOT_DATA));
              }
          }
@@ -658,7 +664,7 @@ index c2550c5..262dbf3 100644
          if (cef_budget && !pw_children_ps5_started()) {
              PS5LOG_LOG("PW_CEF setup=0");
              leave_game("start-failed");
-@@ -3371,6 +3393,11 @@ int main(int argc, char **argv)
+@@ -3371,6 +3397,11 @@ int main(int argc, char **argv)
          }
  #endif
          int pad_read = pad_status == PW_OK && post_input && pw_pad_ps5_read(&pad) == PW_OK;

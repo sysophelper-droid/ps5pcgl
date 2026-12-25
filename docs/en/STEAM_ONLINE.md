@@ -11,6 +11,10 @@
 3. The launcher restores original files and checks whether the game needs CEG. You can cancel the check. At first launch it downloads the required client files from Valve and verifies their checksums. The game waits for the client to confirm readiness. Both the game directory and its Windows environment must be writable.
 4. To return to emulation, choose **Offline emulation**. Saves stay in the same Windows environment. Offline achievements do not transfer to Steam. If Steam Cloud reports a conflict, check the dates and sizes of both copies before choosing.
 
+If the check covers only part of the game, the launcher keeps every confirmed CEG match. With no matches it displays a hint and starts in standard Online mode. A partial check cannot rule out CEG. A read error or cancellation stops the launch.
+
+CEG uses all five environment entries. Custom profile entries are skipped for that launch only. If Valve withdraws the required client version, check for a launcher update or choose offline play.
+
 ## Signing in from PS5 Home
 
 By default the launcher hands over the session for one launch. If the game opens a separate launcher, you can allow one more handoff to the next process.

@@ -985,7 +985,8 @@ static void publish_note(NetOps *o, const GameLaunchReport *r)
 {
     if (!o->progress_ready) return;
     pthread_mutex_lock(&o->progress_lock);
-    o->progress.note = (uint8_t)(r->epic_offline ? UI_LAUNCH_NOTE_EPIC_OFFLINE : r->licence_cached || r->appinfo_cached ? UI_LAUNCH_NOTE_CACHED_LICENCE : UI_LAUNCH_NOTE_NONE);
+    o->progress.note = (uint8_t)(r->online_ceg ? UI_LAUNCH_NOTE_CEG : r->online_scan_hint ? UI_LAUNCH_NOTE_SCAN :
+                                  r->epic_offline ? UI_LAUNCH_NOTE_EPIC_OFFLINE : r->licence_cached || r->appinfo_cached ? UI_LAUNCH_NOTE_CACHED_LICENCE : UI_LAUNCH_NOTE_NONE);
     pthread_mutex_unlock(&o->progress_lock);
 }
 static void progress_reset(NetOps *o)

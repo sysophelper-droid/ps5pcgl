@@ -107,7 +107,42 @@ static int copy_host(int from,int to,unsigned i)
     char digest[65];
     return rc||so_hash(to,host_name[i],digest)||strcmp(digest,host_sha[i])?SO_VERIFY:0;
 }
-static int file_digest(int root,char *path,char digest[65],SoClient *client)
+static int executable(const char *path)
+{
+    size_t n=strlen(path);
+    return n>=4&&(!strcasecmp(path+n-4,".exe")||!strcasecmp(path+n-4,".dll"));
+}
+/* The inventory hash authenticates the list, but a search-path DLL need
+ * not be listed. Compare exact spellings, including on case-sensitive disks. */
+static int check_directory(int root,const char *sub,const char *list,size_t used,atomic_int *cancel)
+{
+    int fd=sub?so_dir(root,sub,0):openat(root,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    if(fd<0)return SO_VERIFY;
+    DIR *d=fdopendir(fd);if(!d){close(fd);return SO_IO;}
+    int rc=0;unsigned visited=0;
+    for(;;){
+        if(so_stop(cancel)){rc=SO_CANCEL;break;}
+        errno=0;struct dirent *e=readdir(d);
+        if(!e){if(errno)rc=SO_IO;break;}
+        if(++visited>4096){rc=SO_LIMIT;break;}
+        const char *name=e->d_name;if(!executable(name))continue;
+        struct stat st;
+        if(fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW)||!S_ISREG(st.st_mode)||st.st_nlink>1){rc=SO_VERIFY;break;}
+        if(!sub&&(!strcmp(name,host_name[0])||!strcmp(name,host_name[1])))continue;
+        char path[300];int n=snprintf(path,sizeof(path),"%s%s",sub?"bin/":"",name);
+        if(n<0||(size_t)n>=sizeof(path)){rc=SO_VERIFY;break;}
+        const char *line=list;int known=0;
+        while(line<list+used){
+            const char *end=memchr(line,'\n',(size_t)(list+used-line));
+            if(!end)break;
+            if(end-line==65+n&&!memcmp(line+65,path,(size_t)n)){known=1;break;}
+            line=end+1;
+        }
+        if(!known){rc=SO_VERIFY;break;}
+    }
+    closedir(d);return rc;
+}
+static int file_digest(int root,char *path,char digest[65],SoClient *client,atomic_int *cancel)
 {
     char *slash=strrchr(path,'/');
     int dir=root;
@@ -115,9 +150,9 @@ static int file_digest(int root,char *path,char digest[65],SoClient *client)
         *slash=0;dir=so_dir(root,path,0);*slash='/';
         if(dir<0)return SO_VERIFY;
     }
-    int rc=so_hash(dir,slash?slash+1:path,digest);
+    int rc=so_hash_cancel(dir,slash?slash+1:path,digest,cancel);
     if(dir!=root)close(dir);
-    if(rc)return SO_VERIFY;
+    if(rc)return rc==SO_CANCEL?rc:SO_VERIFY;
     if(!strcmp(path,"steamclient64.dll"))strcpy(client->dll64,digest);
     if(!strcmp(path,"steamclient.dll"))strcpy(client->dll32,digest);
     if(!strcmp(path,"bin/SteamService.dll"))strcpy(client->service,digest);
@@ -126,9 +161,9 @@ static int file_digest(int root,char *path,char digest[65],SoClient *client)
 /* Read only the normalized central directory already checked by separators()
  * and the extractor. Cache one line per installed file in the private tree.
  * Bind the entire list to the build so truncation or a rewritten list fails. */
-static int inventory(int dir,int zip,uint64_t size,SoClient *client)
+static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mode,atomic_int *cancel)
 {
-    char list[8192],digest[65];size_t used=0;
+    char list[8192],digest[65];size_t used=0;int rc;
     if(zip>=0){
         unsigned char end[22],entry[46];
         if(pread(zip,end,22,size-22)!=22)return SO_IO;
@@ -141,7 +176,7 @@ static int inventory(int dir,int zip,uint64_t size,SoClient *client)
             if(name[n-1]=='/')continue;
             unsigned j=0;while(j<4&&strcmp(omit[j],name))++j;
             if(j<4)continue;
-            if(file_digest(dir,name,digest,client))return SO_VERIFY;
+            if((rc=file_digest(dir,name,digest,client,cancel)))return rc;
             int len=snprintf(list+used,sizeof(list)-used,"%s %s\n",digest,name);
             if(len<0||(size_t)len>=sizeof(list)-used)return SO_LIMIT;
             used+=(size_t)len;
@@ -156,19 +191,30 @@ static int inventory(int dir,int zip,uint64_t size,SoClient *client)
     runtime_sha256_init(&hash);runtime_sha256_update(&hash,list,used);
     runtime_sha256_final(&hash,raw);runtime_sha256_hex(raw,digest);
     if(strcmp(digest,FILES_SHA))return SO_VERIFY;
+    if((rc=check_directory(dir,NULL,list,used,cancel))||(rc=check_directory(dir,"bin",list,used,cancel)))return rc;
     if(zip<0)for(char *p=list;p<list+used;){
         char *end=memchr(p,'\n',(size_t)(list+used-p));
         if(!end||end-p<66||p[64]!=' ')return SO_VERIFY;
         *end=0;
-        if(file_digest(dir,p+65,digest,client)||memcmp(p,digest,64))return SO_VERIFY;
+        /* Extraction authenticates every byte. Subsequent preflight checks
+         * all binaries. The CM worker rechecks only this host's LoadLibrary set. */
+        const char *name=p+65;
+        int check=mode==SO_OFF?executable(name):mode==SO_ONLINE?!strcmp(name,"steamclient64.dll"):
+                  !strcmp(name,"steamclient.dll")||!strcmp(name,"bin/SteamService.dll");
+        if(check){
+            if((rc=file_digest(dir,p+65,digest,client,cancel)))return rc;
+            if(memcmp(p,digest,64))return SO_VERIFY;
+        }
         p=end+1;
     }
-    if(!ShcClientAccepted(client->dll64,NULL,0)||!ShcClientAccepted(client->dll32,client->service,1))return SO_VERIFY;
+    if(mode!=SO_CEG&&!ShcClientAccepted(client->dll64,NULL,0))return SO_VERIFY;
+    if(mode!=SO_ONLINE&&!ShcClientAccepted(client->dll32,client->service,1))return SO_VERIFY;
     return zip<0?0:so_atomic(dir,FILES,list,used);
 }
-int so_client_check(const char *parent,SoClient *out)
+int so_client_check(const char *parent,SoClient *out){return so_client_verify(parent,out,SO_OFF,NULL);}
+int so_client_verify(const char *parent,SoClient *out,unsigned mode,atomic_int *cancel)
 {
-    if(!out)return SO_FORMAT;
+    if(!out||mode>SO_CEG)return SO_FORMAT;
     *out=(SoClient){0};
     int root=so_root(parent);if(root<0)return SO_IO;
     int dir=so_dir(root,"client",0);close(root);if(dir<0)return SO_IO;
@@ -176,14 +222,22 @@ int so_client_check(const char *parent,SoClient *out)
     if(m<0)goto done;
     if(read(m,&expected,sizeof(expected))!=sizeof(expected)||read(m,digest,1)!=0||
        !expected.version[0]||!memchr(expected.version,0,sizeof(expected.version)))goto done;
-    for(unsigned i=0;i<2;++i)
-        if(so_hash(dir,host_name[i],digest)||strcmp(digest,host_sha[i]))goto done;
+    for(unsigned i=0;i<2;++i){
+        if(mode&&i!=(unsigned)(mode==SO_CEG))continue;
+        int hash=so_hash_cancel(dir,host_name[i],digest,cancel);
+        if(hash==SO_CANCEL){rc=hash;goto done;}
+        if(hash||strcmp(digest,host_sha[i]))goto done;
+    }
     for(unsigned i=0;i<4;++i){
         struct stat st;if(!fstatat(dir,omit[i],&st,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)goto done;
     }
-    if(strcmp(expected.version,pinned.version)||inventory(dir,-1,0,out))goto done;
+    if(strcmp(expected.version,pinned.version))goto done;
+    rc=inventory(dir,-1,0,out,mode,cancel);
+    if(rc)goto done;
     strcpy(out->version,expected.version);
-    if(!memcmp(&expected,out,sizeof(expected)))rc=0;
+    if((mode!=SO_CEG&&memcmp(expected.dll64,out->dll64,sizeof(out->dll64)))||
+       (mode!=SO_ONLINE&&(memcmp(expected.dll32,out->dll32,sizeof(out->dll32))||
+                          memcmp(expected.service,out->service,sizeof(out->service)))))rc=SO_VERIFY;
 done:
     if(m>=0)close(m);
     close(dir);
@@ -220,14 +274,25 @@ int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoPr
         current=1;
     }
     if(so_stop(flag)){rc=SO_CANCEL;goto done;}
-    if(current&&!so_client_check(parent,out)&&!strcmp(out->version,p.version)){rc=0;goto done;}
+    static const char prefix[]=".bins_win64.zip.";
+    char keep[1][41];memcpy(keep[0],&PART[sizeof(prefix)-1],40);keep[0][40]=0;
+    if((rc=so_prune_parts(root,prefix,keep,1,flag)))goto done;
+    if(current){
+        rc=so_client_verify(parent,out,SO_OFF,flag);
+        if(!rc||rc==SO_CANCEL)goto done;
+    }
+    rc=SO_IO;
     *out=(SoClient){0};
     fd=so_partial(root,PART,p.size,&have);
     if(fd<0||release_fetch_space(parent,p.size-have+(512u<<20)))goto done;
     partial=1;
     snprintf(path,sizeof(path),"/%s",p.file);
-    if((rc=so_range(CLIENT_CDN,path,p.size,fd,flag,progress,ctx)))goto done;
-    if(fsync(fd)||so_hash(root,PART,digest)||strcmp(digest,p.sha)){rc=SO_VERIFY;goto done;}
+    rc=so_range(CLIENT_CDN,path,p.size,fd,flag,progress,ctx);
+    if(rc==STEAM_IO_NOT_FOUND)rc=SO_PACKAGE_GONE;
+    if(rc)goto done;
+    if(fsync(fd)){rc=SO_IO;goto done;}
+    if((rc=so_hash_cancel(root,PART,digest,flag)))goto done;
+    if(strcmp(digest,p.sha)){rc=SO_VERIFY;goto done;}
     /* Never leave a normalized or half-normalized ZIP under the resumable name. */
     if(renameat(root,PART,root,WORK_ZIP)){rc=SO_IO;goto done;}
     partial=0;
@@ -240,7 +305,7 @@ int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoPr
     if(stage<0||src<0)goto done;
     for(unsigned i=0;i<4;++i)if(so_remove(stage,omit[i]))goto done;
     for(unsigned i=0;i<2;++i)if((rc=copy_host(src,stage,i)))goto done;
-    if((rc=inventory(stage,fd,p.size,out)))goto done;
+    if((rc=inventory(stage,fd,p.size,out,SO_OFF,flag)))goto done;
     strcpy(out->version,p.version);
     rc=SO_IO;
     if(so_atomic(stage,MARK,out,sizeof(*out))||so_stop(flag))goto done;

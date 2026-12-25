@@ -35,14 +35,14 @@ def helper(fork, tools):
         tmp=Path(tmp)
         for file in ('native/pw_children_helper.c','native/pw_children_helper.h','native/pw_children_ps5.c',
                      'native/pw_children_ps5.h','native/wine64_main.c','tests/test_pw_children_helper.c',
-                     'wine/ps5/children/pw_children_allow.h'):
+                     'tools/build_native.sh','wine/ps5/children/pw_children_allow.h'):
             (tmp/file).parent.mkdir(parents=True,exist_ok=True)
-            shutil.copyfile(fork/file,tmp/file)
+            shutil.copy(fork/file,tmp/file)
         run('git','init','-q',cwd=tmp)
         if 'pw_helper_required_failed' not in (tmp/'native/pw_children_helper.c').read_text():
             run('git','apply',SO/'runtime/title-helper-exit.patch',cwd=tmp)
         else:
-            assert 'pw_online_ready(&online, status)' in (tmp/'native/wine64_main.c').read_text()
+            assert 'pw_online_ready(&online, status) == 1' in (tmp/'native/wine64_main.c').read_text()
         jobs=[['cc','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',tmp/'native/pw_children_helper.c',
                tmp/'tests/test_pw_children_helper.c','-o',tmp/'helper']]
         sdk=tools/'v0.44/ps5-payload-sdk/bin/prospero-clang'

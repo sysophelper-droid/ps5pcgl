@@ -9,6 +9,15 @@
 #include <assert.h>
 
 unsigned cut_after;
+atomic_int *cancel_hash;
+static int hash_fd=-1;
+int fail_exe_open;
+ssize_t test_read(int fd,void *buf,size_t n)
+{
+    ssize_t got=read(fd,buf,n);
+    if(cancel_hash&&fd==hash_fd&&got>0)atomic_store(cancel_hash,1);
+    return got;
+}
 int tracked;
 static char paths[1024][1024];
 
@@ -35,8 +44,11 @@ static void remember(int fd,const char *path)
 int test_openat(int d,const char *n,int flags,...)
 {
     MODE()
+    if(fail_exe_open&&!strcmp(n,"foo.exe")){errno=EIO;return -1;}
+    int hash_target=cancel_hash&&!strcmp(n,"steamclient64.dll");
     RESOLVE(d,n,path);
     int fd=openat(d,n,flags,mode);
+    if(hash_target)hash_fd=fd;
     if(fd>=0&&(flags&O_CREAT))mutation();
     if(flags&O_DIRECTORY)remember(fd,n);
     return fd;
@@ -52,7 +64,7 @@ DIR *test_opendir(const char *name)
 {
     DIR *d=opendir(name);if(d)remember(dirfd(d),name);return d;
 }
-int test_close(int fd){if(tracked&&fd>=0&&fd<1024)paths[fd][0]=0;return close(fd);}
+int test_close(int fd){if(fd==hash_fd)hash_fd=-1;if(tracked&&fd>=0&&fd<1024)paths[fd][0]=0;return close(fd);}
 int test_closedir(DIR *d){if(tracked)paths[dirfd(d)][0]=0;return closedir(d);}
 int test_fstatat(int d,const char *n,struct stat *st,int flags)
 {

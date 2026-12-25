@@ -10,22 +10,6 @@ static int allowed(const char *s)
 {
     return so_part(s)&&strncasecmp(s,".ps5pcgl-",9)&&strncasecmp(s,"..ps5pcgl-",10);
 }
-static int legacy_url(const char *url,char host[128],const char **path,char digest[41])
-{
-    const char domain[]="steamusercontent.com";
-    if(strncmp(url,"https://",8))return SO_FORMAT;
-    const char *h=url+8,*p=strchr(h,'/');if(!p||strncmp(p,"/ugc/",5))return SO_FORMAT;
-    size_t n=(size_t)(p-h),m=sizeof(domain)-1;
-    if(n>=128||n<m||memcmp(p-m,domain,m)||(n!=m&&(n<=m+1||p[-(int)m-1]!='.')))return SO_FORMAT;
-    memcpy(host,h,n);host[n]=0;
-    if(strspn(host,"abcdefghijklmnopqrstuvwxyz0123456789-.")!=n||host[0]=='.'||strstr(host,".."))return SO_FORMAT;
-    *path=p;p+=5;n=strspn(p,"0123456789");
-    if(!n||n>20||p[n]!='/')return SO_FORMAT;
-    p+=n+1;
-    if(strspn(p,"0123456789ABCDEFabcdef")!=40||(p[40]&&strcmp(p+40,"/")))return SO_FORMAT;
-    for(unsigned i=0;i<40;++i)digest[i]=(char)(p[i]>='A'&&p[i]<='F'?p[i]+32:p[i]);
-    digest[40]=0;return 0;
-}
 static int space(const char *prefix,uint64_t bytes)
 {
     int rc=release_fetch_space(prefix,bytes);
@@ -36,12 +20,13 @@ static int legacy(const SoWorkshop *job,const SoItem *item,int content,int stage
     char host[128],expected[41];const char *path,*file=item->filename;
     for(const char *s=file;*s;s++)if(*s=='/'||*s=='\\')file=s+1;
     if(item->bytes>INT32_MAX)return SO_LIMIT;
-    if(!allowed(file)||!item->bytes||legacy_url(item->url,host,&path,expected))return SO_FORMAT;
+    if(!allowed(file)||!item->bytes||so_ws_legacy_url(item->url,host,&path,expected))return SO_FORMAT;
     char part[80];uint64_t have;
     snprintf(part,sizeof(part),".ps5pcgl-%s.part",expected);
     int fd=so_partial(content,part,item->bytes,&have);if(fd<0)return SO_IO;
     int rc=space(job->prefix,item->bytes-have);
     if(!rc)rc=so_range(host,path,item->bytes,fd,job->cancel,job->progress,job->context);
+    if(rc==STEAM_IO_NOT_FOUND)rc=SO_NET;
     if(!rc&&(fsync(fd)||lseek(fd,0,SEEK_SET)))rc=SO_IO;
     mbedtls_sha1_context sha;mbedtls_sha1_init(&sha);
     if(mbedtls_sha1_starts(&sha))rc=SO_VERIFY;
