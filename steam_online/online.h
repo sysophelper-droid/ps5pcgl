@@ -1,0 +1,79 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef PS5PCGL_ONLINE_H
+#define PS5PCGL_ONLINE_H
+#include "runtime_prospero.h"
+#include "steam_native.h"
+
+/* Standalone, single writer on the Steam worker. No UI, logging or global session.
+ * The caller owns all plain structs. Zero-initialise options (offline) and snapshots. */
+enum { SO_OK=0, SO_IO=-100, SO_FORMAT=-101, SO_AUTH=-102, SO_CONFLICT=-103,
+       SO_LIMIT=-104, SO_VERIFY=-105, SO_RUNTIME=-106, SO_CANCEL=-107, SO_NET=-108 };
+enum { SO_OFF, SO_ONLINE, SO_CEG }; /* explicit opt-in, per game */
+enum { SO_INVITES_OFF, SO_JOIN, SO_ASK, SO_SHOW };
+typedef struct {
+    unsigned mode,invites;
+    int keep,invisible,notice,chain,polish;
+} SoOptions;
+typedef struct { uint64_t owner; char name[128]; } SoAccount;
+int so_account_from_poll(SoAccount *,SteamSlice approved,uint64_t owner);
+void so_account_clear(SoAccount *);
+int so_account_store(const char *private_dir,const SoAccount *); /* NULL removes */
+int so_account_load(const char *private_dir,uint64_t owner,SoAccount *);
+int so_game_ids(const RuntimeLaunchSpec *,int clear);
+
+#define SO_MAX_FRIENDS 4096
+#define SO_INVITES 16
+typedef struct {
+    uint64_t id,lobby;
+    uint32_t app,state;
+    char name[257],game[257];
+    unsigned char avatar[20];
+    unsigned pending;
+} SoFriend;
+typedef struct SoFriends SoFriends;
+SoFriends *so_friends_create(uint64_t owner);
+void so_friends_destroy(SoFriends *);
+const SoFriend *so_friends_list(const SoFriends *,size_t *count);
+int so_friends_event(SoFriends *,uint64_t owner,unsigned kind,SteamSlice);
+/* opted_in defaults to zero. A silent login sends neither status nor persona requests. */
+int so_friends_flush(SoFriends *,SteamNative *,int opted_in,int invisible);
+typedef struct {
+    uint64_t join_friend,invites[SO_INVITES];
+    unsigned count;
+} SoSocial;
+
+/* parent is a trusted, app-private absolute path, e.g. <private>/steam-online.
+ * hosts is a trusted package directory holding the two reproducible PE builds. */
+typedef struct { char version[24],file[128],sha[65]; uint64_t size; } SoPackage;
+typedef struct { char version[24],dll64[65],dll32[65],service[65]; } SoClient;
+typedef void (*SoProgress)(void *,uint64_t done,uint64_t total);
+int so_package_parse(SteamSlice manifest,SoPackage *);
+int so_client_install(const char *parent,const char *hosts,atomic_int *cancel,SoProgress,void *,SoClient *);
+int so_client_check(const char *parent,SoClient *);
+
+#define SO_CEG_MAX 32
+typedef struct { unsigned count; char paths[SO_CEG_MAX][260]; } SoCeg;
+/* On any nonzero result the scan is inconclusive and the output is cleared. */
+int so_ceg_scan(const char *game,SoCeg *,atomic_int *cancel);
+typedef struct { uint32_t id,owner; uint64_t manifest; } SoDepot;
+typedef struct {
+    const char *prefix,*parent,*installdir,*language,*branch;
+    uint64_t install_bytes,updated;
+    const SoDepot *depots;
+    unsigned depot_count;
+    const SoCeg *ceg;
+    const SoAccount *account;
+    const SoFriends *friends;
+    SoSocial social;
+    SoOptions options;
+    uint32_t caps;
+    int debug_registers; /* set only for a runtime with the companion patch */
+} SoLaunch;
+/* Before publishing a profile. Preserves the spec on failure. Restores the game's
+ * original Steam API. Offline callers continue the existing pipeline unchanged. */
+int so_prepare(SteamNative *,const SoLaunch *,RuntimeLaunchSpec *);
+int so_prepare_tile(uint64_t current_owner,const SoLaunch *,RuntimeLaunchSpec *);
+int so_cleanup(const char *prefix,const char *parent,uint64_t preserve_owner);
+int so_set_options(const char *private_dir,uint32_t app,const SoOptions *);
+int so_get_options(const char *private_dir,uint32_t app,SoOptions *);
+#endif
