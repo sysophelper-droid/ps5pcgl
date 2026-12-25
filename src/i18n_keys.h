@@ -709,30 +709,54 @@ enum {
     I18N_LAN_WEB_ADD_EXISTS,   /* lan.web.add_exists */
     I18N_LAN_WEB_ADD_PARTIAL,   /* lan.web.add_partial */
     I18N_LAN_WEB_ADDED,   /* lan.web.added */
+    I18N_LAN_WEB_CLEAR,   /* lan.web.clear */
     I18N_LAN_WEB_CODE_LOCKED,   /* lan.web.code_locked */
     I18N_LAN_WEB_CODE_PROMPT,   /* lan.web.code_prompt */
     I18N_LAN_WEB_CODE_SEND,   /* lan.web.code_send */
     I18N_LAN_WEB_CODE_WRONG,   /* lan.web.code_wrong */
+    I18N_LAN_WEB_DIRECT,   /* lan.web.direct */
+    I18N_LAN_WEB_DIRECT_DONE,   /* lan.web.direct_done */
+    I18N_LAN_WEB_DIRECT_HINT,   /* lan.web.direct_hint */
     I18N_LAN_WEB_DRIVE_EXTENDED,   /* lan.web.drive.extended */
     I18N_LAN_WEB_DRIVE_INTERNAL,   /* lan.web.drive.internal */
     I18N_LAN_WEB_DRIVE_M2,   /* lan.web.drive.m2 */
     I18N_LAN_WEB_DRIVE_USB,   /* lan.web.drive.usb */
     I18N_LAN_WEB_DRIVE_FREE,   /* lan.web.drive_free */
     I18N_LAN_WEB_DRIVES,   /* lan.web.drives */
+    I18N_LAN_WEB_DUPLICATE,   /* lan.web.duplicate */
+    I18N_LAN_WEB_EMPTY,   /* lan.web.empty */
+    I18N_LAN_WEB_EMPTY_DRIVES,   /* lan.web.empty_drives */
+    I18N_LAN_WEB_EMPTY_GAMES,   /* lan.web.empty_games */
     I18N_LAN_WEB_ERR_BUSY,   /* lan.web.err_busy */
     I18N_LAN_WEB_ERR_DRIVE,   /* lan.web.err_drive */
     I18N_LAN_WEB_ERR_EMPTY,   /* lan.web.err_empty */
     I18N_LAN_WEB_ERR_EXISTS,   /* lan.web.err_exists */
     I18N_LAN_WEB_ERR_FAILED,   /* lan.web.err_failed */
+    I18N_LAN_WEB_ERR_INTERRUPTED,   /* lan.web.err_interrupted */
+    I18N_LAN_WEB_ERR_LIST,   /* lan.web.err_list */
     I18N_LAN_WEB_ERR_NAME,   /* lan.web.err_name */
     I18N_LAN_WEB_ERR_SPACE,   /* lan.web.err_space */
+    I18N_LAN_WEB_FOLDER,   /* lan.web.folder */
+    I18N_LAN_WEB_FOLDERS,   /* lan.web.folders */
     I18N_LAN_WEB_FTP_COUNT,   /* lan.web.ftp_count */
     I18N_LAN_WEB_GAMES,   /* lan.web.games */
     I18N_LAN_WEB_GAMES_NONE,   /* lan.web.games_none */
     I18N_LAN_WEB_IMPORTS,   /* lan.web.imports */
     I18N_LAN_WEB_IMPORTS_NONE,   /* lan.web.imports_none */
+    I18N_LAN_WEB_LIMIT,   /* lan.web.limit */
+    I18N_LAN_WEB_LOADING,   /* lan.web.loading */
+    I18N_LAN_WEB_MANAGER,   /* lan.web.manager */
+    I18N_LAN_WEB_MORE,   /* lan.web.more */
+    I18N_LAN_WEB_NETWORK,   /* lan.web.network */
+    I18N_LAN_WEB_NEW_HINT,   /* lan.web.new_hint */
     I18N_LAN_WEB_NOTE,   /* lan.web.note */
+    I18N_LAN_WEB_PAIR,   /* lan.web.pair */
+    I18N_LAN_WEB_PAIR_LABEL,   /* lan.web.pair_label */
+    I18N_LAN_WEB_PAIR_PATH,   /* lan.web.pair_path */
+    I18N_LAN_WEB_PAIRED,   /* lan.web.paired */
+    I18N_LAN_WEB_READONLY,   /* lan.web.readonly */
     I18N_LAN_WEB_REFRESH,   /* lan.web.refresh */
+    I18N_LAN_WEB_SELECTED,   /* lan.web.selected */
     I18N_LAN_WEB_SESSION_GONE,   /* lan.web.session_gone */
     I18N_LAN_WEB_TITLE,   /* lan.web.title */
     I18N_LAN_WEB_UPLOAD,   /* lan.web.upload */

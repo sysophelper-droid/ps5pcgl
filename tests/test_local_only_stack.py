@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import network_deps  # noqa: E402
+import lan_assets  # noqa: E402
 import make_test_pe  # noqa: E402
 from tests.test_epic_account import make_certs, diag_names  # noqa: E402
 from tests.test_epic_only_stack import SOURCES as STACK_SOURCES  # noqa: E402
@@ -46,6 +47,7 @@ class LocalOnlyStackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); work = cls.build_dir = Path(cls.tmp.name); source, archive = network_deps.build(host=True)
+        lan_assets.generate(work)
         certs = work / 'certs'; certs.mkdir(); make_certs(certs)
         (work / 'trust.c').write_text('#include <stddef.h>\nstatic const unsigned char pem[]=' + json.dumps((certs / 'ca.pem').read_text()) +
                                       ';\nconst unsigned char *steam_test_roots(size_t *n){*n=sizeof(pem);return pem;}\n')

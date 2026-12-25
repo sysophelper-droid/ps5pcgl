@@ -4,6 +4,8 @@
  *   config <bind> <anchor|-> <read_ms> <idle_ms> <lock_ms> <port> <slack>   lan_web_test_config
  *   roots <internal_mount> <usb_parent>       storage_targets_set_roots_for_test (plain folders as USB slots)
  *   paths <internal_parent|-> <local_dir|->   LanWebConfig paths
+ *   probe <cancelled> | links                 read-only diagnostics and allowed link counts (0, 1, 2)
+ *   create <ok|fail|swap> | fail-dir <open|read>    checked paths only, before starting either server
  *   reserve <bytes>                           storage_targets_set_internal_reserve
  *   games <n>                                 the games callback lists n games (the first has markup in its name)
  *   start [pl|en]                             -> {"rc","url","code","errno"}
@@ -18,9 +20,42 @@
 #include "memory_budget.h"
 #include "storage_targets.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#ifdef LAN_FS_TEST_PATHS
+#undef lstat
+#undef fstat
+#undef fdopendir
+#undef readdir
+static int fail_create,fail_open,fail_read;
+static int pfs_stat(int rc,struct stat *st){
+    if(!rc&&S_ISREG(st->st_mode)&&st->st_nlink==1)st->st_nlink=0;
+    return rc;
+}
+int test_fstat(int fd,struct stat *st){return pfs_stat(fstat(fd,st),st);}
+int test_lstat(const char *path,struct stat *st){
+    int rc=lstat(path,st);
+    if(!rc&&fail_create&&S_ISREG(st->st_mode)){
+        /* Fail the first named lookup after open, optionally substituting another empty file. */
+        int swap=fail_create==2;fail_create=0;
+        if(swap){
+            if(unlink(path))abort();
+            int fd=open(path,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0)abort();close(fd);
+        }
+        errno=EIO;return -1;
+    }
+    return pfs_stat(rc,st);
+}
+DIR *test_fdopendir(int fd){
+    if(fail_open){errno=EMFILE;return NULL;}return fdopendir(fd);
+}
+struct dirent *test_readdir(DIR *d){
+    if(fail_read){errno=EIO;return NULL;}return readdir(d);
+}
+#endif
 static int probing,entries;
 void diag_emit(diag_event event,int result,int error_number){
     if(probing&&event==DIAG_LOCAL_SCAN)printf("%s\"%d\":%d",entries++?",":"",result,error_number);
@@ -41,8 +76,8 @@ int main(void){
         if(!strcmp(line,"config")){char b[32],a[32];unsigned r,i,k,p;unsigned long long s;
             if(sscanf(arg,"%31s %31s %u %u %u %u %llu",b,a,&r,&i,&k,&p,&s)!=7){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             lan_web_test_config(b,strcmp(a,"-")?a:NULL,r,i,k,p,s);printf("{\"rc\":0}\n");}
-        else if(!strcmp(line,"roots")){static char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
-            storage_targets_set_roots_for_test(a,b,0);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"roots")||!strcmp(line,"mounts")){static char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
+            storage_targets_set_roots_for_test(a,b,!strcmp(line,"mounts"));printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"probe")){
             StorageTargetList targets={0};atomic_int stop=atoi(arg);
             storage_targets_presence(&targets);
@@ -50,6 +85,25 @@ int main(void){
             lan_fs_diagnose(&stop,&targets,internal_parent);
             probing=0;printf("}\n");
         }
+        else if(!strcmp(line,"links"))printf("[%d,%d,%d]\n",lan_fs_links_ok(0),lan_fs_links_ok(1),lan_fs_links_ok(2));
+#ifdef LAN_FS_TEST_PATHS
+        else if(!strcmp(line,"fail-dir")){fail_open=!strcmp(arg,"open");fail_read=!strcmp(arg,"read");printf("{}\n");}
+        else if(!strcmp(line,"create")){
+            atomic_int stop=0;struct stat st;StorageTarget t={0};int owns=1;
+            int dir=lan_fs_absolute_dir(&stop,local_dir,NULL);
+            fail_create=!strcmp(arg,"swap")?2:!strcmp(arg,"fail");
+            int fd=lan_fs_openat(dir,"part",O_WRONLY|O_CREAT|O_EXCL,0600),error=fd<0?errno:0;
+            fail_create=0;
+            int rc=fd<0||test_fstat(fd,&st)||st.st_nlink||!lan_fs_same_staged(&t,dir,"part",&st);
+            lan_fs_close(fd);
+            if(!rc){
+                struct stat after;
+                rc=lan_fs_publish_file(&stop,&t,dir,"part",dir,"game",&st,&after,&owns)||
+                   lan_fs_entry(dir,st.st_dev,"game",&after)||after.st_nlink;
+            }
+            lan_fs_close(dir);printf("{\"errno\":%d,\"published\":%d}\n",error,!rc);
+        }
+#endif
         else if(!strcmp(line,"paths")){char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             snprintf(internal_parent,sizeof(internal_parent),"%s",strcmp(a,"-")?a:"");snprintf(local_dir,sizeof(local_dir),"%s",strcmp(b,"-")?b:"");printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"reserve")){storage_targets_set_internal_reserve(strtoull(arg,NULL,10));printf("{\"rc\":0}\n");}
@@ -62,6 +116,7 @@ int main(void){
             LanWebConfig c={internal_parent,local_dir,!strcmp(arg,"pl")?I18N_LANG_PL:I18N_LANG_EN,games,rescan,NULL};
             char url[LAN_WEB_URL_MAX],code[LAN_WEB_CODE_DIGITS+1];errno=0;w=lan_web_start(&c,url,sizeof(url),code,sizeof(code));
             printf("{\"rc\":%d,\"errno\":%d",w?0:-1,w?0:errno);jstr("url",w?url:"");jstr("code",w?code:"");printf("}\n");}
+        else if(!strcmp(line,"theme")){lan_web_set_theme(w,(unsigned)atoi(arg));printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"ftp-timeouts")){unsigned rate,idle,data;
             if(sscanf(arg,"%u %u %u",&rate,&idle,&data)!=3){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             lan_ftp_test_timeouts(rate,idle,data);printf("{\"rc\":0}\n");}

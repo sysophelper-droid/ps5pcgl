@@ -20,6 +20,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts')); sys.path.insert(0, str(ROOT / 'tests'))
 import network_deps  # noqa: E402
+import lan_assets  # noqa: E402
 from tests.test_gog_account import FakeGog, diag_names, REDIRECT, NAME, USER, CODE, EMBED, GAME_A, MAC_B, DLC_C  # noqa: E402
 from tests.test_epic_only_stack import SOURCES as STACK_SOURCES  # noqa: E402
 
@@ -46,6 +47,7 @@ class GogOnlyStackTests(unittest.TestCase):
         sources = [f for f in STACK_SOURCES if f != 'runtime_launch.c']
         source, archive = network_deps.build(host=True)
         work.mkdir(exist_ok=True)
+        lan_assets.generate(work)
         flags = ['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined',
                  '-pthread', '-DSTEAM_TRANSPORT_TEST=1', '-DGOG_ACCOUNT_TEST=1', '-DGOG_LIBRARY_TEST=1', '-DLAN_PASTE_TEST=1', '-DNETWORK_CLIENT_TEST',
                  '-DAPP_PATHS_TEST', '-DUI_BRIDGE_NET_TEST', '-DEPIC_AUTH_TEST=1', '-I', str(work), '-I', str(ROOT / 'src'), '-I', str(source / 'include'),

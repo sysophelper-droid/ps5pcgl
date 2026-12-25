@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from scripts import lan_assets
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -82,11 +83,14 @@ def parse(data):
 
 
 class LanWebTests(unittest.TestCase):
+    accepts_zero_links = False
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name); cls.exe = work / 'lan_web_asan'
+        lan_assets.generate(work)
         subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
-                        '-fno-sanitize-recover=undefined', '-pthread', '-DLAN_WEB_TEST=1', '-I', str(ROOT / 'src'),
+                        '-fno-sanitize-recover=undefined', '-pthread', '-DLAN_WEB_TEST=1', *getattr(cls, 'fs_flags', ()), '-I', str(work), '-I', str(ROOT / 'src'),
                         str(ROOT / 'tests/lan_web_harness.c'), *[str(ROOT / 'src' / f) for f in SOURCES], '-o', str(cls.exe)], check=True)
 
     @classmethod
@@ -115,20 +119,140 @@ class LanWebTests(unittest.TestCase):
         self.cookie = None; self.token = None
         return srv
 
+    def test_browse_and_add_to_existing_games(self):
+        m2 = self.mnt / 'ext1'
+        for root in (self.usb, m2):
+            (root / 'gAmEs/Zażółć & Go/bin').mkdir(parents=True)
+            (root / 'gAmEs/Zażółć & Go/bin/game.exe').write_bytes(b'old')
+        srv = self.start()
+        def listing(drive, path='', tree='Games', offset=0, **kwargs):
+            return self.req('GET', f'/api/list?d={drive}&t={tree}&offset={offset}&p={quote(path, safe="")}', **kwargs)
+        def put(drive, path, data=b'1', **kwargs):
+            return self.req('PUT', f'/api/game?d={drive}&p={quote(path, safe="")}', data, **kwargs)[0]
+        payload = os.urandom(600 * 1024)
+        self.assertEqual(listing(33)[0], 401)
+        self.login()
+        self.assertEqual(listing(16, csrf=False)[0], 403)
+        self.assertEqual(put(33, 'Zażółć & Go/bad.bin', csrf=False), 403)
+        self.assertEqual([x['id'] for x in self.state()['drives']], [1, 16, 33])
+        for drive, root in ((16, self.usb), (33, m2)):
+            self.assertEqual(json.loads(listing(drive)[2])['entries'], [{'name': 'Zażółć & Go', 'dir': True}])
+            self.assertEqual(json.loads(listing(drive, tree='ps5pcgl-import')[2])['entries'], [])
+            self.assertFalse((root / 'ps5pcgl-import').exists())
+            self.assertEqual(json.loads(listing(drive, 'Zażółć & Go/bin')[2])['entries'], [{'name': 'game.exe', 'size': 3}])
+            self.assertEqual(put(drive, 'Zażółć & Go/bin/game.exe'), 409)
+            self.assertEqual(put(drive, 'Zażółć & Go/bin/mods/new.bin', payload), 201)
+            self.assertEqual((root / 'gAmEs/Zażółć & Go/bin/mods/new.bin').read_bytes(), payload)
+            self.assertEqual((root / 'gAmEs/Zażółć & Go/bin/game.exe').read_bytes(), b'old')
+            self.assertEqual(list((root / 'ps5pcgl-import').iterdir()), [])
+            self.assertEqual(self.folder(drive, f'New{drive}')[0], 201)
+            self.assertEqual(self.upload(drive, f'New{drive}', 'x/title.exe', b'MZ')[0], 201)
+            self.assertEqual(json.loads(listing(drive, f'New{drive}/x', 'ps5pcgl-import')[2])['entries'],
+                             [{'name': 'title.exe', 'size': 2}])
+            self.assertEqual(self.add(drive, f'New{drive}')[0], 200)
+            self.assertTrue((root / f'gAmEs/New{drive}/x/title.exe').is_file())
+        for path in ('../outside', '/absolute', 'x/.private', 'x//x', 'x/../../file'):
+            self.assertEqual(listing(16, path)[0], 400)
+            self.assertEqual(put(16, path), 400)
+        for path in ('new.exe', 'New16/file.pcgl-part', 'New16/CON.exe', 'ps5steam/bad.bin'):
+            self.assertEqual(put(16, path), 400)
+        self.assertEqual(put(16, 'Ghost/game.exe'), 404)
+        self.assertFalse((self.usb / 'gAmEs/Ghost').exists())
+        self.assertEqual(listing(16, tree='other')[0], 400)
+        link = self.usb / 'gAmEs/New16/link'
+        link.symlink_to(self.private)
+        self.assertNotEqual(put(16, 'New16/link/escaped'), 201)
+        self.assertFalse((self.private / 'escaped').exists())
+        self.assertEqual(listing(16, 'New16/link')[0], 404)
+        self.assertNotIn(b'link', listing(16, 'New16')[2])
+        for i in range(265):
+            (self.usb / 'gAmEs/New16' / f'f{i}').touch()
+        page = json.loads(listing(16, 'New16')[2])
+        self.assertTrue(page['next'])
+        more = json.loads(listing(16, 'New16', offset=page['next'])[2])
+        self.assertEqual(len({x['name'] for x in page['entries'] + more['entries']}), 266)
+        self.assertFalse(more['next'])
+        m2.rename(self.mnt / 'unplugged')
+        self.assertEqual(listing(33)[0], 404)
+        self.assertEqual(put(33, 'New33/other'), 404)
+        self.assertEqual([x['id'] for x in self.state()['drives']], [1, 16])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_theme_follows_console_with_same_session_and_local_assets(self):
+        srv = self.start()
+        self.login()
+        css = self.req('GET', '/app.css')[2].decode()
+        for theme, accent in enumerate(('7eccef', '32bbff', 'd09aff', 'ffda88')):
+            srv.cmd('theme', theme)
+            self.assertIn(f'data-theme="{theme}"', self.req('GET', '/')[2].decode())
+            self.assertEqual(json.loads(self.req('GET', '/theme')[2]), theme)
+            self.assertRegex(css, rf'\[data-theme="{theme}"\]\{{[^}}]*--accent:#{accent};')
+            self.assertEqual(self.req('GET', '/api/session')[0], 200)
+        srv.cmd('theme', 255)
+        self.assertEqual(json.loads(self.req('GET', '/theme')[2]), 0)
+        for url, mime in [('/app.css', 'text/css'), ('/title.ttf', 'font/ttf'),
+                          ('/body.ttf', 'font/ttf'), ('/forest.jpg', 'image/jpeg')]:
+            st, headers, body = self.req('GET', url)
+            self.assertEqual(st, 200)
+            self.assertTrue(headers['content-type'].startswith(mime))
+            self.assertGreater(len(body), 1000)
+            self.assertNotIn('unsafe-inline', headers['content-security-policy'])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_expect_continue_after_authentication_and_preflight(self):
+        srv = self.start()
+        self.login()
+        self.assertEqual(self.folder(16, 'Expect')[0], 201)
+        uri = '/api/file?d=16&f=Expect&p=game.exe'
+        for headers, status in [({'Expect': '100-continue'}, 401), ({'Expect': 'other'}, 417)]:
+            self.assertEqual(self.req('PUT', uri, headers=headers, auth=False)[0], status)
+        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as s:
+            s.sendall((f'PUT {uri} HTTP/1.1\r\nHost: {self.host}\r\nCookie: pcgl={self.cookie}\r\n'
+                       f'X-PCGL-Token: {self.token}\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n').encode())
+            self.assertEqual(s.recv(25, socket.MSG_WAITALL), b'HTTP/1.1 100 Continue\r\n\r\n')
+            s.sendall(b'MZ!')
+            self.assertEqual(self.receive(s)[0], 201)
+        self.assertEqual((self.usb / 'ps5pcgl-import/Expect/game.exe').read_bytes(), b'MZ!')
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_game_destination_rechecked_before_publication(self):
+        game = self.local / 'Game'
+        game.mkdir()
+        srv = self.start()
+        self.login()
+        srv.cmd('faults', BEFORE_FILE, 0, 0)
+        with self.pending('PUT', '/api/game?d=1&p=Game%2Fmod.bin', b'data') as sock:
+            self.until(lambda: srv.cmd('waiting')['waiting'] == BEFORE_FILE)
+            game.rename(self.local / 'old')
+            game.mkdir()
+            srv.cmd('faults', 0, 0, 0)
+            self.assertNotEqual(self.receive(sock)[0], 201)
+        self.assertEqual(list(self.local.rglob('mod.bin')), [])
+        self.assertEqual(list((self.private / 'ps5pcgl-import').iterdir()), [])
+        srv.cmd('stop'); self.finish(srv)
+
+    def test_file_link_counts(self):
+        srv = Server(self.exe)
+        self.addCleanup(srv.abort)
+        self.assertEqual(srv.cmd('links'), [self.accepts_zero_links, 1, 0])
+        self.finish(srv)
+
     def test_import_diagnostics_are_read_only_and_report_the_failed_stage(self):
         srv = Server(self.exe)
         self.addCleanup(srv.abort)
         srv.cmd('roots', self.data, self.mnt)
         srv.cmd('paths', self.private, self.local)
         self.assertEqual(srv.cmd('probe', 1), {})
-        self.assertEqual(srv.cmd('probe', 0), {str(base + i): 0 for base in (100, 110) for i in range(5)})
+        self.assertEqual(srv.cmd('probe', 0), {str(base + i): 0 for base in (100, 110) for i in range(6)})
         srv.cmd('paths', self.private / 'missing', self.local)
         result = srv.cmd('probe', 0)
         self.assertNotEqual(result['103'], 0)
         self.assertNotIn('104', result)
-        self.assertEqual(result['114'], 0)
+        self.assertEqual((result['105'], result['114'], result['115']), (0, 0, 0))
         self.assertEqual(list(self.usb.iterdir()), [])
         self.assertEqual(list(self.private.iterdir()), [self.local])
+        for i in range(6): (self.usb / f'entry{i}').touch()
+        self.assertEqual(srv.cmd('probe', 0)['115'], 0)
         self.finish(srv)
 
     def finish(self, srv):
@@ -625,6 +749,10 @@ class LanWebTests(unittest.TestCase):
         # data/<name> and usb/<name> are separate library keys.
         self.assertEqual(self.folder(1, 'CaseGame')[0], 201)
         self.assertEqual(self.upload(1, 'CaseGame', 'game.exe', b'MZ')[0], 201)
+        alias = self.private / 'second-name'
+        alias.hardlink_to(self.private / 'local-ids.bin')
+        self.assertEqual(self.add(1, 'CaseGame')[0], 500)
+        alias.unlink()
         self.assertEqual(self.add(1, 'CaseGame')[0], 200)
         srv.cmd('stop'); self.finish(srv)
 

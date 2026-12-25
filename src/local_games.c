@@ -89,7 +89,7 @@ static int reg_decode(LocalRegistry *r,const unsigned char *b,size_t size,const 
 int local_registry_contains_fd(int fd,const char *key,atomic_int *cancel){
     if(!key||!key[0]){errno=EINVAL;return -1;}
     struct stat st;if(fstat(fd,&st))return -1;
-    if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<12||st.st_size>LOCAL_REGISTRY_FILE_MAX){errno=EBADMSG;return -1;}
+    if(!S_ISREG(st.st_mode)||st.st_size<12||st.st_size>LOCAL_REGISTRY_FILE_MAX){errno=EBADMSG;return -1;}
     size_t size=(size_t)st.st_size,at=0;unsigned char *b=memory_alloc(size);
     if(!b){errno=ENOMEM;return -1;}
     int rc=-1;

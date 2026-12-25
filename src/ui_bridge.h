@@ -369,7 +369,7 @@ typedef struct {
     int (*local_rescan)(void *context);
     unsigned (*offline_rows)(void *context,OfflineRow *rows,unsigned cap,int *scanning);
     /* "Dostęp przez sieć": UI-thread-only status, start (1) or request stop (0). */
-    void (*lan_web_status)(void *context, UiLanWeb *out);
+    void (*lan_web_status)(void *context, unsigned theme, UiLanWeb *out);
     int (*lan_web_set)(void *context, int on);
     /* UI thread before queueing runtime handoff. Requests stop and returns 1 while the server is still draining. */
     int (*lan_web_stop_for_launch)(void *context);

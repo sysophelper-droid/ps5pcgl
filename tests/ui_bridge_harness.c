@@ -3818,9 +3818,10 @@ static int fake_dlc_set(void *c, uint32_t appid, uint32_t dlc, int on) { (void)c
 static int fake_steam_path(void *c, uint32_t appid, int on) { (void)c; (void)appid; if (dlc_rc_fake) { errno = dlc_errno_fake; return -1; } ++steam_paths_fake; steam_on_fake = on; return 0; }
 /* 1.4.5 "Dostęp przez sieć" (docs/LAN_ACCESS.md): no ops = no feature; the state is copied every frame; on/off reach the op. */
 static int fake_lan_on, fake_lan_calls, fake_lan_rc;
-static void fake_lan_status(void *c, UiLanWeb *out)
+static unsigned fake_lan_theme;
+static void fake_lan_status(void *c, unsigned theme, UiLanWeb *out)
 {
-    (void)c; out->state = fake_lan_on ? UI_LAN_WEB_ON : fake_lan_rc ? UI_LAN_WEB_FAILED : UI_LAN_WEB_OFF;
+    (void)c; fake_lan_theme = theme; out->state = fake_lan_on ? UI_LAN_WEB_ON : fake_lan_rc ? UI_LAN_WEB_FAILED : UI_LAN_WEB_OFF;
     if (fake_lan_on) { snprintf(out->url, sizeof(out->url), "http://198.51.100.20:9040/"); snprintf(out->code, sizeof(out->code), "123456"); out->files = 3; }
 }
 static int fake_lan_set(void *c, int on) { (void)c; ++fake_lan_calls; if (fake_lan_rc && on) { errno = EADDRNOTAVAIL; return -1; } fake_lan_on = on; return 0; }
@@ -3843,6 +3844,10 @@ static int lan_web(void)
     CHECK(!ui_bridge_intent(b, &on, clock_ms) && fake_lan_calls == 1, 6404);
     m = settle(b, 0, 12, 0);
     CHECK(m->lan_web.state == UI_LAN_WEB_ON && !strcmp(m->lan_web.url, "http://198.51.100.20:9040/") && !strcmp(m->lan_web.code, "123456") && m->lan_web.files == 3, 6405);
+    UiIntent theme = {UI_INTENT_PREF_THEME, 0, UI_THEME_GOG};
+    CHECK(!ui_bridge_intent(b, &theme, clock_ms), 6410);
+    m = settle(b, 0, 12, 0);
+    CHECK(fake_lan_theme == UI_THEME_GOG && fake_lan_calls == 1 && m->lan_web.state == UI_LAN_WEB_ON, 6411);
     CHECK(!ui_bridge_intent(b, &off, clock_ms) && fake_lan_calls == 2, 6406);
     m = settle(b, 0, 12, 0);
     CHECK(m->lan_web.state == UI_LAN_WEB_OFF && !m->lan_web.code[0] && !m->lan_web.url[0], 6407);   /* nothing stays in the model */

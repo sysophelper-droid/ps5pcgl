@@ -1,0 +1,160 @@
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}}</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7V5a1 1 0 0 1 1-1h6l3 3h9a1 1 0 0 1 1 1v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z" fill="currentColor" fill-opacity=".12"/><path d="M3 10h18"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+  <symbol id="next" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="send-icon" viewBox="0 0 24 24"><path d="M12 16V3m-6 6 6-6 6 6M4 15v5h16v-5"/></symbol>
+  <symbol id="drive" viewBox="0 0 24 24"><path d="M2 14 5 5h14l3 9v5H2zm0 0h20m-16 2.5h2m9 0h1"/></symbol>
+  <symbol id="usb" viewBox="0 0 24 24"><rect x="6" y="8" width="12" height="14" rx="3"/><path d="M8 8V2h8v6m-5-3v.5m2-.5v.5m-2 13h2"/></symbol>
+  <symbol id="chip" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h4v4H6zm8-4v12m4-8v4"/></symbol>
+  <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11"/></symbol>
+</svg>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 44 38" aria-hidden="true"><path d="M2 15 10 2h13L8 27zm9 17L28 2h5l8 14-4 7-7-12-14 24h-4zm11 3 8-14 4 7-4 7Z" fill="currentColor"/></svg>PS5 PC Game Launcher</div>
+  <div class="network"><svg viewBox="0 0 24 24" class="icon" aria-hidden="true"><path d="M9 3h6v5H9zm-7 13h6v5H2zm14 0h6v5h-6zM5 16v-4h14v4m-7-4V8"/></svg>
+    <span id="status">{{network}}</span><span class="host" id="host"></span>
+  </div>
+</div></header>
+<main class="wrap">
+  <section id="pair" hidden>
+    <div class="art" aria-hidden="true">
+      <svg viewBox="0 0 540 440" class="pad">
+        <defs>
+          <linearGradient id="glass" x2=".28" y2="1"><stop stop-color="var(--ink)" stop-opacity=".85"/><stop offset=".27" stop-color="var(--accent)" stop-opacity=".48"/><stop offset="1" stop-color="var(--apply)" stop-opacity=".12"/></linearGradient>
+          <linearGradient id="body" x2=".6" y2=".7"><stop stop-color="var(--panel)"/><stop offset=".85" stop-color="var(--deep)"/><stop offset="1" stop-color="var(--bg)"/></linearGradient>
+          <linearGradient id="edge"><stop stop-color="var(--deep)"/><stop offset=".2" stop-color="var(--accent)"/><stop offset=".5" stop-color="var(--deep)"/><stop offset=".82" stop-color="var(--accent)"/><stop offset="1" stop-color="var(--panel)"/></linearGradient>
+          <pattern id="grid" width="40" height="22" patternUnits="userSpaceOnUse"><path d="m0 11 20-11 20 11-20 11Z" fill="none" stroke="currentColor" opacity=".23"/></pattern>
+          <path id="shell" d="M151 127Q173 106 209 118Q264 126 316 115Q360 102 383 130C417 170 443 264 429 292Q417 316 393 296L341 247Q323 234 306 238L235 240Q208 237 192 254L142 303Q118 322 107 299C90 272 116 171 151 127Z"/>
+          <g id="stick" stroke="currentColor"><circle r="26" fill="var(--panel)" /><circle r="19" fill="var(--deep)" stroke="var(--line)" stroke-width="4"/><circle cy="-4" r="16" fill="url(#body)"/><circle cy="-4" r="12" fill="none" opacity=".45"/></g>
+          <circle id="key" r="11" fill="var(--deep)" stroke="currentColor"/>
+        </defs>
+        <ellipse cx="270" cy="301" rx="255" ry="113" fill="url(#grid)" opacity=".65"/>
+        <g fill="none" stroke="currentColor">
+          <ellipse cx="270" cy="304" rx="212" ry="79" opacity=".36"/>
+          <ellipse cx="270" cy="304" rx="199" ry="70" opacity=".6" stroke-dasharray="1 9" stroke-width="4"/>
+          <ellipse cx="270" cy="304" rx="156" ry="50" opacity=".4"/>
+          <path d="M87 344Q137 380 234 382m141-8q61-11 91-38" stroke-width="3"/>
+          <path d="M107 294V120h42m234-13h56v195m-232-190V55h129v41" stroke-dasharray="3 8" opacity=".5"/>
+          <path d="M140 112v16h-16m287 2h-16v-16M54 243h23m-11-11v22m374-77h25m-12-12v24M250 32h14m-7-7v14"/>
+        </g>
+        <g fill="currentColor"><circle cx="107" cy="120" r="4"/><circle cx="439" cy="107" r="4"/><circle cx="207" cy="55" r="4"/><circle cx="270" cy="354" r="4"/></g>
+        <g class="float"><g transform="rotate(-10 270 205) skewX(-4) translate(15 0)" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">
+          <use href="#shell" transform="translate(0 22)" fill="url(#body)"/>
+          <use href="#shell" transform="translate(0 17)" fill="url(#edge)"/>
+          <use href="#shell" transform="translate(0 10)" fill="var(--deep)" stroke-width="3"/>
+          <use href="#shell" fill="url(#body)"/>
+          <use href="#shell" fill="url(#glass)" stroke="var(--ink)"/>
+          <path d="M190 117q22 59 16 73-3 15-24 34l-57 60m215-170q-20 61-12 75 4 9 23 25l61 62" fill="none" opacity=".8"/>
+          <path d="M204 120 222 173Q270 183 313 171l14-57" fill="url(#body)" stroke-width="3"/>
+          <path d="m222 134 8 26q33 7 76-1l6-26" fill="url(#glass)" opacity=".62"/>
+          <use href="#stick" x="226" y="211"/><use href="#stick" x="308" y="209"/>
+          <g fill="var(--deep)" stroke-width="1.1"><path d="M158 148h16v17h16v16h-16v17h-16v-17h-17v-16h17Z"/><circle cx="267" cy="201" r="6"/></g>
+          <g transform="translate(363 168)" stroke-width="1.4">
+            <use href="#key" y="-22"/><use href="#key" x="-22"/><use href="#key" x="22"/><use href="#key" y="22"/>
+            <path d="M0-28 6-18H-6ZM-26-4h8v8h-8zM-4 18l8 8m-8 0 8-8" fill="none"/><circle cx="22" r="5" fill="none"/>
+          </g>
+        </g></g>
+      </svg>
+    </div>
+    <form id="lf">
+      <h1>{{pair}}</h1>
+      <p>{{code_prompt}}</p>
+      <p class="route">{{pair_path}}</p>
+      <label for="code">{{pair_label}}</label>
+      <div class="pin">
+        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+        <div id="digits" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+      </div>
+      <button class="primary">{{code_send}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-6-6 6 6-6 6"/></svg></button>
+      <p class="msg" role="alert" id="lm"></p>
+    </form>
+  </section>
+  <section id="main" hidden>
+    <div class="heading"><h1>{{manager}}</h1><button id="rf"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v6h-6m6 0a8 8 0 1 0-2 7"/></svg>{{refresh}}</button></div>
+    <p id="problem" role="alert" class="msg"></p>
+    <nav id="drives" aria-label="{{drives}}"></nav>
+    <div class="workspace" id="workspace">
+      <div>
+        <section class="browser">
+          <nav class="tabs" aria-label="{{folders}}">
+            <button id="installed">Games</button><button id="staging">ps5pcgl-import</button>
+          </nav>
+          <nav id="crumbs" aria-label="{{folders}}"></nav>
+          <div id="entries"></div>
+          <button id="more" hidden>{{more}}</button>
+        </section>
+        <details><summary>{{games}} <span id="gameCount"></span></summary><ul id="games"></ul></details>
+      </div>
+      <div class="side">
+        <section id="transfer">
+          <h2 id="uploadTitle">{{upload}}</h2>
+          <p id="target" title="{{upload_drive}}"></p><p id="hint"></p>
+          <fieldset id="upload">
+            <div class="choose">
+              <button id="pickDir"><svg class="icon"><use href="#folder"/></svg>{{upload_folder}}</button>
+              <button id="pickFiles"><svg class="icon"><use href="#file"/></svg>{{upload_files}}</button>
+              <input id="dir" type="file" webkitdirectory multiple hidden>
+              <input id="files" type="file" multiple hidden>
+            </div>
+            <div id="selected" hidden><span id="selection"></span><button id="clear" aria-label="{{clear}}">×</button></div>
+            <label id="newName">{{upload_name}}<input id="name" maxlength="120" autocomplete="off"></label>
+            <button class="primary" id="send"><svg class="icon"><use href="#send-icon"/></svg>{{upload_send}}</button>
+          </fieldset>
+          <progress id="progress" max="1" value="0" hidden></progress>
+          <p class="msg" id="um" role="status"></p>
+        </section>
+        <section id="ready"><h2>{{imports}}</h2><ul id="imports"></ul><p class="msg" id="am" role="status"></p></section>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v7q0 6 8 10 8-4 8-10V5zM12 7v5m0 3v.3"/></svg>{{note}}</footer>
+<div id="t" hidden>
+  <span data-k="code_wrong">{{code_wrong}}</span>
+  <span data-k="code_locked">{{code_locked}}</span>
+  <span data-k="session_gone">{{session_gone}}</span>
+  <span data-k="drive_free">{{drive_free}}</span>
+  <span data-k="upload">{{upload}}</span>
+  <span data-k="upload_progress">{{upload_progress}}</span>
+  <span data-k="upload_done">{{upload_done}}</span>
+  <span data-k="upload_skipped">{{upload_skipped}}</span>
+  <span data-k="err_name">{{err_name}}</span>
+  <span data-k="err_exists">{{err_exists}}</span>
+  <span data-k="err_space">{{err_space}}</span>
+  <span data-k="err_busy">{{err_busy}}</span>
+  <span data-k="err_failed">{{err_failed}}</span>
+  <span data-k="err_drive">{{err_drive}}</span>
+  <span data-k="err_empty">{{err_empty}}</span>
+  <span data-k="imports_none">{{imports_none}}</span>
+  <span data-k="add">{{add}}</span>
+  <span data-k="added">{{added}}</span>
+  <span data-k="add_exists">{{add_exists}}</span>
+  <span data-k="add_partial">{{add_partial}}</span>
+  <span data-k="ftp_count">{{ftp_count}}</span>
+  <span data-k="games_none">{{games_none}}</span>
+  <span data-k="paired">{{paired}}</span>
+  <span data-k="direct">{{direct}}</span>
+  <span data-k="direct_hint">{{direct_hint}}</span>
+  <span data-k="direct_done">{{direct_done}}</span>
+  <span data-k="new_hint">{{new_hint}}</span>
+  <span data-k="empty">{{empty}}</span>
+  <span data-k="empty_games">{{empty_games}}</span>
+  <span data-k="empty_drives">{{empty_drives}}</span>
+  <span data-k="selected">{{selected}}</span>
+  <span data-k="readonly">{{readonly}}</span>
+  <span data-k="folder">{{folder}}</span>
+  <span data-k="loading">{{loading}}</span>
+  <span data-k="duplicate">{{duplicate}}</span>
+  <span data-k="limit">{{limit}}</span>
+  <span data-k="err_list">{{err_list}}</span>
+  <span data-k="err_interrupted">{{err_interrupted}}</span>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

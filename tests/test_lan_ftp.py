@@ -10,8 +10,10 @@ import subprocess
 import tempfile
 import time
 import unittest
+from scripts import lan_assets
 from urllib.parse import urlsplit
 
+from tests.test_storage_targets import Image
 from tests.test_lan_web import ROOT, SOURCES, Server, free_port_block, parse
 
 
@@ -21,9 +23,10 @@ class LanFtpTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.exe = Path(cls.tmp.name) / 'lan_ftp_asan'
+        lan_assets.generate(cls.exe.parent)
         subprocess.run(['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                        '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-pthread', '-DLAN_WEB_TEST=1',
-                        '-I', str(ROOT / 'src'), str(ROOT / 'tests/lan_web_harness.c'),
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=undefined', '-pthread', '-DLAN_WEB_TEST=1', *getattr(cls, 'fs_flags', ()),
+                        '-I', str(cls.exe.parent), '-I', str(ROOT / 'src'), str(ROOT / 'tests/lan_web_harness.c'),
                         *[str(ROOT / 'src' / name) for name in SOURCES], '-o', str(cls.exe)], check=True)
 
     def setUp(self):
@@ -45,12 +48,12 @@ class LanFtpTests(unittest.TestCase):
         (self.games / 'Game' / 'Title.exe').write_bytes(b'game')
         (self.local / 'Internal Game').mkdir()
 
-    def start(self, *, anchor='-', lock=0, reserve=0, rate_window=0, idle=0, data_idle=0, entries=0, ports_busy=False):
+    def start(self, *, anchor='-', lock=0, reserve=0, rate_window=0, idle=0, data_idle=0, entries=0, ports_busy=False, strict=False):
         self.base = free_port_block(30)
         self.server = Server(self.exe)
         self.addCleanup(self.finish)
         self.server.cmd('config', '127.0.0.1', anchor, 0, 0, lock, self.base, 0)
-        self.server.cmd('roots', self.data, self.mnt)
+        self.server.cmd('mounts' if strict else 'roots', self.data, self.mnt)
         self.server.cmd('paths', self.private, self.local)
         self.server.cmd('reserve', reserve)
         self.server.cmd('ftp-timeouts', rate_window, idle, data_idle)
@@ -123,6 +126,70 @@ class LanFtpTests(unittest.TestCase):
             time.sleep(.01)
         self.assertEqual(self.server.cmd('ftp-stats')['uploading'], writers)
         return data
+
+    def test_mounted_exfat_both_protocols_and_strict_mount_detection(self):
+        # A plain unmounted usb0 slot must disappear. Exercise actual exFAT
+        # semantics on the two mounted slots, including renaming after fsync.
+        usb = self.mnt / 'usb2'
+        with Image(self, self.mnt, usb, 'ExFAT'), Image(self, self.mnt, self.m2, 'ExFAT'):
+            self.start(strict=True)
+            ftp = self.connect()
+            self.assertEqual(set(ftp.nlst()), {'internal', 'usb2', 'm2'})
+            auth = self.web_auth()
+            payload = bytes(range(256)) * 2200
+            for volume, drive, root in [('usb2', 18, usb), ('m2', 33, self.m2)]:
+                game = 'Example' + volume
+                q = f'?d={drive}&f={game}'
+                self.assertEqual(self.web_request('/api/folder' + q + '&n=1', **auth)[0], 201)
+                self.assertEqual(self.web_request('/api/file' + q + '&p=bin%2Ftitle.exe', payload,
+                                                  method='PUT', **auth)[0], 201)
+                # macOS can create AppleDouble metadata on exFAT. It is
+                # outside the upload manifest and must block publication.
+                extra = list((root / 'ps5pcgl-import' / game).rglob('._*'))
+                if extra:
+                    self.assertEqual(self.web_request('/api/add' + q, **auth)[0], 409)
+                    for sidecar in extra:
+                        self.assertEqual(sidecar.read_bytes()[:4], bytes.fromhex('00051607'))
+                        sidecar.unlink()
+                self.assertEqual(self.web_request('/api/add' + q, **auth)[0], 200)
+                ftp.cwd(f'/{volume}/Games/{game}/bin')
+                self.assertEqual(ftp.nlst(), ['title.exe'])
+                self.assertEqual((root / 'Games' / game / 'bin/title.exe').read_bytes(), payload)
+                self.upload_file(ftp, 'new.dat', payload)
+                self.assertRaisesRegex(ftplib.error_perm, '^550 ', self.upload_file, ftp, 'NEW.DAT')
+                self.assertEqual((root / 'Games' / game / 'bin/new.dat').read_bytes(), payload)
+                st, _, body = self.web_request(f'/api/list?d={drive}&t=Games&p={game}%2Fbin&offset=0',
+                                                method='GET', **auth)
+                self.assertEqual(st, 200)
+                self.assertEqual({e['name'] for e in json.loads(body)['entries']}, {'new.dat', 'title.exe'})
+            ftp.quit()
+            self.server.cmd('stop')
+
+    def test_existing_game_uploads_both_drives(self):
+        (self.m2 / 'Games/Other').mkdir(parents=True)
+        self.start()
+        ftp = self.connect()
+        for volume, name, game in [('usb0', 'Game', self.games / 'Game'), ('m2', 'Other', self.m2 / 'Games/Other')]:
+            ftp.cwd(f'/{volume}/Games/{name}')
+            ftp.mkd('mods')
+            self.assertTrue(self.upload_file(ftp, 'mods/a.bin', b'123').startswith('226 '))
+            self.assertEqual(dict(ftp.mlsd('mods'))['a.bin']['size'], '3')
+            self.assertRaisesRegex(ftplib.error_perm, '^550 ', self.upload_file, ftp, 'mods/a.bin')
+            self.assertEqual((game / 'mods/a.bin').read_bytes(), b'123')
+            for cmd in ('DELE mods/a.bin', 'RNFR mods/a.bin', 'RMD mods', 'MKD .config'):
+                self.assertRaisesRegex(ftplib.error_perm, '^550 ', ftp.sendcmd, cmd)
+            self.assertRaisesRegex(ftplib.error_perm, '^550 ', ftp.retrbinary, 'RETR mods/a.bin', lambda b: None)
+            for path in ('mods/../file', 'mods/bad.pcgl-part', 'mods/' + 'a' * 121,
+                         f'/{volume}/Games/new/game.exe', f'/{volume}/Games/new'):
+                self.assertRaisesRegex(ftplib.error_perm, '^550 ', self.upload_file, ftp, path)
+        (self.m2 / 'Games/Other/link').symlink_to(self.private)
+        self.assertRaisesRegex(ftplib.error_perm, '^550 ', self.upload_file, ftp, 'link/escaped.bin')
+        self.assertFalse((self.private / 'escaped.bin').exists())
+        ftp.cwd('/')
+        self.m2.rename(self.mnt / 'detached')
+        self.assertNotIn('m2', ftp.nlst())
+        self.assertRaisesRegex(ftplib.error_perm, '^550 ', self.upload_file, ftp, '/m2/Games/Other/bad.bin')
+        ftp.quit()
 
     def test_login_and_shared_lockout(self):
         self.start(lock=1200)
