@@ -15,7 +15,7 @@ import leak_scan
 
 
 class OnlinePrivacy(unittest.TestCase):
-    def test_cloud_backup_and_lan_use_the_same_exclusions(self):
+    def test_cloud_and_lan_exclude_sessions_but_preserve_ordinary_files(self):
         # Exercise the actual Cloud mapping and backup gates and both HTTP / FTP tree parsers.
         code = r'''
 #include "steam_cloud.c"
@@ -24,22 +24,24 @@ class OnlinePrivacy(unittest.TestCase):
 int main(void){
     static const char *names[]={"steam-online","online.account","online-session.txt","online-session.next.txt",
         ".online-session.txt.new","online-launch.txt","steam-host.ready.say","steam-host.ready.answer",
-        "steam-host.ready.ask","STEAM_HOST_NOT_A_SECRET","local.vdf","loginusers.vdf","steam_settings","steam_appid.txt"};
+        "steam-host.ready.ask","loginusers.vdf","OnLine.Account.old","ONLINE-LAUNCH.tmp"};
     for(unsigned i=0;i<sizeof(names)/sizeof(*names);++i){
         char path[300];snprintf(path,sizeof(path),"Game/Sub/%s",names[i]);
-        int allow=!strcmp(names[i],"STEAM_HOST_NOT_A_SECRET");
-        assert(lan_fs_tree_path(1,path)==allow);
-        assert(lan_fs_tree_path(0,path)==allow);
-        assert(lan_fs_visible_name(1,names[i],strlen(names[i]))==allow);
-        assert(reserved_game_path(path)==!allow);
-        if(!allow){
-            Item it={.rel=path};char out[512];
-            assert(backup_target(NULL,"local",&it,out,sizeof(out))<0);
-        }
+        assert(!lan_fs_tree_path(1,path)&&!lan_fs_tree_path(0,path));
+        assert(!lan_fs_visible_name(1,names[i],strlen(names[i])));
+        assert(reserved_cloud_path(BASE_GAME,path)&&reserved_cloud_path(BASE_PREFIX,path));
+        Item it={.rel=path};char out[512];
+        assert(backup_target(NULL,"local",&it,out,sizeof(out))<0);
     }
-    assert(reserved_game_path("drive_c/ps5pcgl/online-session.txt"));
-    assert(reserved_game_path("drive_c/users/prospero/AppData/Local/Steam/anything"));
-    assert(!reserved_game_path("drive_c/users/prospero/Saved Games/test.sav"));
+    const char *files[]={"Game/steam_appid.txt","Game/steam_settings/config.ini","Game/ps5pcgl/local.vdf"};
+    for(unsigned i=0;i<3;i++){
+        assert(lan_fs_game_destination(files[i])&&lan_fs_tree_path(0,files[i]));
+        assert(!reserved_cloud_path(BASE_PREFIX,files[i]));
+        assert(reserved_cloud_path(BASE_GAME,files[i])==(i!=2));
+    }
+    assert(reserved_cloud_path(BASE_PREFIX,"drive_c/ps5pcgl/online-session.txt"));
+    assert(reserved_cloud_path(BASE_PREFIX,"drive_c/users/prospero/AppData/Local/Steam/anything"));
+    assert(!reserved_cloud_path(BASE_PREFIX,"drive_c/users/prospero/Saved Games/test.sav"));
     assert(!lan_fs_tree_path(1,"Game/Steam-Online/client/config"));
     return 0;
 }
@@ -53,6 +55,13 @@ int main(void){
                             '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections', '-o', exe],
                            input=code, text=True, check=True)
             subprocess.run([exe], check=True)
+
+    def test_global_signout_in_both_guides(self):
+        for path, action in [('docs/STEAM_ONLINE.md', 'Wyloguj się zewsząd'),
+                             ('docs/en/STEAM_ONLINE.md', 'Sign out everywhere')]:
+            text = (ROOT / path).read_text()
+            self.assertIn(action, text)
+            self.assertIn('6639-EB3C-EC79-FF60', text)
 
     def test_leak_scan_and_log_sinks(self):
         for name in ['online.account', 'online-session.txt', 'online-session.next.txt', 'online-launch.txt',

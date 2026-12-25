@@ -56,7 +56,7 @@ int fixture_online_call(void *,uint64_t,int (*)(void *,SteamNative *),void *,ato
 #include <fcntl.h>
 
 /* ---- diagnostics recorder: codes in range, never more than a bounded count ---- */
-static int diag_bad, diag_count, stage_trace[64], stage_count, failed_code = -1, failed_error = -1;
+static int diag_bad, option_errors, diag_count, stage_trace[64], stage_count, failed_code = -1, failed_error = -1;
 static int registry_trace[8], registry_count, registry_error = -1, graphics_fallback_events, tuning_events;
 /* Runtime .5 (docs/RUNTIME_05.md section 0): profile.stage 7 of the launch (pad signals, >= 128), runtime 859 / 860. */
 static int pad_diag = -1, ds_stage = -1, ds_failed = -1, switch_stage = -1, detected_stage7, local_prepared = -1;
@@ -85,6 +85,7 @@ void diag_emit(diag_event event, int result, int error)
     if (event == DIAG_RUNTIME_STAGE && result == 5106) steam_local = error;
     if (event == DIAG_RUNTIME_STAGE && result == 5108) steam_gate = error;
     if (event == DIAG_RUNTIME_STAGE && result >= 5110 && result <= 5113) { steam_input = result - 5110; steam_input_value = error; }
+    if (event == DIAG_RUNTIME_FAILED && result == 923) { ++option_errors; if(error!=1)++diag_bad; }
     if (result < 0 || result > 1000000) ++diag_bad;
     if (event == DIAG_RUNTIME_STAGE && result >= 800 && result < 810 && stage_count < 64) stage_trace[stage_count++] = result - 800;
     if (event == DIAG_RUNTIME_FAILED && result >= 800 && result < 850) { failed_code = result; failed_error = error; }
@@ -645,7 +646,15 @@ int main(int argc, char **argv)
     ops_init(&ops, (int)num(argc, argv, "backend", 1));
 #if PS5PCGL_STEAM_ONLINE
     ops.online_call=fixture_online_call;ops.tile=(int)num(argc,argv,"online_tile",0);
+    fixture_links=(int)num(argc,argv,"links",1);fixture_sync=(int)num(argc,argv,"sync_fail",0);
+    fixture_race=(int)num(argc,argv,"race",0);ops.polish=fixture_race;
+    if(!strcmp(cmd,"online-startup")){
+        fixture_load=(int)num(argc,argv,"load",1);online_startup();
+        printf("{\"rc\":0,\"warning\":%d,\"diag_bad\":%d,\"managed_end\":%llu}\n",online_warning(),diag_bad,managed());
+        return 0;
+    }
     if(!strcmp(cmd,"online-panel")){
+        fixture_expect_warning=(int)num(argc,argv,"expect_warning",0);
         int rc=fixture_panel(fake.game,fake.steamid);
         printf("{\"rc\":%d,\"diag_bad\":%d,\"managed_end\":%llu}\n",rc,diag_bad,managed());
         return 0;
@@ -800,6 +809,17 @@ int main(int argc, char **argv)
         GameLaunchReport prepared, started;
         memset(&started, 0, sizeof(started));
         int rc = game_launch_prepare(&ops, fake.appid, &cancel, &prepared), rs = -2;
+#if PS5PCGL_STEAM_ONLINE
+        if(!rc&&num(argc,argv,"late_forget",0))game_launch_forget(NULL,fake.appid,fake.game);
+        if(!rc&&num(argc,argv,"stale",0)){
+            char path[1200],prefix[1024];assert(!app_paths_build(APP_PATH_PW_PREFIX,fake.appid,NULL,prefix,sizeof(prefix)));
+            snprintf(path,sizeof(path),"%s/drive_c/ps5pcgl/online-session.txt",prefix);
+            int fd=open(path,O_WRONLY);assert(fd>=0&&pwrite(fd,"1600000000",10,8)==10&&!close(fd));
+            snprintf(path,sizeof(path),"%s/drive_c/ps5pcgl/online-launch.txt",prefix);
+            FILE *social=fopen(path,"w");assert(social);fputs("written=1600000000\ninvite=42\n",social);fclose(social);
+        }
+        printf("\"raced\":%d,\"warning\":%d,\"option_errors\":%d,",fixture_finish_race(),online_warning(),option_errors);
+#endif
         print_report("prepare", rc, &prepared);
         if (!strcmp(cmd, "start") && !rc) {
             fake.steamid = (uint64_t)num(argc, argv, "steamid_start", (long long)fake.steamid);   /* signed out meanwhile */

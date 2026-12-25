@@ -17,8 +17,9 @@ typedef struct {
 static void session(SteamNative *s,unsigned event,SteamSlice reply)
 {
     Session *v=s->online;
-    if(event==NATIVE_LOGOUT||event==NATIVE_QR)(void)online_logout();
-    if(event==NATIVE_RESTORE)(void)online_recover(s->steamid);
+    /* steam_native_begin already revokes the previous account before QR. */
+    if(event==NATIVE_LOGOUT)(void)online_logout();
+    if(event==NATIVE_RESTORE||event==NATIVE_QR)(void)online_recover(s->steamid);
     if(event==NATIVE_CLEAR||event==NATIVE_LOGOUT){
         if(v){so_friends_destroy(v->friends);so_account_clear(&v->account);steam_secure_zero(v,sizeof(*v));memory_free(v);}
         s->online=NULL;return;
@@ -35,10 +36,18 @@ static void session(SteamNative *s,unsigned event,SteamSlice reply)
         if(!online_parent(root,sizeof(root),0))(void)so_account_load(root,s->steamid,&v->account);
         break;
     case NATIVE_CONNECT:v->friends=so_friends_create(s->steamid);break;
-    case NATIVE_CONNECTED:
-        if(v->approved&&!online_parent(root,sizeof(root),1)&&!so_account_store(root,&v->account))v->approved=0;
-        break;
+    case NATIVE_CONNECTED:break; /* a QR login alone grants no permission to persist the name */
     }
+}
+static int remember_login(Session *v,uint64_t owner)
+{
+    if(v->account.owner!=owner)return SO_AUTH;
+    if(v->approved){
+        char root[SO_PATH];
+        if(online_parent(root,sizeof(root),1)||so_account_store(root,&v->account))return SO_IO;
+        v->approved=0;
+    }
+    return 0;
 }
 static void friends(SteamNative *s,unsigned kind,SteamSlice body)
 {
@@ -77,6 +86,14 @@ static int prepare(void *context,SteamNative *s)
     steam_secure_zero(&v->selection,sizeof(v->selection));
     l.account=&v->account;l.friends=v->friends;
     if(so_stop(x->cancel))return SO_CANCEL;
+    /* Recovery may just have completed a previously interrupted revocation.
+     * Never reuse the pre-recovery copy of the keep bit in that case. */
+    if(l.options.keep){
+        SoOptions current;int rc=online_options(x->owner,x->spec->appid,&current,0);
+        if(rc)return rc;
+        l.options.keep=current.keep;
+    }
+    int saved=remember_login(v,s->steamid);if(saved)return saved;
     if(online_record(x->spec,x->owner))return SO_IO;
     int rc=so_prepare(s,&l,x->spec);
     steam_secure_zero(&l.social,sizeof(l.social));
@@ -85,10 +102,7 @@ static int prepare(void *context,SteamNative *s)
 int online_prepare(OnlineLaunch *x,void *ctx,OnlineCall call)
 {
     if(so_stop(x->cancel))return SO_CANCEL;
-    if(x->tile){
-        if(online_record(x->spec,x->owner))return SO_IO;
-        return so_prepare_tile(x->owner,&x->launch,x->spec);
-    }
+    if(x->tile)return online_tile_locked(x);
     return call?call(ctx,x->owner,prepare,x,x->cancel):SO_AUTH;
 }
 
@@ -158,7 +172,7 @@ static int panel_worker(void *ctx,SteamNative *s)
         if(v->consent){v->consent=0;steam_native_interrupt(s);}
         return 0;
     }
-    if(v->account.owner!=s->steamid)return SO_AUTH;
+    int saved=remember_login(v,s->steamid);if(saved)return saved;
     /* Only the friends view opts into CM presence. */
     if(t->panel->view==ONLINE_FRIENDS){
         if(m->options.mode!=SO_ONLINE)return SO_CONFLICT;
@@ -245,12 +259,16 @@ static int command(OnlineTask *t,void *context,OnlineCall call)
 {
     OnlinePanel *p=t->panel;UiOnline *u=t->out;SoMenu *m=&p->menu;unsigned cmd=t->cmd;
     if(cmd==ONLINE_OPEN||m->app!=t->job.app||m->owner!=t->job.owner){
-        steam_secure_zero(p,sizeof(*p));m->app=t->job.app;m->owner=t->job.owner;
+        int warned=m->app==t->job.app&&m->owner==t->job.owner&&p->options_warned;
+        steam_secure_zero(p,sizeof(*p));p->options_warned=warned;m->app=t->job.app;m->owner=t->job.owner;
         if(cmd!=ONLINE_OPEN)return SO_AUTH;
     }
     SoOptions prior;
     int rc=online_options(m->owner,m->app,&prior,0);
-    if(rc)return rc;
+    if(rc){
+        prior=(SoOptions){0};
+        if(!p->options_warned){u->status="online.options_unreadable";p->options_warned=1;}
+    }else p->options_warned=0;
     if(cmd==ONLINE_YES&&(!p->confirm||memcmp(&m->options,&prior,sizeof(prior))))return SO_CONFLICT;
     m->options=prior;
     int confirmed=cmd==ONLINE_YES;

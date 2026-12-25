@@ -21,7 +21,9 @@ By default the launcher hands over the session for one launch. If the game opens
 
 **Keep for PS5 Home** leaves a plaintext token in this game’s Windows environment. A game, mod or anyone with access to console files could read it. Avoid copying or sharing the whole prefix. The tile itself contains no token. After changing options, updating the client or letting a session expire, start from the library again.
 
-Turn off saved sign-in before handing over the console. Signing out or changing accounts also removes saved sessions. If cleanup fails, check free space and file access, then restart the app. Online launches remain blocked until cleanup succeeds.
+Turn off saved sign-in before handing over the console. Signing out or switching accounts removes saved sessions and turns off saved sign-in for all accounts. Uninstalling a game, purging its data or resetting its Windows environment turns off saved sign-in for that game on every account. If cleanup fails, check free space and file access, then restart the app. Online launches remain blocked until cleanup succeeds.
+
+Signing out of this launcher removes its local sign-in. It does not revoke the token at Steam. If someone may have copied it, open **Account Details → Manage Steam Guard → Authorized Devices** in Steam and choose **Sign out everywhere**. You will need to sign in again on your devices. See [Steam’s account security guidance](https://help.steampowered.com/en/faqs/view/6639-EB3C-EC79-FF60) ([Polish version](https://help.steampowered.com/pl/faqs/view/6639-EB3C-EC79-FF60)).
 
 ## Friends and invitations
 

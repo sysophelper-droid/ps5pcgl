@@ -119,6 +119,19 @@ class LanWebTests(unittest.TestCase):
         self.cookie = None; self.token = None
         return srv
 
+    def test_local_steam_files_import_and_direct_upload(self):
+        srv = self.start()
+        self.login()
+        self.assertEqual(self.folder(16, 'Local', 3)[0], 201)
+        for path in ('Game.exe', 'steam_appid.txt', 'steam_settings/config.ini'):
+            self.assertEqual(self.upload(16, 'Local', path, b'MZ')[0], 201)
+        self.assertEqual(self.add(16, 'Local')[0], 200)
+        for path in ('bin/steam_appid.txt', 'bin/steam_settings/config.ini'):
+            url = '/api/game?d=16&p=' + quote('Local/' + path, safe='')
+            self.assertEqual(self.req('PUT', url, b'data')[0], 201)
+            self.assertEqual((self.usb / 'Games/Local' / path).read_bytes(), b'data')
+        srv.cmd('stop'); self.finish(srv)
+
     def test_browse_and_add_to_existing_games(self):
         m2 = self.mnt / 'ext1'
         for root in (self.usb, m2):

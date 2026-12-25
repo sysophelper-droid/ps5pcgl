@@ -516,13 +516,13 @@ static void finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, uns
 {
     ui_hints(c, hints, count, in->build);
     const UiModel *m = in->model;
-    if (m->online_warning) ui_toast(c,i18n_text(I18N_ONLINE_CLEANUP));
-    else if (m->notice == UI_NOTICE_DATA_CLEANED || (m->notice == UI_NOTICE_DATA_FAILED && m->data_clean.freed)) {   /* "Zwolniono X GB" */
+    if (m->notice == UI_NOTICE_DATA_CLEANED || (m->notice == UI_NOTICE_DATA_FAILED && m->data_clean.freed)) {   /* "Zwolniono X GB" */
         char size[32], text[96];
         ui_format_bytes(m->data_clean.freed, size);
         I18N_FORMAT(text, sizeof(text), m->notice == UI_NOTICE_DATA_CLEANED ? I18N_NOTICE_DATA_FREED : I18N_NOTICE_DATA_FREED_PARTIAL, I18N_ARG_STR("size", size));
         ui_toast(c, text);
     } else if (m->notice) ui_toast(c, ui_notice_text(m->notice));
+    else if (m->online_warning) ui_toast(c,i18n_text(I18N_ONLINE_CLEANUP));
 }
 void ui_scr_top_bar(UiCanvas *c, const UiFrameInput *in, const char *title) { top_bar(c, in, title); }
 void ui_scr_finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, unsigned count) { finish(c, in, hints, count); }

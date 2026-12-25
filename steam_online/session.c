@@ -112,7 +112,7 @@ int so_plan(RuntimeLaunchSpec *s,const SoLaunch *l)
 static int remove_in(int root,const char *path,const char *name)
 {
     int dir=so_dir(root,path,0);if(dir<0)return errno==ENOENT?0:SO_IO;
-    int rc=so_remove(dir,name);close(dir);return rc;
+    int rc=so_remove(dir,name);if(fsync(dir))rc=SO_IO;close(dir);return rc;
 }
 /* Only a complete, explicitly kept handoff for this account survives a return. */
 static int kept(int d,uint64_t owner)
@@ -139,6 +139,8 @@ int so_cleanup(const char *prefix,const char *parent,uint64_t preserve_owner)
             keep=kept(d,preserve_owner);
             for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);++i)if(so_remove(d,files[i]))rc=SO_IO;
             if(!keep&&so_remove(d,"online-session.txt"))rc=SO_IO;
+            /* The recovery index must not disappear before these unlinks. */
+            if(fsync(d))rc=SO_IO;
             close(d);
         }else if(errno!=ENOENT)rc=SO_IO;
         if(!keep&&remove_in(p,"drive_c/users/prospero/AppData/Local/Steam","local.vdf"))rc=SO_IO;
@@ -234,7 +236,7 @@ static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
     if(*rel=='/')return SO_FORMAT;
     if(file){char *slash=strrchr(rel,'/');if(slash)*slash=0;else rel[0]=0;}
     int d=*rel?so_dir(root,rel,0):openat(root,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
-    if(d<0)return SO_IO;
+    if(d<0)return clear&&(errno==ENOENT||errno==ENOTDIR)?0:SO_IO;
     const char *name="steam_appid.txt",*mark=".ps5pcgl-online-appid";
     char value[24],buf[32];int n=snprintf(value,sizeof(value),"%u\n",app);
     int rc=0,m=so_file(d,mark);
@@ -274,7 +276,7 @@ int so_game_ids(const RuntimeLaunchSpec *s,int clear)
 {
     if(!s||!game_id_steam_appid(s->appid)||!memchr(s->install_dir,0,sizeof(s->install_dir))||
        !memchr(s->executable,0,sizeof(s->executable))||!memchr(s->working_dir,0,sizeof(s->working_dir)))return SO_FORMAT;
-    int root=so_root(s->install_dir);if(root<0)return SO_IO;
+    int root=so_root(s->install_dir);if(root<0)return clear&&(errno==ENOENT||errno==ENOTDIR)?0:SO_IO;
     char (*paths)[STEAMWORKS_PATH_MAX]=memory_calloc(STEAMWORKS_FOUND_MAX,sizeof(*paths));
     unsigned count=0;int rc=SO_LIMIT;
     if(!paths)goto done;

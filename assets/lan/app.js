@@ -249,7 +249,8 @@ function clearSelection() {
   message('um');
 }
 function valid(s) {
-  return s.length>0 && s.length<=120 && /^[A-Za-z0-9 _.,'()+&!#@=~\[\]{}-]+$/.test(s) &&
+  return !/^(?:steam-online$|loginusers\.vdf$|online-session|online\.account|online-launch|steam-host\.ready)/i.test(s) &&
+    s.length>0 && s.length<=120 && /^[A-Za-z0-9 _.,'()+&!#@=~\[\]{}-]+$/.test(s) &&
     !/^[. ]|[. ]$|\.pcgl-part$/i.test(s) && !/^(con|nul|prn|aux|com[1-9]|lpt[1-9])(\.|$)/i.test(s);
 }
 function choose(input) {

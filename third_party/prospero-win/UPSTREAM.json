@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.44",
+    "runtime_version": "0.2.0-ps5pcgl.45",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -49,10 +49,12 @@
       "hud",
       "hud_xl",
       "stall_hint",
-      "pad_switch"
+      "pad_switch",
+      "debug_registers",
+      "steam_online"
     ],
-    "eboot_sha256": "d086dcd0eee3942f689c4464069e481dfa560d4bf9419e7daf91677c10b40aac",
-    "eboot_build_id": "57e1d7158218cf80b1145eb3fa7940ff2fb7c41a",
+    "eboot_sha256": "bc046cb1784a51833197f3d6d5fe8e54430a6157237a5be4f31becc14294ce52",
+    "eboot_build_id": "7f743dd1c4b886920e935f02b23c0394ab3be34f",
     "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1093,6 +1095,28 @@
         "sha256": "0435f6d7191a559d0aea62804524bbc8a11ddd39c5d952cc964f0632a7ad245b",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: ps5pcgl: read the profile's Vulkan driver when Wine opens it, not when ntdll starts",
         "capabilities": []
+      },
+      {
+        "file": "0164-wine-1307-debug-registers.patch",
+        "sha256": "4894cf00411a53fea3f46edd6fe0bd73fea02bd0fff68746d09e9104bc124344",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: add opt-in PS5 debug registers for Steam CEG (1307); ported in part from leolobato/prospero-win e15fc3af (LGPL-2.1-or-later)",
+        "capabilities": [
+          "debug_registers"
+        ]
+      },
+      {
+        "file": "0165-title-steam-online.patch",
+        "sha256": "ae1db556850354aa3a38441e13124be4d38c3741dbd79388d6c59d8a8f372731",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: require the Steam host handshake and poll its notification channel; ported in part from leolobato/prospero-win e15fc3af (LGPL-2.1-or-later)",
+        "capabilities": [
+          "steam_online"
+        ]
+      },
+      {
+        "file": "0166-title-restrict-Steam-session-diagnostics-to-status-r.patch",
+        "sha256": "3711cdcd9c46d900058484ef1960486e33ccf1ed6acb1a07df6f94bc2fe9f658",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: restrict Steam session diagnostics to status records",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1153,7 +1177,8 @@
       "0.2.0-ps5pcgl.40",
       "0.2.0-ps5pcgl.41",
       "0.2.0-ps5pcgl.42",
-      "0.2.0-ps5pcgl.43"
+      "0.2.0-ps5pcgl.43",
+      "0.2.0-ps5pcgl.44"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1344,6 +1369,11 @@
         "eboot_sha256": "8a126b08f374db06c924b130cf9b93af2f2c15087a24c18f70c3824ddc259ab7",
         "eboot_build_id": "5a29c02ed01b0d3ab5c1ea9b3c30d34635969c12",
         "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05"
+      },
+      "0.2.0-ps5pcgl.44": {
+        "eboot_sha256": "d086dcd0eee3942f689c4464069e481dfa560d4bf9419e7daf91677c10b40aac",
+        "eboot_build_id": "57e1d7158218cf80b1145eb3fa7940ff2fb7c41a",
+        "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05"
       }
     }
   },
@@ -1401,7 +1431,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801",
+      "zip_sha256": "6724ab25391a78a625b4e8e7b333792a89471c0c9ac153867ae7ee7849bbca47",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1444,7 +1474,8 @@
         "0.2.0-ps5pcgl.40": "72dbb1426ba1d9e7795e97772b2c2db7ca124f5b5e3759daca5435ee6e74af19",
         "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
         "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
-        "0.2.0-ps5pcgl.43": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225"
+        "0.2.0-ps5pcgl.43": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225",
+        "0.2.0-ps5pcgl.44": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1530,7 +1561,9 @@
       "derivation_0.2.0-ps5pcgl.43": "template-overlay: the 0.2.0-ps5pcgl.42 template files under 0.2.0-ps5pcgl.43 (no prefix content changes)",
       "files_0.2.0-ps5pcgl.43": 1934,
       "derivation_0.2.0-ps5pcgl.44": "template-overlay: the files of .43 under the new version; nothing in the prefix template changed",
-      "files_0.2.0-ps5pcgl.44": 1934
+      "files_0.2.0-ps5pcgl.44": 1934,
+      "derivation_0.2.0-ps5pcgl.45": "template-overlay: the files of .44 under the new version; nothing in the prefix template changed",
+      "files_0.2.0-ps5pcgl.45": 1934
     }
   },
   "files_sha256": {
@@ -1591,8 +1624,8 @@
       }
     ],
     "wine_series": {
-      "patches": 306,
-      "sha256": "d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561",
+      "patches": 307,
+      "sha256": "d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1653,7 +1686,8 @@
         "1303 (fork 0154: mf derives the PCM16 frame size when converting float audio)",
         "1304 (fork 0157: ntdll reads the code of large images when it is first used)",
         "1305 (fork 0159: the server lists small watched trees in turns within one tick's budget)",
-        "1306 (the fork's 0162: a self-launch Wine cannot serve is offered to the title; Alan Wake 2)"
+        "1306 (the fork's 0162: a self-launch Wine cannot serve is offered to the title; Alan Wake 2)",
+        "1307 (the fork's 0164: Dr0-Dr7 for games with Steam CEG, only with PW_DEBUG_REGS=1; ported from leolobato/prospero-win 1034 and 1059)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1808,6 +1842,10 @@
         "0.2.0-ps5pcgl.43": {
           "patches": 305,
           "sha256": "98fb7363d8668c54f9ef0fd0231b508081a471571f7789ac876610df828aac55"
+        },
+        "0.2.0-ps5pcgl.44": {
+          "patches": 306,
+          "sha256": "d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561"
         }
       },
       "control_patches": 88,
@@ -1989,7 +2027,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "91d79ccf94d172e16529f5ecb3bf821aca2caa45e6b8fdd7f5739b70c083b7ca",
+      "x86_64-unix/ntdll.prx": "10c2b5ebc4146f8e4daba235e829ec084509105586dce509523f4277e1a35d4a",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2146,12 +2184,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "b6c12c66dba353d0a8c57d0126f6d024434a17457a6a7d288183ea90d1e7a493",
+      "x86_64-unix/ntdll.prx.elf": "1a18c11a97a4509bd696a1eee37fd0d91fa9cd6cbca3828546a3ab1eb0bc6f98",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 920274,
+      "x86_64-unix/ntdll.prx": 950546,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2308,7 +2346,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1046876,
+      "x86_64-unix/ntdll.prx.elf": 1070828,
       "x86_64-windows/resampledmo.dll": 2672013,
       "i386-windows/resampledmo.dll": 2230314
     },
@@ -2579,6 +2617,11 @@
         "date": "2026-12-24",
         "changed_vs_0.2.0-ps5pcgl.43": "Fork 0161, 0163: PW_VK_DRIVER names a game's own Vulkan driver, read when Wine opens it; 0162 (Wine 1306): one retry of Alan Wake 2's failed first start; component remedy (libvulkan-remedy.prx, d3d12core.dll). ntdll.prx only",
         "wine_series": "306 patches, d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561"
+      },
+      "runtime_0.2.0-ps5pcgl.45": {
+        "date": "2026-12-25",
+        "changed_vs_0.2.0-ps5pcgl.44": "fork 0164-0166, ntdll.prx only; the prefix template has the same files",
+        "wine_series": "307 patches, d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc"
       }
     },
     "previous_modules_sha256": {
@@ -3528,6 +3571,10 @@
       "0.2.0-ps5pcgl.43": {
         "x86_64-unix/ntdll.prx": "1a2a885faec7c48491e65d6fbd2dfd86abf58fe4ce04744f95b060822d526bda",
         "x86_64-unix/ntdll.prx.elf": "63f4297bb813330e277a1d94928778e795a555527c5a5988c452132c64a923f7"
+      },
+      "0.2.0-ps5pcgl.44": {
+        "x86_64-unix/ntdll.prx": "91d79ccf94d172e16529f5ecb3bf821aca2caa45e6b8fdd7f5739b70c083b7ca",
+        "x86_64-unix/ntdll.prx.elf": "b6c12c66dba353d0a8c57d0126f6d024434a17457a6a7d288183ea90d1e7a493"
       }
     },
     "not_shipped_changed": {

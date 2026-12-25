@@ -3708,3 +3708,4 @@ online.ceg_error = Steam nie przygotował gry. Sprawdź dostęp do plików i zal
 online.package_gone = Valve nie udostępnia już wymaganych plików Steam. Zaktualizuj aplikację lub graj offline.
 online.scan_hint = Nie udało się sprawdzić całej gry pod kątem CEG. Start w zwykłym trybie online.
 online.ceg_env = CEG wymaga pięciu wpisów środowiska. Ten start pomija własne wpisy.
+online.options_unreadable = Nie udało się odczytać ustawień Steam. Gra uruchomi się offline.

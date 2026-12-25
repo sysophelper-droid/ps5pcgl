@@ -2887,3 +2887,4 @@ online.ceg_error = Steam could not prepare the game. Check file access and sign 
 online.package_gone = Valve no longer offers the required Steam files. Update the launcher or play offline.
 online.scan_hint = The CEG check was incomplete. Starting in standard Online mode.
 online.ceg_env = CEG needs all five environment entries. Custom entries are skipped for this launch.
+online.options_unreadable = Could not read the Steam settings. This game will start offline.

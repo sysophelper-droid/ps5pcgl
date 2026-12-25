@@ -7,8 +7,7 @@
  * explicit remote Cloud rule or a direct FTP path that skipped listing. */
 static inline int steam_private_component(const char *s,size_t n)
 {
-    static const char *const names[]={"steam-online","ps5pcgl","steam_settings","online.account","online-launch.txt",
-        "loginusers.vdf","local.vdf","steam_appid.txt",".ps5pcgl-online-appid",".ps5pcgl-workshop"};
+    static const char *const names[]={"steam-online","loginusers.vdf"};
     if(!n)return 0;
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);++i)
         if(n==strlen(names[i])&&!strncasecmp(s,names[i],n))return 1;

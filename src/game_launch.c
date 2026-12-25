@@ -156,7 +156,7 @@ enum {RELEASE_UNINSTALL=4,DIAG_LOCAL_BATCH=902};
 /* 1.4.5 task P (docs/GAME_LAUNCH.md section 7): 920 O10 file systems at the DXVK 3 check (10 x prefix class + game class,
  * app_paths_fs_class), 921 O8 start file list (stage 1 from the kept list, 2 built and kept, 3 built, not kept (local game
  * or no key), 4 built, keeping failed; failed = errno of the list file other than a miss), 922 its time in ms. */
-enum {DIAG_FS_TYPE=920,DIAG_START_FILES=921,DIAG_START_FILES_MS=922};
+enum {DIAG_FS_TYPE=920,DIAG_START_FILES=921,DIAG_START_FILES_MS=922,DIAG_ONLINE_OPTIONS=923};
 #define LIST_LIMIT (64u*1024u)
 #define PATH APP_PATHS_MAX
 
@@ -1777,8 +1777,12 @@ static int online_begin(const GameLaunchOps *o,Work *w,GameLaunchReport *r,const
 {
     OnlineLaunch *x=&w->online;SoLaunch *l=&x->launch;uint32_t app=w->record.appid;
     int rc=online_options(owner,app,&l->options,0);
-    if(rc)return rc;
-    if(!l->options.mode)return online_forget(app,w->game);
+    if(rc){diag_emit(DIAG_RUNTIME_FAILED,DIAG_ONLINE_OPTIONS,1);l->options=(SoOptions){0};}
+    if(!l->options.mode){
+        /* Fail closed for consent, not for offline play. Revocation keeps its
+         * journal and UI warning on failure and will be tried again. */
+        (void)online_forget(app,w->game);return 0;
+    }
     if(!info->steam_online||!(info->capabilities&RUNTIME_CAP_CHILD_PROCESSES))return SO_RUNTIME;
     if(online_recover(owner))return SO_IO;
     if((rc=online_clear_ids(app,w->game))||(rc=game_online_originals(app,w->game)))return rc;
@@ -3495,7 +3499,9 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
 #if PS5PCGL_STEAM_ONLINE
     if(prepared&&prepared->online){
         r->online=1;
-        if(online_warning()||!o->steamid||!online_pending(appid,o->steamid(o->context))){online_fail(r,SO_AUTH);goto done;}
+        uint64_t now=o->backend->now?o->backend->now(o->backend->context):(uint64_t)time(NULL);
+        int handoff=online_refresh(appid,o->steamid?o->steamid(o->context):0,now);
+        if(handoff){online_fail(r,handoff);goto done;}
     }
 #endif
     if(!epic&&!local&&!gog&&!r->online&&o->presence){
@@ -3720,7 +3726,7 @@ int game_launch_reset_windows(uint32_t appid)
     if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))) return -1;
     pthread_mutex_lock(&game_lock);   /* never while this game's launch is being prepared */
 #if PS5PCGL_STEAM_ONLINE
-    if(online_forget(appid,NULL)){pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
+    if(online_revoke(appid,NULL)){pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
 #endif
     int rc=prefix_reset_begin(prefix),error=errno;
     pthread_mutex_unlock(&game_lock);
@@ -4011,7 +4017,7 @@ int game_launch_release(void *ctx,uint32_t appid,const char *game_dir,int reason
     pthread_mutex_lock(&game_lock);
     SteamworksResult sr;memset(&sr,0,sizeof(sr));
 #if PS5PCGL_STEAM_ONLINE
-    if(game_id_steam_appid(appid)&&online_forget(appid,game_dir)){
+    if(game_id_steam_appid(appid)&&(reason==RELEASE_UNINSTALL?online_revoke(appid,game_dir):online_forget(appid,game_dir))){
         pthread_mutex_unlock(&game_lock);errno=EIO;return -1;
     }
 #endif
@@ -4039,7 +4045,7 @@ static int purge(const GameLaunchOps *o,uint32_t appid,GameDataResult *r)
     if(!game_id_valid(appid)){errno=EINVAL;if(r)memset(r,0,sizeof(*r));return -1;}
     pthread_mutex_lock(&game_lock);   /* never while this game's launch is being prepared */
 #if PS5PCGL_STEAM_ONLINE
-    if(online_forget(appid,NULL)){if(r)memset(r,0,sizeof(*r));pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
+    if(online_revoke(appid,NULL)){if(r)memset(r,0,sizeof(*r));pthread_mutex_unlock(&game_lock);errno=EIO;return -1;}
 #endif
     int rc=game_data_purge(appid,r),error=errno;
     (void)session_reason_memfix_forget(appid);   /* 1.4.5: the profile with the memory fix is gone - its answer goes too */
@@ -4058,6 +4064,7 @@ void game_launch_forget(void *ctx,uint32_t appid,const char *game_dir)
     pthread_mutex_lock(&game_lock);
     SteamworksResult sr;memset(&sr,0,sizeof(sr));
 #if PS5PCGL_STEAM_ONLINE
+    if(online_current_handoff(appid)){pthread_mutex_unlock(&game_lock);return;}
     (void)online_forget(appid,game_dir);
 #endif
     int s=steamworks_forget(game_dir,&sr);

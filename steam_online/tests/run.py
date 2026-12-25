@@ -132,14 +132,14 @@ def build(tools, fork):
         if src.name=='workshop_download.c':
             extra+=['-Dsteam_cdn_create=fake_create','-Dsteam_cdn_get=fake_get',
                     '-Dsteam_cdn_destroy=fake_destroy','-Drelease_fetch_space=fake_space']
-        obj=BUILD/('synthetic.o' if src==synthetic else src.stem+'.o')
+        obj=BUILD/('synthetic.o' if src==synthetic else 'test_shc.o' if src.name=='shc.c' else src.stem+'.o')
         if src.name!='client.c':objects.append(obj)
         jobs.append(['cc',*flags,'-Wno-deprecated-declarations',*extra,'-c',src,'-o',obj])
     parallel(jobs)
     link=['cc','-fsanitize=address,undefined','-pthread',*objects,tls,
           '-Wl,-dead_strip' if sys.platform=='darwin' else '-Wl,--gc-sections']
     parallel([['c++','-std=c++17','-fsanitize=address,undefined',SO/'tests/steam_host_core_test.cpp',
-               BUILD/'shc.o','-o',BUILD/'core'],
+               BUILD/'test_shc.o','-o',BUILD/'core'],
               [*link,BUILD/'client.o','-o',BUILD/'online_test'],
               [*link,BUILD/'synthetic.o','-o',BUILD/'synthetic_test']])
 

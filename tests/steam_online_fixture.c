@@ -8,6 +8,50 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <errno.h>
+#include <pthread.h>
+#undef fstatat
+#undef renameat
+#undef fsync
+int fixture_links=1,fixture_load=1,fixture_race,fixture_sync,fixture_expect_warning;
+static pthread_t revoker;
+static atomic_int started,finished;
+static void *revoke_thread(void *arg)
+{
+    (void)arg;atomic_store(&started,1);
+    assert(!online_logout());atomic_store(&finished,1);return NULL;
+}
+int fixture_renameat(int d,const char *from,int dest,const char *to)
+{
+    if(fixture_race&&!strcmp(to,"online-session.txt")){
+        assert(!pthread_create(&revoker,NULL,revoke_thread,NULL));
+        while(!atomic_load(&started))usleep(1000);
+        usleep(30000);
+        assert(!atomic_load(&finished)); /* the tile still holds the journal */
+    }
+    return renameat(d,from,dest,to);
+}
+int fixture_finish_race(void)
+{
+    if(!fixture_race)return 0;
+    assert(atomic_load(&started)&&!pthread_join(revoker,NULL)&&atomic_load(&finished));return 1;
+}
+int fixture_fstatat(int d,const char *name,struct stat *st,int flags)
+{
+    int rc=fstatat(d,name,st,flags);
+    if(!rc&&fixture_links!=1&&!strncmp(name,"pending-",8))st->st_nlink=fixture_links;
+    return rc;
+}
+int fixture_fsync(int fd)
+{
+    if(fixture_sync){
+        char prefix[1024],dir[1200];struct stat here,want;
+        assert(!app_paths_build(APP_PATH_PW_PREFIX,220,NULL,prefix,sizeof(prefix)));
+        snprintf(dir,sizeof(dir),"%s/%s",prefix,fixture_sync==1?"drive_c/ps5pcgl":"drive_c/users/prospero/AppData/Local/Steam");
+        if(!fstat(fd,&here)&&!stat(dir,&want)&&here.st_dev==want.st_dev&&here.st_ino==want.st_ino){errno=EIO;return -1;}
+    }
+    return fsync(fd);
+}
 
 static int sent;
 int steam_cm_send(SteamCM *cm,unsigned kind,SteamSlice body,uint64_t id,const char *method)
@@ -15,7 +59,7 @@ int steam_cm_send(SteamCM *cm,unsigned kind,SteamSlice body,uint64_t id,const ch
 uint64_t steam_cm_steamid(const SteamCM *cm){(void)cm;return 0;}
 int steam_native_ready(SteamNative *s){return s->status.state!=3;}
 int steam_native_owns_app(SteamNative *s,uint32_t app){(void)s;return app==220;}
-int steam_session_store_load(const char *dir,char *token){(void)dir;(void)token;return 1;}
+int steam_session_store_load(const char *dir,char *token){(void)dir;(void)token;return fixture_load;}
 int so_client_check(const char *root,SoClient *c)
 {
     char path[1200];snprintf(path,sizeof(path),"%s/client",root);
@@ -78,17 +122,26 @@ static void menu(OnlineTask *t,SteamNative *s,unsigned cmd)
     memset(t->out,0,sizeof(*t->out));t->cmd=cmd;
     game_online_menu(t,s,direct);
     assert(t->out->count&&t->out->count<=ONLINE_ROWS);
-    if(t->out->status)assert(!strcmp(t->out->status,"online.selected")||!strcmp(t->out->status,"online.incomplete"));
+    if(t->out->status)assert(!strcmp(t->out->status,"online.options_unreadable")||!strcmp(t->out->status,"online.selected")||!strcmp(t->out->status,"online.incomplete"));
 }
 static int panel(void *game,SteamNative *s)
 {
     OnlinePanel p={0};UiOnline u={0};char prefix[1024];int advanced=0;
     assert(!app_paths_build(APP_PATH_PW_PREFIX,220,NULL,prefix,sizeof(prefix)));
     OnlineTask t={&p,&u,{prefix,220,s->steamid,s->cancelled,progress,&advanced},game,ONLINE_OPEN,0};
+    char binding[1200];snprintf(binding,sizeof(binding),"%s/steam-online/online.account",app_paths_private_root());
+    assert(access(binding,F_OK)); /* QR approval did not persist the name */
     menu(&t,s,ONLINE_OPEN);assert(!p.menu.options.mode);
+    assert(!!u.status==fixture_expect_warning);
+    if(u.status){
+        assert(!strcmp(u.status,"online.options_unreadable"));
+        menu(&t,s,ONLINE_OPEN);assert(!u.status);
+    }
     menu(&t,s,ONLINE_OPTION);assert(u.question&&!p.menu.options.mode&&u.rows[0].command==ONLINE_OPEN);
     menu(&t,s,ONLINE_OPEN);assert(!p.menu.options.mode);
+    assert(access(binding,F_OK));
     menu(&t,s,ONLINE_OPTION);menu(&t,s,ONLINE_YES);assert(p.menu.options.mode==SO_ONLINE);
+    assert(!access(binding,F_OK));
     menu(&t,s,ONLINE_OPTION+SO_MENU_KEEP);assert(u.question&&!p.menu.options.keep);
     menu(&t,s,ONLINE_YES);assert(p.menu.options.keep);
     menu(&t,s,ONLINE_OPTION+SO_MENU_KEEP);assert(!p.menu.options.keep);

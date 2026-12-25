@@ -21,6 +21,7 @@ VERSION=json.loads((ROOT/'third_party/prospero-win/UPSTREAM.json').read_text())[
 ENV={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1:print_stacktrace=1'}
 SAN=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined']
 CAP_RETURN,CAP_EXIT,CAP_STICK,CAP_DUALSENSE,CAP_MENU,CAP_LIB128,CAP_VKD3D=1,2,4,8,16,32,64
+MANIFEST_FLAGS={'stall_hint','hud_xl','pad_switch','steam_online','debug_registers'}
 CAP_WINE_DEBUG=512   # [debug] winedebug: the title's own key since v0.2.0 (implied by runtime version 0.2.0 / 0.2.0-*)
 GFX_AUTO,GFX_GDI,GFX_DXVK,GFX_OPENGL,GFX_D3D12,GFX_WINED3D=range(6)
 CAP_CHILD_PROCESSES,CAP_WINE_D3D_CONFIG=1<<29,1<<30   # runtime .23 (night 2026-11-16/17: C39, B27)
@@ -1064,11 +1065,13 @@ class RuntimeProsperoTests(unittest.TestCase):
         fork=upstream['fork']['capabilities']
         comps={c for s in upstream.get('components',{}).values() for c in s.get('capabilities',[])}
         self.assertEqual(sorted(fork),sorted({c for p in upstream['fork']['patches'] for c in p['capabilities']}|comps))
-        # .40 has three flags outside the full 32-bit mask. Check each independently.
-        flags={'stall_hint','hud_xl','pad_switch'}
-        self.assertTrue(flags.issubset(fork))
+        # .40 and .45 flags live outside the full 32-bit mask. Check each independently.
+        flags=MANIFEST_FLAGS
+        self.assertTrue({'stall_hint','hud_xl','pad_switch'}.issubset(fork))
+        if VERSION=='0.2.0-ps5pcgl.45' or '0.2.0-ps5pcgl.45' in upstream['fork']['previous']:
+            self.assertTrue(flags.issubset(fork))
         doc=self.work/'flags.json'
-        for names in ([],['stall_hint'],['hud_xl'],['pad_switch'],fork):
+        for names in ([],*([flag] for flag in sorted(flags)),fork):
             doc.write_text(manifest({},upstream['fork']['runtime_version'],names))
             parsed=self.h('manifest',doc)
             self.assertEqual(parsed['rc'],0)

@@ -1362,6 +1362,7 @@ enum {
     I18N_ONLINE_OFFLINE,   /* online.offline */
     I18N_ONLINE_ON,   /* online.on */
     I18N_ONLINE_ONCE,   /* online.once */
+    I18N_ONLINE_OPTIONS_UNREADABLE,   /* online.options_unreadable */
     I18N_ONLINE_PACKAGE_GONE,   /* online.package_gone */
     I18N_ONLINE_PAGE,   /* online.page */
     I18N_ONLINE_PREFIX,   /* online.prefix */

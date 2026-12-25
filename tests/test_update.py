@@ -581,6 +581,20 @@ class ReleaseZipTests(unittest.TestCase):
 
 
 class RepositoryMetadataTests(unittest.TestCase):
+    def test_explicit_and_fallback_network_configuration(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as work, mock.patch.object(native_app, 'ROOT', Path(work)), mock.patch('builtins.print') as output:
+            self.assertEqual(native_app.network_configuration(True), 'builtin-release')
+            output.assert_not_called()
+            self.assertEqual(native_app.network_configuration(False), 'builtin-fallback')
+            output.assert_called_once()
+            self.assertIn('built-in', output.call_args.args[0])
+            (Path(work) / 'config').mkdir()
+            for name in ('server-ca.pem', 'network.json'):
+                (Path(work) / 'config' / name).touch()
+                self.assertEqual(native_app.network_configuration(False), 'local')
+            output.assert_called_once()
+
     """Catalogues (ProsperoStore, docs/RELEASE.md) read contentVersion and the icon from the repository at the release tag:
     packaging/sce_sys/param.json carries VERSION's contentVersion, packaging/sce_sys/icon0.png is render_icon's output."""
     def test_committed_content_version_is_the_version(self):

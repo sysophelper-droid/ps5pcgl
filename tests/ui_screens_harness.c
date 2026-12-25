@@ -2425,6 +2425,14 @@ static int theme_frames(void)
     model.prefs.ext_flags = 0;
     f = frame(4100);
     if (check(&f, "return") || f.animating || forest.pixels || memcmp(reference, pixels, sizeof(pixels))) return 6;
+    model.notice=UI_NOTICE_FAVORITE_ADDED;f=frame(4300);
+    if(check(&f,"notice"))return 8;
+    memcpy(reference,pixels,sizeof(pixels));
+    model.online_warning=1;f=frame(4400);
+    if(check(&f,"notice first")||memcmp(reference,pixels,sizeof(pixels)))return 9;
+    model.notice=0;f=frame(4500);
+    if(check(&f,"cleanup warning")||!memcmp(reference,pixels,sizeof(pixels)))return 10;
+    model.online_warning=0;
     shell.menu_kind=APP_MENU_ONLINE;shell.game_appid=1008;
     nav_open(&nav,NAV_CONTEXT);
     model.steam_online=1;

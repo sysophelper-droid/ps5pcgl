@@ -21,7 +21,9 @@ Domyślnie launcher przekazuje sesję tylko do jednego startu. Jeśli gra otwier
 
 **Zapamiętaj dla kafelka PS5** pozostawia jawny token w folderze środowiska tej gry. Może go odczytać gra, mod lub osoba mająca dostęp do plików konsoli. Nie kopiuj całego prefiksu i nie udostępniaj go innym. Sam kafelek nie zawiera tokena. Po zmianie opcji, aktualizacji klienta lub wygaśnięciu sesji uruchom grę ponownie z biblioteki.
 
-Wyłącz zapamiętywanie przed przekazaniem konsoli. Wylogowanie i zmiana konta również usuwają zapamiętane sesje. Jeśli widzisz ostrzeżenie o nieudanym usunięciu, sprawdź wolne miejsce i dostęp do plików, a następnie uruchom aplikację ponownie. Do czasu udanego sprzątania gra online jest zablokowana.
+Wyłącz zapamiętywanie przed przekazaniem konsoli. Wylogowanie i zmiana konta usuwają zapamiętane sesje i wyłączają zapamiętywanie dla wszystkich kont. Usunięcie gry, wyczyszczenie jej danych lub reset środowiska Windows wyłącza tę opcję dla tej gry na wszystkich kontach. Jeśli widzisz ostrzeżenie o nieudanym usunięciu, sprawdź wolne miejsce i dostęp do plików, a następnie uruchom aplikację ponownie. Do czasu udanego sprzątania gra online jest zablokowana.
+
+Wylogowanie z aplikacji usuwa lokalne dane logowania. Nie unieważnia tokena w Steam. Jeśli ktoś mógł go skopiować, otwórz w Steam **Szczegóły konta → Zarządzaj Steam Guard → Autoryzowane urządzenia** i wybierz **Wyloguj się zewsząd**. Na swoich urządzeniach zaloguj się ponownie. Zobacz [zalecenia Steam dotyczące bezpieczeństwa konta](https://help.steampowered.com/pl/faqs/view/6639-EB3C-EC79-FF60) ([wersja angielska](https://help.steampowered.com/en/faqs/view/6639-EB3C-EC79-FF60)).
 
 ## Znajomi i zaproszenia
 

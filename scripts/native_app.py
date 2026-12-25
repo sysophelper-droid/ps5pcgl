@@ -632,13 +632,22 @@ def build_forwarder(llvm, env, tool, libc):
     return manifest
 
 
+def network_configuration(release):
+    # A partial local configuration still fails the normal validation.
+    if release:
+        return "builtin-release"
+    if any((ROOT / "config" / f).exists() for f in ("network.json", "server-ca.pem")):
+        return "local"
+    print("Brak lokalnej konfiguracji sieci, używam wbudowanej. / No local network configuration, using built-in defaults.")
+    return "builtin-fallback"
+
+
 def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe=False, release=False, loadexec_probe=False):
     gpu = gpu or gpu_probe
     if release: log_host = ""   # docs/RELEASE.md: no address of this computer in a public build
     upstream = native_tool_inputs()
-    # A fresh checkout can use the built-in native backend without a development CA.
-    # An incomplete local configuration still fails the normal validation.
-    builtin = release or not any((ROOT / "config" / f).exists() for f in ("network.json", "server-ca.pem"))
+    configuration = network_configuration(release)
+    builtin = configuration != "local"
     ps5.build(log_host=log_host, screen_seconds=seconds, interactive=True, performance_probe=performance_probe,
               variant="gpu-probe" if gpu_probe else "gpu" if gpu else "", release=builtin, loadexec_probe=loadexec_probe)
     base = json.loads((ps5.DIST / "build-info.json").read_text())
@@ -741,7 +750,7 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     stage_online(APP)
     files = PACKAGE_FILES
     lapy = json.loads(PW_LOCK.read_text())["build"]["lapy"]
-    package = {**base, "kind": "native-folder-app", "title_id": TITLE, "content_version": ps5.content_version(base["version"]),
+    package = {**base, "network_configuration": configuration, "kind": "native-folder-app", "title_id": TITLE, "content_version": ps5.content_version(base["version"]),
                "files_sha256": {name: ps5.sha256(APP / name) for name in files},
                "native_tool_revision": upstream["revision"], "runtime_test": "NOT_RUN_ON_PS5"}
     package["companions"] = {"lapy.elf": {"helper_build_id": lapy["helper_build_id"], "lock": "third_party/prospero-win/UPSTREAM.json"},

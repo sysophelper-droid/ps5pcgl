@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Native integration over the synthetic game_launch harness. Never contacts Steam."""
 from pathlib import Path
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -25,6 +26,7 @@ class OnlineLaunch(unittest.TestCase):
         subprocess.run(['clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                         '-ffunction-sections', '-fdata-sections', '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
                         '-pthread', '-DAPP_PATHS_TEST', '-DGAME_FIXES_TEST', '-DGAME_LAUNCH_TEST', '-DPS5PCGL_STEAM_ONLINE=1',
+                        '-include', ROOT / 'tests/steam_online_faults.h',
                         '-I', ROOT / 'src', '-I', SO, '-I', ROOT / '.toolchain/mbedtls-3.6.7/include',
                         '-DMBEDTLS_CONFIG_FILE="tls_config.h"', '-idirafter', ROOT / 'third_party/libmspack/mspack',
                         ROOT / 'tests/game_launch_harness.c', ROOT / 'tests/steam_online_fixture.c',
@@ -44,8 +46,12 @@ class OnlineLaunch(unittest.TestCase):
         self.prefix = self.g.work / 'prospero/prefixes/steam-220'
         self.token = self.prefix / 'drive_c/ps5pcgl/online-session.txt'
 
-    def options(self, mode=1, keep=0, owner=OWNER):
-        path = self.root / f'account-{owner}' / 'steam-220.online'
+    def option_file(self, owner=OWNER, app=220):
+        digest = hashlib.sha256(f'steam:{owner}'.encode()).hexdigest()
+        return self.root / f'account-{digest}' / f'steam-{app}.online'
+
+    def options(self, mode=1, keep=0, owner=OWNER, app=220):
+        path = self.option_file(owner, app)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(bytes([1, mode, 0, keep, int(mode != 0), 0, 0, 0]))
 
@@ -209,8 +215,8 @@ class OnlineLaunch(unittest.TestCase):
 
     def test_reset_and_uninstall_clear_kept_sessions_first(self):
         self.setup_game()
-        self.options(keep=1)
         for command in ('release', 'windows_reset'):
+            self.options(keep=1)
             result = self.launch()
             self.assertEqual(result['prepare']['rc'], 0, result)
             self.assertTrue(self.token.exists())
@@ -235,3 +241,199 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse(self.token.exists())
         self.assertFalse((self.root / 'pending-220').exists())
         self.assertFalse((self.g.game / 'bin/.ps5pcgl-online-appid').exists())
+
+    def test_bad_options_fall_back_offline_and_warn_once(self):
+        self.setup_game()
+        self.option_file().write_bytes(b'broken')
+        out = self.launch('start')
+        self.assertEqual((out['prepare']['rc'], out['start']['rc']), (0, 0), out)
+        self.assertNotIn('PW_HELPER=', self.g.profile_text())
+        self.assertEqual(out['option_errors'], 1)
+        self.assertFalse(self.token.exists())
+        self.assertEqual(self.g.h('online-panel', game=self.g.game, expect_warning=1)['rc'], 0)
+        self.assertEqual(len(self.option_file().read_bytes()), 8)
+
+    def test_unavailable_private_store_does_not_block_offline(self):
+        self.setup_game()
+        shutil.rmtree(self.root)
+        self.root.write_bytes(b'not a directory')
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertNotIn('PW_HELPER=', self.g.profile_text())
+
+    def test_other_games_cleanup_failure_does_not_affect_offline(self):
+        self.setup_game()
+        self.options(0)
+        other = self.prefix.parent / 'steam-330/drive_c/ps5pcgl/online-session.txt'
+        other.mkdir(parents=True)
+        (self.root / 'pending-330').write_bytes(b'x')
+        self.assertEqual(self.g.h('online-recover')['warning'], 1)
+        self.assertEqual(self.launch('start')['start']['rc'], 0)
+        self.assertTrue((self.root / 'pending-330').exists())
+        self.options()
+        self.assertNotEqual(self.launch()['prepare']['rc'], 0)
+
+    def test_own_failed_cleanup_warns_but_offline_starts_and_retries(self):
+        self.setup_game()
+        self.options(0)
+        self.token.mkdir(parents=True)
+        out = self.launch('start')
+        self.assertEqual((out['warning'], out['start']['rc']), (1, 0), out)
+        self.assertTrue((self.root / 'revoke-220').exists())
+        self.token.rmdir()
+        self.token.write_bytes(b'stale')
+        out = self.launch()
+        self.assertEqual((out['warning'], out['prepare']['rc']), (0, 0), out)
+        self.assertFalse(self.token.exists())
+        self.assertFalse((self.root / 'revoke-220').exists())
+
+    def test_cloud_delay_refreshes_both_timestamps_without_a_copy(self):
+        self.setup_game()
+        now = 1900000600
+        out = self.launch('start', stale=1, now=now)
+        self.assertEqual(out['start']['rc'], 0, out)
+        for file in (self.token, self.token.with_name('online-launch.txt')):
+            self.assertEqual(file.read_text().splitlines()[0], f'written={now}')
+        self.assertFalse(list(self.token.parent.glob('*.new')))
+        out = self.launch('start', stale=1, now=now+600, lnc=0x80020003)
+        self.assertNotEqual(out['start']['rc'], 0)
+        self.assertFalse(list(self.token.parent.glob('*online-*')))
+
+    def test_pending_marker_link_count_zero_and_two(self):
+        self.setup_game()
+        out = self.launch('start', links=0)
+        self.assertEqual(out['start']['rc'], 0, out)
+        out = self.launch('start', links=2)
+        self.assertNotEqual(out['start']['rc'], 0)
+        self.assertFalse(self.token.exists())
+
+    def test_missing_marker_offline_and_logout_sweep_all_steam_prefixes(self):
+        self.setup_game()
+        self.options(0)
+        self.token.parent.mkdir(parents=True)
+        self.token.write_bytes(b'orphan')
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertFalse(self.token.exists())
+        shutil.rmtree(self.root)
+        paths = []
+        for stem in ('steam-220','steam-330','steam-440.reset-old','epic-5'):
+            f = self.prefix.parent / stem / 'drive_c/ps5pcgl/online-session.txt'
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b'orphan')
+            paths.append(f)
+        self.assertEqual(self.g.h('online-logout')['rc'], 0)
+        self.assertEqual([f.exists() for f in paths], [False,False,False,True])
+
+    def test_failed_directory_sync_leaves_cleanup_retryable(self):
+        self.setup_game()
+        for directory in (1,2):
+            self.assertEqual(self.launch()['prepare']['rc'], 0)
+            local = self.prefix / 'drive_c/users/prospero/AppData/Local/Steam/local.vdf'
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(b'cache')
+            self.assertEqual(self.g.h('online-recover', sync_fail=directory)['warning'], 1)
+            self.assertTrue((self.root / 'pending-220').exists())
+            self.assertEqual(self.g.h('online-recover')['rc'], 0)
+            self.assertFalse((self.root / 'pending-220').exists())
+
+    def test_tile_rewrite_cannot_publish_after_logout(self):
+        self.setup_game()
+        self.options(keep=1)
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        out = self.launch(online_tile=1, race=1)
+        self.assertEqual(out['raced'], 1)
+        self.assertFalse(self.token.exists())
+        self.assertFalse((self.root / 'pending-220').exists())
+        self.assertEqual(self.option_file().read_bytes()[3], 0)
+
+    def test_revoke_keep_in_every_account_only_for_the_affected_game(self):
+        self.setup_game()
+        for operation in ('release', 'windows_reset', 'purge'):
+            for owner in (OWNER, OWNER+1):
+                self.options(keep=1, owner=owner)
+                self.options(keep=1, owner=owner, app=330)
+            self.g.h(operation, 4, game=self.g.game)
+            for owner in (OWNER, OWNER+1):
+                self.assertEqual(self.option_file(owner).read_bytes()[3], 0, operation)
+                self.assertEqual(self.option_file(owner,330).read_bytes()[3], 1, operation)
+
+    def test_logout_clears_consent_login_identity_and_client_account_data(self):
+        self.setup_game()
+        self.options(keep=1)
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertTrue((self.root / 'online.account').exists())
+        self.assertNotIn(str(OWNER), str(list(self.root.iterdir())))
+        other = self.root / f'account-{OWNER+1}'
+        other.mkdir()
+        (other / 'steam-330.online').write_bytes(self.option_file().read_bytes())
+        for folder in ('config','userdata','logs'):
+            path = self.root / 'client' / folder / str(OWNER)
+            path.mkdir(parents=True)
+            (path / 'info').write_text('sensitive')
+        (self.root / 'client/steamclient.dll').write_bytes(b'pinned')
+        self.assertEqual(self.g.h('online-logout')['rc'], 0)
+        self.assertFalse((self.root / 'online.account').exists())
+        self.assertFalse(other.exists())
+        self.assertEqual(self.option_file().read_bytes()[3], 0)
+        self.assertEqual(self.option_file(OWNER+1,330).read_bytes()[3], 0)
+        for name in ('logs','userdata','config'):
+            self.assertFalse((self.root / 'client' / name).exists())
+        self.assertEqual((self.root / 'client/steamclient.dll').read_bytes(), b'pinned')
+        self.assertTrue((self.root / 'client/steamapps').is_dir())
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertIn('keep=0', self.token.read_text())
+
+    def test_incomplete_logout_cannot_resurrect_keep_on_the_next_launch(self):
+        self.setup_game()
+        self.options(keep=1)
+        (self.root / 'logout.pending').write_bytes(b'1')
+        result = self.launch()
+        self.assertEqual(result['prepare']['rc'], 0, result)
+        self.assertEqual(self.option_file().read_bytes()[3], 0)
+        self.assertIn('keep=0', self.token.read_text())
+
+    def test_switch_revokes_all_saved_choices(self):
+        self.setup_game()
+        self.options(keep=1)
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.options(keep=1, owner=OWNER+1)
+        self.assertEqual(self.g.h('online-recover', steamid=OWNER+1)['rc'], 0)
+        self.assertFalse(self.token.exists())
+        for owner in (OWNER, OWNER+1):
+            self.assertEqual(self.option_file(owner).read_bytes()[3], 0)
+
+    def test_release_tolerates_removed_executable_folder_and_invalid_id_index(self):
+        self.setup_game()
+        for reason in (1,2,3,4):
+            self.assertEqual(self.launch()['prepare']['rc'], 0)
+            original = self.g.game / 'bin'
+            old = self.g.game / 'saved'
+            original.rename(old)
+            if reason == 2:
+                original.write_text('folder replaced by file')
+            self.assertEqual(self.g.h('release', reason, game=self.g.game)['rc'], 0)
+            self.assertFalse((self.root / 'ids-220').exists())
+            if original.exists():
+                original.unlink()
+            old.rename(original)
+        (self.root / 'ids-220').write_bytes(b'invalid')
+        self.assertEqual(self.g.h('release', 4, game=self.g.game)['rc'], 0)
+        self.token.mkdir()
+        self.assertNotEqual(self.g.h('release', 4, game=self.g.game)['rc'], 0)
+
+    def test_startup_defers_on_io_and_revokes_when_signed_out(self):
+        self.setup_game()
+        self.options(keep=1)
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        for state in (-1, 1):
+            out = self.g.h('online-startup', load=state)
+            self.assertEqual(out['warning'], int(state == -1))
+            self.assertEqual(self.token.exists(), state == -1)
+            self.assertEqual((self.root / 'online.account').exists(), state == -1)
+            self.assertEqual(self.option_file().read_bytes()[3], int(state == -1))
+
+    def test_late_forget_cannot_revoke_the_current_preparation(self):
+        self.setup_game()
+        out = self.launch('start', late_forget=1)
+        self.assertEqual(out['start']['rc'], 0, out)
+        self.assertTrue(self.token.exists())
+        self.assertTrue((self.root / 'pending-220').exists())

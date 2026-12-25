@@ -165,6 +165,22 @@ class LanFtpTests(unittest.TestCase):
             ftp.quit()
             self.server.cmd('stop')
 
+    def test_local_steam_files_import_and_direct_upload(self):
+        self.start()
+        ftp = self.connect()
+        ftp.cwd('/usb0/ps5pcgl-import')
+        ftp.mkd('Local')
+        for path in ('/usb0/ps5pcgl-import/Local', '/usb0/Games/Game'):
+            ftp.cwd(path)
+            ftp.mkd('steam_settings')
+            for name in ('steam_appid.txt', 'steam_settings/config.ini'):
+                self.assertTrue(self.upload_file(ftp, name, b'data').startswith('226 '))
+            self.assertIn('steam_appid.txt', dict(ftp.mlsd()))
+            self.assertIn('config.ini', dict(ftp.mlsd('steam_settings')))
+        ftp.quit()
+        self.assertEqual((self.imports / 'Local/steam_appid.txt').read_bytes(), b'data')
+        self.assertEqual((self.games / 'Game/steam_settings/config.ini').read_bytes(), b'data')
+
     def test_existing_game_uploads_both_drives(self):
         (self.m2 / 'Games/Other').mkdir(parents=True)
         self.start()

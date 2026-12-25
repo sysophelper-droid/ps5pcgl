@@ -22,11 +22,14 @@ void online_attach(SteamNative *);
 int online_options(uint64_t,uint32_t,SoOptions *,int save);
 int online_parent(char *,size_t,int create);
 int online_record(const RuntimeLaunchSpec *,uint64_t owner);
+int online_tile_locked(OnlineLaunch *);
+int online_revoke(uint32_t app,const char *game);
+int online_current_handoff(uint32_t app);
 int online_recover(uint64_t owner);
 int online_logout(void);
 int online_forget(uint32_t app,const char *game);
 int online_clear_ids(uint32_t app,const char *game);
-int online_pending(uint32_t app,uint64_t owner);
+int online_refresh(uint32_t app,uint64_t owner,uint64_t now);
 int online_recent(uint32_t app);
 void online_startup(void);
 int online_warning(void);
@@ -38,7 +41,7 @@ typedef struct {
     SoMenu menu;
     unsigned page,view,confirm;
     uint64_t ids[ONLINE_PAGE],selected;
-    int enabled;
+    int enabled,options_warned;
 } OnlinePanel;
 typedef struct {
     OnlinePanel *panel;
