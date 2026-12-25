@@ -100,8 +100,9 @@ The native app now uses ordinary filesystem operations without `*at` calls.
 
 Codes follow `100 + 10 × index + stage`. Index 0 is internal, 1–8 USB, 9 extended storage and 10 M.2.
 Stage 0 gives the ordinary scan status. Stages 1–4 give 0 or errno for opening the mount, reading metadata,
-opening the import parent and checking space. Compare `110–114` for USB 1 and `200–204` for M.2 with
-`storage.target`. Read-only checks do not verify writes.
+opening the import parent and checking space. Stage 5 opens the mount root and reads up to the first four
+entries, skipping `.` and `..`. It reports 0 even for an empty directory, or errno if opening or reading fails.
+Compare `110–115` for USB 1 and `200–205` for M.2 with `storage.target`. Read-only checks do not verify writes.
 
 ## 5. Limitations
 
@@ -116,7 +117,8 @@ opening the import parent and checking space. Compare `110–114` for USB 1 and 
 ## 6. Tests
 
 `tests/test_lan_web.py` and `tests/test_lan_ftp.py` use real loopback sockets and temporary directories.
-`tests/test_lan_console.py` repeats both suites using the PS5 path implementation. Coverage includes both drives,
+`tests/test_lan_console.py` repeats both suites using the PS5 path implementation and simulates an unknown
+link count (0 in place of 1, as on PFS). Coverage includes both drives,
 storage changes, pairing, traversal attempts, name checks, interrupted writes and import integrity.
 `tests/test_ui_bridge.py`, `tests/test_app_shell.py` and `tests/test_ui_screens.py` check settings, themes
 and server shutdown. M.2, USB exFAT, both protocols and game launch still require separate testing on the console.

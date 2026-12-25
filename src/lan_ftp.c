@@ -502,7 +502,7 @@ static int receive_file(FtpSession *s,const FtpPath *path){
     rc=FTP_XFER_FAILED;
     if(fstat(fd,&st))goto done;
     node=lan_fs_node(&st);owns_temp=1;
-    if(!S_ISREG(st.st_mode)||node.dev!=p.target.dev||st.st_nlink!=1)goto done;
+    if(!S_ISREG(st.st_mode)||node.dev!=p.target.dev||!lan_fs_links_ok(st.st_nlink))goto done;
 
     w->writing=1;w->parent=parent;strcpy(w->leaf,p.leaf);atomic_fetch_add(f->writers,1);
     lan_fs_end_write();
@@ -534,7 +534,7 @@ static void transfer_file(FtpSession *s,const char *arg,int receiving){
     FtpFile p;struct stat entry,opened;int rc=FTP_XFER_PATH,fd=-1;
     if(!resolve(s->ftp,&path,&p,1,0,0)&&!file_meta(&p,p.leaf,&entry)&&S_ISREG(entry.st_mode)){
         fd=lan_fs_openat(p.dir,p.leaf,O_RDONLY|FTP_FILE_FLAGS,0);
-        if(fd>=0&&!fstat(fd,&opened)&&S_ISREG(opened.st_mode)&&opened.st_nlink==1&&opened.st_size>=0&&
+        if(fd>=0&&!fstat(fd,&opened)&&S_ISREG(opened.st_mode)&&lan_fs_links_ok(opened.st_nlink)&&opened.st_size>=0&&
            lan_fs_same_stamp(lan_fs_stamp(&entry),lan_fs_stamp(&opened),lan_fs_coarse_metadata(&p.target))){
             rc=open_data(s,1);if(!rc)rc=retrieve_data(s,fd,(uint64_t)opened.st_size);
         }

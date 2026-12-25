@@ -83,6 +83,8 @@ def parse(data):
 
 
 class LanWebTests(unittest.TestCase):
+    accepts_zero_links = False
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); work = Path(cls.tmp.name); cls.exe = work / 'lan_web_asan'
@@ -229,20 +231,28 @@ class LanWebTests(unittest.TestCase):
         self.assertEqual(list((self.private / 'ps5pcgl-import').iterdir()), [])
         srv.cmd('stop'); self.finish(srv)
 
+    def test_file_link_counts(self):
+        srv = Server(self.exe)
+        self.addCleanup(srv.abort)
+        self.assertEqual(srv.cmd('links'), [self.accepts_zero_links, 1, 0])
+        self.finish(srv)
+
     def test_import_diagnostics_are_read_only_and_report_the_failed_stage(self):
         srv = Server(self.exe)
         self.addCleanup(srv.abort)
         srv.cmd('roots', self.data, self.mnt)
         srv.cmd('paths', self.private, self.local)
         self.assertEqual(srv.cmd('probe', 1), {})
-        self.assertEqual(srv.cmd('probe', 0), {str(base + i): 0 for base in (100, 110) for i in range(5)})
+        self.assertEqual(srv.cmd('probe', 0), {str(base + i): 0 for base in (100, 110) for i in range(6)})
         srv.cmd('paths', self.private / 'missing', self.local)
         result = srv.cmd('probe', 0)
         self.assertNotEqual(result['103'], 0)
         self.assertNotIn('104', result)
-        self.assertEqual(result['114'], 0)
+        self.assertEqual((result['105'], result['114'], result['115']), (0, 0, 0))
         self.assertEqual(list(self.usb.iterdir()), [])
         self.assertEqual(list(self.private.iterdir()), [self.local])
+        for i in range(6): (self.usb / f'entry{i}').touch()
+        self.assertEqual(srv.cmd('probe', 0)['115'], 0)
         self.finish(srv)
 
     def finish(self, srv):
@@ -739,6 +749,10 @@ class LanWebTests(unittest.TestCase):
         # data/<name> and usb/<name> are separate library keys.
         self.assertEqual(self.folder(1, 'CaseGame')[0], 201)
         self.assertEqual(self.upload(1, 'CaseGame', 'game.exe', b'MZ')[0], 201)
+        alias = self.private / 'second-name'
+        alias.hardlink_to(self.private / 'local-ids.bin')
+        self.assertEqual(self.add(1, 'CaseGame')[0], 500)
+        alias.unlink()
         self.assertEqual(self.add(1, 'CaseGame')[0], 200)
         srv.cmd('stop'); self.finish(srv)
 

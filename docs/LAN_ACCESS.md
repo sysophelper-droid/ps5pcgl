@@ -101,8 +101,10 @@ W logach z PS5 maska wynosiła 0, otwarcie USB zwracało `EINVAL` (111), a odczy
 
 Kody mają postać `100 + 10 × indeks + etap`. Indeks 0 oznacza pamięć wewnętrzną, 1–8 USB, 9 pamięć rozszerzoną,
 10 M.2. Etap 0 podaje stan ze zwykłego skanu. Etapy 1–4 podają 0 albo errno dla otwarcia nośnika, odczytu
-metadanych, otwarcia katalogu nadrzędnego importu i sprawdzenia miejsca. Porównaj `110–114` dla USB 1 oraz
-`200–204` dla M.2 z `storage.target`. Sam odczyt nie potwierdza zapisu.
+metadanych, otwarcia katalogu nadrzędnego importu i sprawdzenia miejsca. Etap 5 otwiera katalog główny nośnika
+i czyta do czterech pierwszych wpisów z pominięciem `.` i `..`. Zwraca 0 także dla pustego katalogu, a przy błędzie
+otwarcia lub odczytu podaje errno. Porównaj `110–115` dla USB 1 oraz `200–205` dla M.2 z `storage.target`.
+Sam odczyt nie potwierdza zapisu.
 
 ## 5. Ograniczenia
 
@@ -117,7 +119,8 @@ metadanych, otwarcia katalogu nadrzędnego importu i sprawdzenia miejsca. Porów
 ## 6. Testy
 
 `tests/test_lan_web.py` i `tests/test_lan_ftp.py` używają prawdziwych gniazd na pętli zwrotnej oraz katalogów
-tymczasowych. `tests/test_lan_console.py` powtarza oba zestawy z obsługą ścieżek z PS5. Obejmują m.in. oba dyski,
+tymczasowych. `tests/test_lan_console.py` powtarza oba zestawy z obsługą ścieżek z PS5 i symuluje brak informacji
+o liczbie dowiązań (0 zamiast 1, jak na PFS). Testy obejmują m.in. oba dyski,
 zmiany nośników, parowanie, próby wyjścia poza folder, kontrolę nazw, przerwane zapisy i integralność importu.
 `tests/test_ui_bridge.py`, `tests/test_app_shell.py` i `tests/test_ui_screens.py` sprawdzają ustawienia, motywy
 i zatrzymanie serwera. Na konsoli trzeba oddzielnie sprawdzić M.2 oraz USB exFAT, oba protokoły i start gry.

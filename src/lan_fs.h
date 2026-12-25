@@ -25,6 +25,7 @@ int lan_fs_path_check(const char *);
 int lan_fs_visible_name(int games,const char *,size_t);
 int lan_fs_tree_path(int games,const char *);
 int lan_fs_game_destination(const char *);
+int lan_fs_links_ok(uint64_t);
 int lan_fs_entry(int dir,uint64_t dev,const char *,struct stat *);
 int lan_fs_library(const atomic_int *,const StorageTarget *,int mount,const char *local_dir);
 int lan_fs_folder_ok(const char *);

@@ -61,7 +61,7 @@ int lan_fs_game_destination(const char *path){
 }
 int lan_fs_entry(int dir,uint64_t dev,const char *name,struct stat *st){
     if(lan_fs_statat(dir,name,st))return -1;
-    if((uint64_t)st->st_dev!=dev||!(S_ISDIR(st->st_mode)||(S_ISREG(st->st_mode)&&st->st_nlink==1&&st->st_size>=0))){
+    if((uint64_t)st->st_dev!=dev||!(S_ISDIR(st->st_mode)||(S_ISREG(st->st_mode)&&lan_fs_links_ok(st->st_nlink)&&st->st_size>=0))){
         errno=ESTALE;return -1;
     }
     return 0;
@@ -120,8 +120,14 @@ static int checked_path(int fd,const char *name,char path[STORAGE_PATH_MAX]){
     }
     return 0;
 }
+static int checked_match(int parent,const char *name,char *path,int fd,int dir,struct stat *named){
+    struct stat opened;
+    return !fstat(fd,&opened)&&(dir?S_ISDIR(opened.st_mode):S_ISREG(opened.st_mode))&&
+           (parent<0||!checked_path(parent,name,path))&&!lstat(path,named)&&
+           (dir?S_ISDIR(named->st_mode):S_ISREG(named->st_mode))&&lan_fs_same(lan_fs_node(named),lan_fs_node(&opened));
+}
 static int checked_open(int parent,const char *name,int flags,mode_t mode){
-    char path[STORAGE_PATH_MAX];struct stat named,opened;
+    char path[STORAGE_PATH_MAX];struct stat named;
     int dir=(flags&O_DIRECTORY)!=0;
     if(parent<0){
         /* Only the first, absolute component of lan_fs_absolute_dir. */
@@ -137,9 +143,10 @@ static int checked_open(int parent,const char *name,int flags,mode_t mode){
     if(fd<0&&dir&&(errno==EINVAL||errno==EOPNOTSUPP))fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
     if(fd<0)return -1;
     /* In particular check an exclusive staging file before any body bytes. */
-    if(fstat(fd,&opened)||(dir?!S_ISDIR(opened.st_mode):!S_ISREG(opened.st_mode))||
-       (parent>=0&&checked_path(parent,name,path))||lstat(path,&named)||S_ISLNK(named.st_mode)||
-       !lan_fs_same(lan_fs_node(&named),lan_fs_node(&opened))){
+    if(!checked_match(parent,name,path,fd,dir,&named)){
+        /* O_CREAT requires O_EXCL above. Recheck the path while the fd pins the new inode. */
+        if(!dir&&(flags&O_CREAT)&&checked_match(parent,name,path,fd,0,&named)&&!named.st_size)
+            (void)unlink(path);
         close(fd);errno=ESTALE;return -1;
     }
     return dir?remember_dir(fd,path):fd;
@@ -161,7 +168,7 @@ int lan_fs_unlinkat(int fd,const char *name,int flags){
 static int checked_rename(const atomic_int *stop,int from,const char *name,int to,const char *leaf){
     char src[STORAGE_PATH_MAX],dst[STORAGE_PATH_MAX];struct stat st;
     if(checked_path(from,name,src)||checked_path(to,leaf,dst)||lstat(src,&st))return -1;
-    if(!S_ISDIR(st.st_mode)&&!(S_ISREG(st.st_mode)&&st.st_nlink==1)){errno=ESTALE;return -1;}
+    if(!S_ISDIR(st.st_mode)&&!(S_ISREG(st.st_mode)&&lan_fs_links_ok(st.st_nlink))){errno=ESTALE;return -1;}
     /* Title libc has no exclusive rename. HTTP and FTP hold the same writer
      * lock, but an independent local writer could still race this check. */
     if(!lstat(dst,&st)){errno=EEXIST;return -1;}
@@ -174,6 +181,13 @@ int lan_fs_mkdirat(int fd,const char *name,mode_t mode){return mkdirat(fd,name,m
 int lan_fs_statat(int fd,const char *name,struct stat *st){return fstatat(fd,name,st,AT_SYMLINK_NOFOLLOW);}
 int lan_fs_unlinkat(int fd,const char *name,int flags){return unlinkat(fd,name,flags);}
 #endif
+int lan_fs_links_ok(uint64_t links){
+#ifdef LAN_CHECKED_PATHS
+    return links<=1; /* Title PFS can report zero for a named regular file. */
+#else
+    return links==1;
+#endif
+}
 int lan_fs_stopped(const atomic_int *stop){if(!atomic_load(stop))return 0;errno=ECANCELED;return 1;}
 void lan_fs_close(int fd){
     if(fd<0)return;
@@ -227,7 +241,7 @@ int lan_fs_same_file(int dir,const char *name,LanFsNode node){
 }
 int lan_fs_same_staged(const StorageTarget *target,int dir,const char *name,const struct stat *before){
     struct stat st;
-    return !lan_fs_statat(dir,name,&st)&&S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size>=0&&
+    return !lan_fs_statat(dir,name,&st)&&S_ISREG(st.st_mode)&&lan_fs_links_ok(st.st_nlink)&&st.st_size>=0&&
            lan_fs_same_stamp(lan_fs_stamp(before),lan_fs_stamp(&st),lan_fs_coarse_metadata(target));
 }
 int lan_fs_identify(int fd,LanFsNode *out){
@@ -323,6 +337,14 @@ void lan_fs_diagnose(const atomic_int *stop,const StorageTargetList *targets,con
             diag_emit(DIAG_LOCAL_SCAN,code+4,rc?errno:0);
             lan_fs_close(base);
         }
+        DIR *d=lan_fs_stopped(stop)?NULL:lan_fs_read_dir(mount,t.dev);
+        int error=d?0:errno;
+        if(d){
+            unsigned budget=4;
+            while(budget)if(!lan_fs_next_entry(stop,d,&budget)){error=errno;break;}
+            closedir(d);
+        }
+        diag_emit(DIAG_LOCAL_SCAN,code+5,error);
         lan_fs_close(mount);
     }
     errno=saved;
@@ -395,7 +417,7 @@ int lan_fs_publish_file(const atomic_int *stop,const StorageTarget *target,int f
         if(lan_fs_unlinkat(from,name,0))return -1;
     }
     if(lan_fs_statat(to,leaf,after))return -1;
-    if(!S_ISREG(after->st_mode)||after->st_nlink!=1||after->st_size<0||
+    if(!S_ISREG(after->st_mode)||!lan_fs_links_ok(after->st_nlink)||after->st_size<0||
        !lan_fs_same_stamp(lan_fs_stamp(before),lan_fs_stamp(after),lan_fs_coarse_metadata(target))){errno=ESTALE;return -1;}
     return 0;
 }

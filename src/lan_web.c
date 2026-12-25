@@ -368,7 +368,7 @@ static void cleanup_parts(LanWeb *l){
         while(d&&(e=lan_fs_next_entry(&l->stop,d,&budget))){
             int recover=temp_name(e->d_name,LAN_FS_RECOVER_PREFIX);struct stat st;
             if((recover||temp_name(e->d_name,LAN_FS_TEMP_PREFIX))&&!lan_fs_statat(root,e->d_name,&st)&&S_ISREG(st.st_mode)&&
-               (uint64_t)st.st_dev==t->dev&&(st.st_nlink==1||(recover&&st.st_nlink==2))&&!stopped(l)&&
+               (uint64_t)st.st_dev==t->dev&&(lan_fs_links_ok(st.st_nlink)||(recover&&st.st_nlink==2))&&!stopped(l)&&
                !lan_fs_unlinkat(root,e->d_name,0))++removed;
         }
         if(d)closedir(d);if(removed!=before)(void)fsync(root);lan_fs_close(root);
@@ -719,7 +719,7 @@ static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session,int direct){
     if((out=lan_web_ftp_temp(l,root,temp))<0)goto failed;
     if(fstat(out,&st))goto failed;
     temporary=lan_fs_node(&st);owns_temp=1;
-    if(!S_ISREG(st.st_mode)||temporary.dev!=t->dev||st.st_nlink!=1){errno=ESTALE;goto failed;}
+    if(!S_ISREG(st.st_mode)||temporary.dev!=t->dev||!lan_fs_links_ok(st.st_nlink)){errno=ESTALE;goto failed;}
     static const char proceed[]="HTTP/1.1 100 Continue\r\n\r\n";
     if(r->expect&&send_all(l,fd,proceed,sizeof(proceed)-1,start+l->read_ms)){errno=ECONNRESET;goto failed;}
     set_uploading(l,1);
@@ -788,7 +788,7 @@ static int validate_tree(LanWeb *l,const Created *c,int dir,char path[LAN_WEB_RE
             lan_fs_close(child);if(bad)break;++*dirs;
         }else{
             const ManifestEntry *f=manifest_find(c->files,c->complete,path);
-            if(!S_ISREG(st.st_mode)||st.st_nlink!=1||st.st_size<0||!f||
+            if(!S_ISREG(st.st_mode)||!lan_fs_links_ok(st.st_nlink)||st.st_size<0||!f||
                !lan_fs_same_stamp(f->stamp,lan_fs_stamp(&st),c->metadata))break;
             ++*found;
         }
@@ -820,7 +820,8 @@ static int known_key(LanWeb *l,const char *wanted){
     int fd=lan_fs_openat(base,LOCAL_REGISTRY_FILE,O_RDONLY|O_NOFOLLOW|O_NONBLOCK,0);
     if(fd<0){int rc=errno==ENOENT?0:-1;lan_fs_close(base);return rc;}
     LanFsNode root;struct stat st;
-    int rc=lan_fs_identify(base,&root)||fstat(fd,&st)||(uint64_t)st.st_dev!=root.dev?-1:local_registry_contains_fd(fd,wanted,&l->stop);
+    int rc=lan_fs_identify(base,&root)||fstat(fd,&st)||(uint64_t)st.st_dev!=root.dev||!lan_fs_links_ok(st.st_nlink)?-1:
+           local_registry_contains_fd(fd,wanted,&l->stop);
     lan_fs_close(fd);lan_fs_close(base);return rc;
 }
 static int collision(LanWeb *l,int kind,int local,const char *name){
