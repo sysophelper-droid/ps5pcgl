@@ -1,0 +1,181 @@
+diff --git a/native/pw_children_helper.c b/native/pw_children_helper.c
+index 626c4c7..1eb7de4 100644
+--- a/native/pw_children_helper.c
++++ b/native/pw_children_helper.c
+@@ -127,6 +127,7 @@ const char *pw_helper_status_name(int status)
+     case PW_HELPER_NO_SERVER: return "no_server";
+     case PW_HELPER_NO_ENV: return "no_env";
+     case PW_HELPER_NO_START: return "no_start";
++    case PW_HELPER_EXITED: return "exited";
+     case PW_HELPER_BAD_PATH: return "bad_path";
+     default: return "unknown";
+     }
+@@ -141,6 +142,12 @@ static int ready_says(const char *text, long n)
+     return 0;
+ }
+
++/* Only the dedicated Steam handoff requires a running helper. */
++int pw_helper_required_failed(const PwHelperConfig *config, int status)
++{
++    return status != PW_HELPER_READY && !strcmp(config->ready, "C:\\ps5pcgl\\steam-host.ready");
++}
++
+ static int finish(const PwHelperConfig *config, const PwHelperOps *ops, PwHelperResult *result, int status)
+ {
+     char line[192];
+@@ -202,8 +209,9 @@ int pw_helper_start(const PwHelperConfig *config, char *const *environ, const Pw
+         uint64_t now = ops->now_ms(ops->ctx);
+         int says = n > 0 ? ready_says(text, n) : 0;
+         result->waited_ms = (unsigned int)(now - start > limit ? limit : now - start);
+-        if (says == 1) return finish(config, ops, result, PW_HELPER_READY);
+         if (says == 2) return finish(config, ops, result, PW_HELPER_REPORTED_FAILED);
++        if (ops->alive && !ops->alive(ops->ctx, pid)) return finish(config, ops, result, PW_HELPER_EXITED);
++        if (says == 1) return finish(config, ops, result, PW_HELPER_READY);
+         if (now - start >= limit) return finish(config, ops, result, PW_HELPER_LATE);
+         ops->sleep_ms(ops->ctx, PW_HELPER_POLL_MS);
+     }
+diff --git a/native/pw_children_helper.h b/native/pw_children_helper.h
+index 51e5f27..3eec863 100644
+--- a/native/pw_children_helper.h
++++ b/native/pw_children_helper.h
+@@ -22,8 +22,8 @@
+  * Without PW_HELPER_READY the game goes on once the helper's Wine runs
+  * (READY of the loader); with it the title also waits, at most <seconds>
+  * (1..120, default 30), for the helper to write that file: "ok..." = ready,
+- * "failed..." = the helper gave up. In every case the game starts: a helper
+- * that cannot start, fails or is late only costs the wait. A file left from
++ * "failed..." = the helper gave up. The Steam host's dedicated readiness path requires
++ * success. Other helpers remain optional. A file left from
+  * an earlier start is removed first.
+  *
+  * Runs on Wine's main thread in the server-connected hook (Wine patch 1157),
+@@ -89,9 +89,10 @@ typedef struct PwHelperOps {
+     uint64_t (*now_ms)(void *ctx);
+     void (*sleep_ms)(void *ctx, unsigned int ms);
+     void (*log)(void *ctx, const char *line);
++    int (*alive)(void *ctx, int pid); /* 0 gone or zombie, -1 unknown */
+ } PwHelperOps;
+
+-/* Start outcomes (the log's status=; the game starts in every case). */
++/* Start outcomes (the log's status=). */
+ enum {
+     PW_HELPER_READY = 0,            /* the ready file said ok */
+     PW_HELPER_STARTED = 1,          /* running; no ready file was asked for */
+@@ -102,8 +103,10 @@ enum {
+     PW_HELPER_NO_ENV = 6,           /* the environment does not fit */
+     PW_HELPER_NO_START = 7,         /* the start failed (pw_children_run logged the step) */
+     PW_HELPER_BAD_PATH = 8,         /* a path did not map */
++    PW_HELPER_EXITED = 9,           /* helper died before readiness */
+ };
+ const char *pw_helper_status_name(int status);
++int pw_helper_required_failed(const PwHelperConfig *config, int status);
+
+ typedef struct PwHelperResult {
+     int status;
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+index 016a30a..38d5f26 100644
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -168,6 +168,11 @@ static int alive_op(void *ctx, pid_t pid)
+     return signalled;
+ }
+
++int pw_children_ps5_alive(void *ctx, int pid)
++{
++    return alive_op(ctx, pid);
++}
++
+ /* Runtime .31: the section probe's object, made as Wine's server makes an anonymous section's (server/mapping.c). */
+ static int shm_anon_op(void *ctx, size_t bytes)
+ {
+diff --git a/native/pw_children_ps5.h b/native/pw_children_ps5.h
+index f19c799..d9fb670 100644
+--- a/native/pw_children_ps5.h
++++ b/native/pw_children_ps5.h
+@@ -32,6 +32,7 @@ typedef struct PwChildrenPs5 {
+  * started programs, as before). */
+ int pw_children_ps5_start(const PwChildrenPs5 *config);
+ int pw_children_ps5_started(void);
++int pw_children_ps5_alive(void *ctx, int pid);
+
+ /* Runtime .29: the spawn function ntdll and the profile's helper get - a slice of the title's direct-memory reserve
+  * goes back to the pool, then pw_children_run_spawn (the pid, or -1 with errno); a failed start takes it again. */
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index c2550c5..8e01ba2 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1496,7 +1496,7 @@ static int cef_budget;
+ static _Atomic int census_lookup_done;
+
+ /* ---- C39 P4: a helper the profile names (PW_HELPER, PW_HELPER_READY with PW_CHILDREN=1; native/pw_children_helper.h),
+- * started from the hook below on Wine's main thread before the game loads; the game starts whatever happens. */
++ * started from the hook below on Wine's main thread before the game loads. */
+ static PwHelperConfig children_helper;
+ static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
+ static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
+@@ -1535,13 +1535,15 @@ static void children_helper_start(void)
+     char **environ_now = environ_symbol ? *(char ***)environ_symbol : NULL;
+     const PwHelperOps ops = {
+         NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
+-        helper_read, helper_now_ms, helper_sleep_ms, helper_log,
++        helper_read, helper_now_ms, helper_sleep_ms, helper_log, pw_children_ps5_alive,
+     };
+     PwHelperResult result;
+
+     if (!children_helper_wanted) return;
+     children_helper_wanted = 0;                  /* once a run */
+-    (void)pw_helper_start(&children_helper, environ_now, &ops, &result);
++    const int status = pw_helper_start(&children_helper, environ_now, &ops, &result);
++    /* exit runs the title's registered on_exit_report, including leave_game. */
++    if (pw_helper_required_failed(&children_helper, status)) exit(1);
+ }
+
+ static void children_server_connected(void)
+diff --git a/tests/test_pw_children_helper.c b/tests/test_pw_children_helper.c
+index 0e8f124..913854a 100644
+--- a/tests/test_pw_children_helper.c
++++ b/tests/test_pw_children_helper.c
+@@ -168,9 +168,16 @@ static uint64_t f_now(void *ctx) { return ((Fake *)ctx)->now; }
+ static void f_sleep(void *ctx, unsigned int ms) { Fake *f = ctx; f->now += ms; f->slept += ms; }
+ static void f_log(void *ctx, const char *line) { Fake *f = ctx; snprintf(f->log, sizeof(f->log), "%s", line); }
+
++static int f_alive(void *ctx, int pid)
++{
++    Fake *f = ctx;
++    assert(pid == f->spawn_pid);
++    return f->slept < 200 ? -1 : 0;
++}
++
+ static PwHelperOps ops_for(Fake *f)
+ {
+-    PwHelperOps o = {f, f_socket, f_spawn, f_close, f_host, f_exists, f_remove, f_read, f_now, f_sleep, f_log};
++    PwHelperOps o = {f, f_socket, f_spawn, f_close, f_host, f_exists, f_remove, f_read, f_now, f_sleep, f_log, NULL};
+     return o;
+ }
+
+@@ -205,6 +212,16 @@ static void test_start(void)
+
+     /* ready file: an old one removed before the start; "ok" after 5 reads -> ready, ~500 ms waited */
+     assert(pw_helper_parse("C:/steam/steam.exe", "10:steam/host.ready", &c) == PW_HELPER_PARSE_OK);
++    assert(!pw_helper_required_failed(&c, PW_HELPER_EXITED));
++    assert(pw_helper_parse("C:/steam/steam.exe", "90:ps5pcgl/steam-host.ready", &c) == PW_HELPER_PARSE_OK);
++    assert(pw_helper_required_failed(&c, PW_HELPER_EXITED));
++    assert(pw_helper_required_failed(&c, PW_HELPER_LATE));
++    assert(!pw_helper_required_failed(&c, PW_HELPER_READY));
++    f = fake(); o = ops_for(&f); o.alive = f_alive;
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_EXITED && r.waited_ms == 200);
++    f = fake(); f.ready_text = "ok\n"; f.ready_after_reads = 2; o = ops_for(&f); o.alive = f_alive;
++    assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_EXITED && r.waited_ms == 200);
++    assert(pw_helper_parse("C:/steam/steam.exe", "10:steam/host.ready", &c) == PW_HELPER_PARSE_OK);
+     f = fake(); f.ready_text = "ok\n"; f.ready_after_reads = 5; o = ops_for(&f);
+     assert(pw_helper_start(&c, env, &o, &r) == PW_HELPER_READY && r.pid == 777 && r.waited_ms == 500);
+     assert(f.calls[0] == 1 && f.calls[1] == 2 && f.calls[2] == 1 && f.calls[3] == 3 && f.calls[4] == 4 &&
+@@ -248,7 +265,7 @@ static void test_start(void)
+     PwHelperConfig empty;
+     memset(&empty, 0, sizeof(empty));
+     assert(pw_helper_start(&empty, env, &o, &r) == PW_HELPER_NO_START);
+-    for (int s = PW_HELPER_READY; s <= PW_HELPER_BAD_PATH; s++) assert(strcmp(pw_helper_status_name(s), "unknown"));
++    for (int s = PW_HELPER_READY; s <= PW_HELPER_EXITED; s++) assert(strcmp(pw_helper_status_name(s), "unknown"));
+     assert(!strcmp(pw_helper_status_name(99), "unknown"));
+ }
+

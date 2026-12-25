@@ -22,8 +22,16 @@ int so_ws_read(int dir,const char *name,SoInstalled *record)
        (*record->primary&&!so_part(record->primary))||steam_vdf_clean_name(record->local.title,0))return SO_CONFLICT;
     return 0;
 }
+/* TRASH is reserved for detached, already verified directories. Its contents
+ * no longer need a marker, even if a cut interrupted the recursive unlink. */
+static int trash(int dir,const char *name)
+{
+    if(renameat(dir,name,dir,SO_WS_TRASH))return SO_IO;
+    return so_tree(dir,SO_WS_TRASH,32);
+}
 static int recover(int dir,uint32_t app)
 {
+    if(so_tree(dir,SO_WS_TRASH,32))return SO_IO;
     if(exists(dir,SO_WS_OLD)){
         SoInstalled old;
         if(so_ws_read(dir,SO_WS_OLD,&old)||old.app!=app)return SO_CONFLICT;
@@ -33,18 +41,26 @@ static int recover(int dir,uint32_t app)
         }else{
             SoInstalled now;
             if(so_ws_read(dir,id,&now)||now.owner!=old.owner||now.local.id!=old.local.id||now.app!=app)return SO_CONFLICT;
-            if(so_tree(dir,SO_WS_OLD,32))return SO_IO;
+            if(trash(dir,SO_WS_OLD))return SO_IO;
         }
     }
     if(!exists(dir,SO_WS_STAGE))return 0;
     int d=so_dir(dir,SO_WS_STAGE,0);if(d<0)return SO_CONFLICT;
-    int marker=so_file(d,".ps5pcgl-part");close(d);
+    int marker=so_file(d,".ps5pcgl-part");
     unsigned char tag[9];
     int partial=marker>=0&&read(marker,tag,sizeof(tag))==8&&!memcmp(tag,version,8);
     if(marker>=0)close(marker);
     SoInstalled item;
-    if(!partial&&(so_ws_read(dir,SO_WS_STAGE,&item)||item.app!=app))return SO_CONFLICT;
-    return so_tree(dir,SO_WS_STAGE,32);
+    if(!partial&&(so_ws_read(dir,SO_WS_STAGE,&item)||item.app!=app)){
+        /* The first atomic marker write may have stopped before its rename.
+         * rmdir refuses a foreign, nonempty directory. */
+        int rc=so_remove(d,"..ps5pcgl-part.new");close(d);
+        if(rc)return rc;
+        if(!unlinkat(dir,SO_WS_STAGE,AT_REMOVEDIR))return 0;
+        return errno==ENOTEMPTY||errno==EEXIST?SO_CONFLICT:SO_IO;
+    }
+    close(d);
+    return trash(dir,SO_WS_STAGE);
 }
 int so_ws_directory(const SoWorkshop *job,int *workshop,int *content)
 {
@@ -66,7 +82,7 @@ static int local(int dir,const SoWorkshop *job,uint64_t id,SoInstalled *r)
 static int list_items(int dir,const SoWorkshop *job,SoLocal *out,unsigned cap,unsigned *count)
 {
     *count=0;
-    int fd=openat(dir,".",O_RDONLY|O_DIRECTORY);if(fd<0)return SO_IO;
+    int fd=openat(dir,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return SO_IO;
     DIR *d=fdopendir(fd);if(!d){close(fd);return SO_IO;}
     int rc=0;unsigned visited=0;
     for(;;){
@@ -103,8 +119,7 @@ static int discard(int d,const SoWorkshop *j,uint64_t id)
     if(rc)return rc==STEAM_IO_NOT_FOUND?0:rc;
     char keyname[32];key(keyname,id);
     /* Once detached, any interrupted deletion is finished by recover(). */
-    if(renameat(d,keyname,d,SO_WS_STAGE))return SO_IO;
-    return so_tree(d,SO_WS_STAGE,32);
+    return trash(d,keyname);
 }
 int so_workshop_remove(const SoWorkshop *j,uint64_t id)
 {
@@ -126,12 +141,12 @@ static int install(int dir,const SoWorkshop *j,SteamNative *s,uint32_t depot,con
     if(mkdirat(dir,SO_WS_STAGE,0700))return SO_IO;
     int stage=so_dir(dir,SO_WS_STAGE,0);if(stage<0)return SO_IO;
     if(so_atomic(stage,".ps5pcgl-part",version,8)){
-        close(stage);so_tree(dir,SO_WS_STAGE,32);return SO_IO;
+        close(stage);trash(dir,SO_WS_STAGE);return SO_IO;
     }
     SoInstalled r={.owner=j->owner,.app=j->app,.author=item->author,
         .local={.id=item->id,.manifest=item->manifest,.updated=item->updated}};
     memcpy(r.version,version,8);memcpy(r.local.title,item->title,sizeof(r.local.title));
-    int rc=so_ws_download(j,s,depot,item,stage,&r);
+    int rc=so_ws_download(j,s,depot,item,dir,stage,&r);
     if(!rc&&so_stop(j->cancel))rc=SO_CANCEL;
     if(!rc)rc=so_atomic(stage,SO_WS_MARK,&r,sizeof(r));
     if(!rc)rc=so_remove(stage,".ps5pcgl-part");
@@ -145,8 +160,8 @@ static int install(int dir,const SoWorkshop *j,SteamNative *s,uint32_t depot,con
         if(update&&!exists(dir,id))renameat(dir,SO_WS_OLD,dir,id);
         rc=SO_IO;
     }
-    if(rc)so_tree(dir,SO_WS_STAGE,32);
-    else if(update&&so_tree(dir,SO_WS_OLD,32))rc=SO_IO;
+    if(rc){if(trash(dir,SO_WS_STAGE))rc=SO_IO;}
+    else if(update&&trash(dir,SO_WS_OLD))rc=SO_IO;
     return rc;
 }
 static void failure(SoReport *r,int rc){if(!r->failed++)r->first_error=rc;}
@@ -168,7 +183,7 @@ int so_workshop_sync(const SoWorkshop *j,SteamNative *s,const SoSubscriptions *l
         if(state==SO_CONFLICT){++report->manual;continue;}
         if(exists(d,off)){
             if(state)++report->skipped;
-            else if(discard(d,j,item->id))failure(report,SO_IO);
+            else if(discard(d,j,item->id)){failure(report,SO_IO);rc=SO_IO;goto done;}
             else ++report->removed;
             continue;
         }
@@ -177,7 +192,11 @@ int so_workshop_sync(const SoWorkshop *j,SteamNative *s,const SoSubscriptions *l
         int err=install(d,j,s,l->depot,item,!state);
         if(err){
             failure(report,err);
-            if(err==SO_CANCEL||err==SO_IO||err==SO_AUTH){rc=err;goto done;}
+            if(err==SO_CANCEL||err==SO_IO){rc=err;goto done;}
+            /* A depot can be denied for just one item. Stop if the session
+             * itself is no longer usable or belongs to a different owner. */
+            if(so_stop(j->cancel)){rc=SO_CANCEL;goto done;}
+            if(s->steamid!=j->owner||steam_native_ready(s)){rc=SO_AUTH;goto done;}
         }else if(state)++report->downloaded;
         else ++report->updated;
     }
@@ -186,7 +205,8 @@ int so_workshop_sync(const SoWorkshop *j,SteamNative *s,const SoSubscriptions *l
         if(so_stop(j->cancel)){rc=SO_CANCEL;goto done;}
         unsigned k=0;while(k<l->count&&l->items[k].id!=before[i].id)++k;
         if(k!=l->count)continue;
-        if(discard(d,j,before[i].id))failure(report,SO_IO);else ++report->removed;
+        if(discard(d,j,before[i].id)){failure(report,SO_IO);rc=SO_IO;goto done;}
+        ++report->removed;
     }
     rc=report->first_error;
 done:

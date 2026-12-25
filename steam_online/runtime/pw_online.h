@@ -2,17 +2,23 @@
 #ifndef PW_ONLINE_H
 #define PW_ONLINE_H
 #include "pw_helper_channel.h"
+#include <pthread.h>
+/* Initialize once before either thread starts. Do not copy a live mutex. */
+#define PW_ONLINE_INIT { .lock=PTHREAD_MUTEX_INITIALIZER, .fd=-1 }
 typedef struct {
+    pthread_mutex_t lock;
     int fd,pressed;
     uint64_t next,seen,open,until;
     size_t offset;
     PwHelperSayLimit limit;
 } PwOnline;
-/* Title thread, before starting the helper. Send "say" notifications via
+/* Wine main thread, before starting the helper. Send "say" notifications via
  * title_notify. Both sticks must be newly pressed after the prompt appears. */
 int pw_online_begin(PwOnline *state,const char *prefix);
 /* 1 permits the title to enter the game. Pass the return of pw_helper_start. */
-int pw_online_ready(const PwOnline *state,int helper_status);
+int pw_online_ready(PwOnline *state,int helper_status);
+/* Only 1..13 are recognized host stage codes. Zero means no recognized error. */
+int pw_online_error(PwOnline *state);
 void pw_online_poll(PwOnline *state,uint64_t now_ms,int both,int (*notify)(const char *));
 void pw_online_end(PwOnline *state);
 #endif

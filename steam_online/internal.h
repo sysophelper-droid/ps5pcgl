@@ -29,6 +29,7 @@ int so_remove(int dir,const char *name);
 int so_tree(int dir,const char *name,unsigned depth);
 int so_hash(int dir,const char *name,char hex[65]);
 int so_number(const char *,uint64_t *);
+int so_partial(int dir,const char *name,uint64_t bytes,uint64_t *have);
 int so_range(const char *host,const char *path,uint64_t bytes,int fd,atomic_int *,SoProgress,void *);
 int so_plan(RuntimeLaunchSpec *,const SoLaunch *);
 int so_social(const SoFriends *,uint64_t,uint32_t,const SoSocial *,char *,size_t);

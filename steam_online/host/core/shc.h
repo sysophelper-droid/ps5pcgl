@@ -26,8 +26,7 @@ enum { SHC_PERSONA_ONLINE = 1, SHC_PERSONA_INVISIBLE = 7 };
 /* The handoff file (runtime/online_session.h): key=value lines. The host needs the account, its SteamID, the refresh
  * token, the game's app ID, whether the file is kept for the next start, Game invites, the SHA-256 of the
  * steamclient64.dll Playden installed (64 lower-case hex digits; empty when the line is missing or malformed), how
- * the account shows to friends (persona=invisible, else online), whether the game goes without the console's
- * network adapters (adapters=off; anything else lists them) and whether the player is told the account is online as
+ * the account shows to friends (persona=invisible, else online), whether the player is told the account is online as
  * the game starts (notice=1; anything else, or no line, tells nothing), and whether the game starts through a launcher
  * whose exec chain runs the next program with a host of its own (chain=1; see ShcSessionAfterRead). Other keys are
  * skipped. */
@@ -44,7 +43,6 @@ typedef struct {
   char client_sha256[65];
   char service_sha256[65];
   uint32_t persona; /* SHC_PERSONA_ONLINE or SHC_PERSONA_INVISIBLE */
-  int adapters_off;
   int notice;
 } ShcSession;
 
@@ -52,6 +50,8 @@ typedef struct {
 int ShcParseSession(const char* text, size_t n, ShcSession* session);
 /* Overwrites the token and the rest. */
 void ShcWipeSession(ShcSession* session);
+/* taken_over is set only by OpenNextSession after validating the live stamp. */
+int ShcSessionAccepted(const ShcSession* session, int parsed, int taken_over, int64_t now);
 int ShcSessionFresh(const ShcSession* session, int64_t now);
 
 /* A game that starts through a launcher runs each program of the launcher's exec chain as a new start of its title, and
@@ -236,6 +236,8 @@ const char* ShcCegWaitOutcome(int request_er, const ShcCegWait* wait);
  * window runs as if Steam were not running. The host tries a connection of its own every SHC_CONNECT_RETRY_MS and lets
  * the game start once SHC_CONNECT_ACCEPTS_NEEDED tries in a row were taken, or at the deadline. Times are GetTickCount64
  * milliseconds. */
+enum { SHC_LOGIN_MS = 45000, SHC_OWNED_MS = 10000, SHC_CONNECT_MS = 15000, SHC_READY_S = 90 };
+static inline uint64_t ShcConnectionDeadline(uint64_t owned_at) { return owned_at + SHC_CONNECT_MS; }
 enum { SHC_CONNECT_RETRY_MS = 250, SHC_CONNECT_ACCEPTS_NEEDED = 2 };
 typedef struct {
   uint64_t deadline;

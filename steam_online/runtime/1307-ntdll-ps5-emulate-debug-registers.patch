@@ -15,9 +15,13 @@ offsets and suspend counters, the FS repair path and the protection
 checks from 1295. The armed addresses follow the fixed syscall fields
 in teb_data. Allow up to four pages for an instruction crossing pages.
 Do not retry a stale protection fault unless mprotect succeeded.
+
+Enable this only for PW_DEBUG_REGS=1 at process initialization. Serialize
+breakpoints with Wine's mappings, discard stale backing on decommit and
+recycle thread step slots. No additional diagnostic output.
 ---
 diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
-index 803009c..131dd94 100644
+index 803009c..83a4116 100644
 --- a/dlls/ntdll/unix/signal_x86_64.c
 +++ b/dlls/ntdll/unix/signal_x86_64.c
 @@ -837,6 +837,10 @@ struct amd64_thread_data
@@ -31,7 +35,7 @@ index 803009c..131dd94 100644
  #endif
  };
 
-@@ -917,6 +921,1675 @@ static BOOL pw_suspend_deferred( struct thread_data *data, int signal )
+@@ -917,6 +921,1682 @@ static BOOL pw_suspend_deferred( struct thread_data *data, int signal )
  }
  #endif
 
@@ -61,28 +65,28 @@ index 803009c..131dd94 100644
 +};
 +
 +static struct sw_exec_bp sw_exec_bps[32];
-+static pthread_mutex_t sw_exec_bp_mutex = PTHREAD_MUTEX_INITIALIZER;
++/* Serialized by virtual_mutex, including the mapping lifetime and its protections.
++ * Only the fast negative check is lock-free. */
++static unsigned int sw_exec_bp_count;
 +
-+static BOOL sw_exec_bp_write_byte( ULONG64 addr, BYTE val )
++static BOOL sw_exec_bp_any(void)
 +{
-+    SIZE_T page_sz = virtual_host_page_size();
-+    void *page = (void *)(uintptr_t)(addr & ~(ULONG64)(page_sz - 1));
++    return pw_debug_regs_enabled && __atomic_load_n( &sw_exec_bp_count, __ATOMIC_ACQUIRE );
++}
 +
-+    if (!mprotect( page, page_sz, PROT_READ | PROT_WRITE | PROT_EXEC ))
++/* Called with virtual_mutex held. Never write back into a replacement mapping. */
++void signal_bp_forget( const void *base, size_t size )
++{
++    unsigned int i;
++
++    if (!sw_exec_bp_any()) return;
++    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); ++i)
 +    {
-+        *(volatile BYTE *)(uintptr_t)addr = val;
-+        __sync_synchronize();
-+        mprotect( page, page_sz, PROT_READ | PROT_EXEC );
-+        return TRUE;
++        struct sw_exec_bp *bp = &sw_exec_bps[i];
++        if (!bp->refcount || bp->addr - (uintptr_t)base >= size) continue;
++        memset( bp, 0, sizeof(*bp) );
++        __atomic_sub_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
 +    }
-+    if (!mprotect( page, page_sz, PROT_READ | PROT_WRITE ))
-+    {
-+        *(volatile BYTE *)(uintptr_t)addr = val;
-+        __sync_synchronize();
-+        mprotect( page, page_sz, PROT_READ | PROT_EXEC );
-+        return TRUE;
-+    }
-+    return FALSE;
 +}
 +
 +static BOOL sw_exec_bp_arm_locked( ULONG64 addr )
@@ -101,11 +105,12 @@ index 803009c..131dd94 100644
 +    }
 +    if (free_idx < 0) return FALSE;
 +    {
-+        BYTE orig = *(volatile BYTE *)(uintptr_t)addr;
-+        if (!sw_exec_bp_write_byte( addr, 0xcc )) return FALSE;
++        BYTE orig;
++        if (!virtual_bp_patch( addr, 0xcc, &orig )) return FALSE;
 +        sw_exec_bps[free_idx].addr = addr;
 +        sw_exec_bps[free_idx].refcount = 1;
 +        sw_exec_bps[free_idx].orig_byte = orig;
++        __atomic_add_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
 +        return TRUE;
 +    }
 +}
@@ -120,9 +125,10 @@ index 803009c..131dd94 100644
 +        {
 +            if (--sw_exec_bps[i].refcount == 0)
 +            {
-+                sw_exec_bp_write_byte( addr, sw_exec_bps[i].orig_byte );
++                virtual_bp_patch( addr, sw_exec_bps[i].orig_byte, NULL );
 +                sw_exec_bps[i].addr = 0;
 +                sw_exec_bps[i].orig_byte = 0;
++                __atomic_sub_fetch( &sw_exec_bp_count, 1, __ATOMIC_RELEASE );
 +            }
 +            return;
 +        }
@@ -132,21 +138,22 @@ index 803009c..131dd94 100644
 +static BOOL sw_exec_bp_prepare_step( struct thread_data *data, ULONG64 addr )
 +{
 +    unsigned int i;
++    sigset_t mask;
 +    BOOL armed = FALSE;
 +
-+    if (!data || !addr) return FALSE;
-+    pthread_mutex_lock( &sw_exec_bp_mutex );
++    if (!sw_exec_bp_any() || !data || !addr) return FALSE;
++    virtual_bp_enter( &mask );
 +    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); i++)
 +    {
 +        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
 +        {
-+            sw_exec_bp_write_byte( addr, sw_exec_bps[i].orig_byte );
++            virtual_bp_patch( addr, sw_exec_bps[i].orig_byte, NULL );
 +            data->hw_exec_step = addr;
 +            armed = TRUE;
 +            break;
 +        }
 +    }
-+    pthread_mutex_unlock( &sw_exec_bp_mutex );
++    virtual_bp_leave( &mask );
 +    return armed;
 +}
 +
@@ -155,20 +162,22 @@ index 803009c..131dd94 100644
 +    ULONG64 addr;
 +    unsigned int i;
 +
++    sigset_t mask;
++
 +    if (!data || !data->hw_exec_step) return FALSE;
 +    addr = data->hw_exec_step;
 +    data->hw_exec_step = 0;
 +
-+    pthread_mutex_lock( &sw_exec_bp_mutex );
++    virtual_bp_enter( &mask );
 +    for (i = 0; i < ARRAY_SIZE(sw_exec_bps); i++)
 +    {
 +        if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == addr)
 +        {
-+            sw_exec_bp_write_byte( addr, 0xcc );
++            virtual_bp_patch( addr, 0xcc, NULL );
 +            break;
 +        }
 +    }
-+    pthread_mutex_unlock( &sw_exec_bp_mutex );
++    virtual_bp_leave( &mask );
 +    return TRUE;
 +}
 +
@@ -206,10 +215,10 @@ index 803009c..131dd94 100644
 +        if (amd64_data->hw_bp_mode[i] == 2 && ((struct teb_data *)amd64_data)->hw_bp_armed[i] == fault_page && dr[i])
 +        {
 +            BOOL ok;
++            sigset_t mask;
++            virtual_bp_enter( &mask );
 +            virtual_watch_page_update( (void *)(uintptr_t)fault_page, 2, NULL, 0 );
-+            pthread_mutex_lock( &sw_exec_bp_mutex );
 +            ok = sw_exec_bp_arm_locked( dr[i] );
-+            pthread_mutex_unlock( &sw_exec_bp_mutex );
 +            if (ok)
 +            {
 +                amd64_data->hw_bp_mode[i] = 4;
@@ -219,6 +228,7 @@ index 803009c..131dd94 100644
 +            {
 +                virtual_watch_page_update( NULL, 0, (void *)(uintptr_t)fault_page, 2 );
 +            }
++            virtual_bp_leave( &mask );
 +        }
 +    }
 +}
@@ -566,7 +576,7 @@ index 803009c..131dd94 100644
 +    unsigned int i;
 +    WOW_TEB *wow_teb;
 +
-+    if (!amd64_data) return;
++    if (!pw_debug_regs_enabled || !amd64_data) return;
 +    wow_teb = (amd64_data == amd64_thread_data( get_thread_data() )) ? get_wow_teb( NtCurrentTeb() ) : NULL;
 +    if (wow_teb)
 +    {
@@ -604,9 +614,10 @@ index 803009c..131dd94 100644
 +
 +        if (old_mode == 4 && old_armed)
 +        {
-+            pthread_mutex_lock( &sw_exec_bp_mutex );
++            sigset_t mask;
++            virtual_bp_enter( &mask );
 +            sw_exec_bp_disarm_locked( old_armed );
-+            pthread_mutex_unlock( &sw_exec_bp_mutex );
++            virtual_bp_leave( &mask );
 +            old_mode = 0;
 +            old_armed = 0;
 +            amd64_data->hw_bp_mode[i] = 0;
@@ -1707,7 +1718,7 @@ index 803009c..131dd94 100644
  static unsigned int frame_size;
  static unsigned int xstate_size = sizeof(XSAVE_AREA_HEADER);
  static UINT64 xstate_extended_features;
-@@ -1753,8 +3426,16 @@ static void restore_context( struct thread_data *data, const struct xcontext *xc
+@@ -1753,8 +3433,16 @@ static void restore_context( struct thread_data *data, const struct xcontext *xc
          amd64_data->dr3 = context->Dr3;
          amd64_data->dr6 = context->Dr6;
          amd64_data->dr7 = context->Dr7;
@@ -1717,19 +1728,19 @@ index 803009c..131dd94 100644
      }
      set_sigcontext( context, sigcontext );
 +#ifdef __PROSPERO__
-+    if (amd64_data) amd64_data->hw_exec_rf = ((context->EFlags & 0x10000) && hw_exec_match_mask( amd64_data, context->Rip )) ? 1 : 0;
-+    if (sw_exec_bp_prepare_step( data, context->Rip ))
++    if (pw_debug_regs_enabled && amd64_data) amd64_data->hw_exec_rf = ((context->EFlags & 0x10000) && hw_exec_match_mask( amd64_data, context->Rip )) ? 1 : 0;
++    if (sw_exec_bp_any() && sw_exec_bp_prepare_step( data, context->Rip ))
 +        EFL_sig(sigcontext) |= 0x100;
 +#endif
      if (FPU_sig(sigcontext)) memcpy( FPU_sig(sigcontext), &context->FltSave, sizeof(context->FltSave) );
  #ifdef __PROSPERO__
      if (!resumed) pw_set_host_fs( data, sigcontext );
-@@ -1824,6 +3505,19 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+@@ -1824,6 +3512,20 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
      }
      else flags &= ~CONTEXT_XSTATE;
 
 +#ifdef __PROSPERO__
-+    if (self && (flags & CONTEXT_DEBUG_REGISTERS))
++    if (pw_debug_regs_enabled && self && (flags & CONTEXT_DEBUG_REGISTERS))
 +    {
 +        amd64_data->dr0 = context->Dr0;
 +        amd64_data->dr1 = context->Dr1;
@@ -1740,19 +1751,12 @@ index 803009c..131dd94 100644
 +        hw_bp_sync( amd64_data );
 +        if (!(flags & ~CONTEXT_DEBUG_REGISTERS)) return STATUS_SUCCESS;
 +    }
-+#else
++    else
++#endif
      /* debug registers require a server call */
      if (self && (flags & CONTEXT_DEBUG_REGISTERS))
          self = (amd64_data->dr0 == context->Dr0 &&
-@@ -1832,6 +3526,7 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
-                 amd64_data->dr3 == context->Dr3 &&
-                 amd64_data->dr6 == context->Dr6 &&
-                 amd64_data->dr7 == context->Dr7);
-+#endif
-
-     if (!self)
-     {
-@@ -1849,6 +3544,9 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
+@@ -1849,6 +3551,9 @@ NTSTATUS WINAPI NtSetContextThread( HANDLE handle, const CONTEXT *context )
              amd64_data->dr3 = context->Dr3;
              amd64_data->dr6 = context->Dr6;
              amd64_data->dr7 = context->Dr7;
@@ -1762,26 +1766,18 @@ index 803009c..131dd94 100644
          }
      }
 
-@@ -2033,6 +3731,18 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
+@@ -2033,6 +3738,10 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
              frame->restore_flags |= CONTEXT_XSTATE;
          }
      }
 +#ifdef __PROSPERO__
 +    if (needed_flags & CONTEXT_DEBUG_REGISTERS)
-+    {
-+        context->Dr0 = amd64_data->dr0;
-+        context->Dr1 = amd64_data->dr1;
-+        context->Dr2 = amd64_data->dr2;
-+        context->Dr3 = amd64_data->dr3;
-+        context->Dr6 = amd64_data->dr6;
-+        context->Dr7 = amd64_data->dr7;
-+        context->ContextFlags |= CONTEXT_DEBUG_REGISTERS;
-+    }
++        PW_DEBUG_REGS_FROM_CACHE( context, amd64_data, CONTEXT_DEBUG_REGISTERS );
 +#else
      /* update the cached version of the debug registers */
      if (needed_flags & CONTEXT_DEBUG_REGISTERS)
      {
-@@ -2043,6 +3753,7 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
+@@ -2043,6 +3752,7 @@ NTSTATUS WINAPI NtGetContextThread( HANDLE handle, CONTEXT *context )
          amd64_data->dr6 = context->Dr6;
          amd64_data->dr7 = context->Dr7;
      }
@@ -1789,12 +1785,12 @@ index 803009c..131dd94 100644
      set_context_exception_reporting_flags( &context->ContextFlags, CONTEXT_SERVICE_ACTIVE );
      return STATUS_SUCCESS;
  }
-@@ -2064,6 +3775,18 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
+@@ -2064,6 +3774,19 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
      if (size != sizeof(I386_CONTEXT)) return STATUS_INFO_LENGTH_MISMATCH;
      if (self && !frame) return STATUS_ACCESS_DENIED;
 
 +#ifdef __PROSPERO__
-+    if (self && (flags & CONTEXT_I386_DEBUG_REGISTERS))
++    if (pw_debug_regs_enabled && self && (flags & CONTEXT_I386_DEBUG_REGISTERS))
 +    {
 +        amd64_data->dr0 = context->Dr0;
 +        amd64_data->dr1 = context->Dr1;
@@ -1804,19 +1800,12 @@ index 803009c..131dd94 100644
 +        amd64_data->dr7 = context->Dr7;
 +        hw_bp_sync( amd64_data );
 +    }
-+#else
++    else
++#endif
      /* debug registers require a server call */
      if (self && (flags & CONTEXT_I386_DEBUG_REGISTERS))
          self = (amd64_data->dr0 == context->Dr0 &&
-@@ -2072,6 +3795,7 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
-                 amd64_data->dr3 == context->Dr3 &&
-                 amd64_data->dr6 == context->Dr6 &&
-                 amd64_data->dr7 == context->Dr7);
-+#endif
-
-     if (!self)
-     {
-@@ -2085,6 +3809,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
+@@ -2085,6 +3808,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
              amd64_data->dr3 = context->Dr3;
              amd64_data->dr6 = context->Dr6;
              amd64_data->dr7 = context->Dr7;
@@ -1826,164 +1815,89 @@ index 803009c..131dd94 100644
          }
          if (!(flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return ret;
      }
-@@ -2110,6 +3837,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
+@@ -2110,6 +3836,9 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
          wow_frame->EFlags = context->EFlags;
          wow_frame->SegCs  = context->SegCs;
          wow_frame->SegSs  = context->SegSs;
 +#ifdef __PROSPERO__
-+        amd64_data->hw_exec_rf = ((context->EFlags & 0x10000) && hw_exec_match_mask( amd64_data, wow_frame->Eip )) ? 1 : 0;
++        if (pw_debug_regs_enabled) amd64_data->hw_exec_rf = ((context->EFlags & 0x10000) && hw_exec_match_mask( amd64_data, wow_frame->Eip )) ? 1 : 0;
 +#endif
          cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
      }
      if (flags & CONTEXT_I386_SEGMENTS)
-@@ -2197,6 +3927,19 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
+@@ -2184,6 +3913,10 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
+     {
+         NTSTATUS ret = get_thread_context( handle, context, &self, IMAGE_FILE_MACHINE_I386 );
+         if (ret || !self) return ret;
++#ifdef __PROSPERO__
++        if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS)
++            PW_DEBUG_REGS_FROM_CACHE( context, amd64_data, CONTEXT_I386_DEBUG_REGISTERS );
++#else
+         /* update the cached version of the debug registers */
+         if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS)
+         {
+@@ -2194,6 +3927,7 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
+             amd64_data->dr6 = context->Dr6;
+             amd64_data->dr7 = context->Dr7;
+         }
++#endif
          if (!(needed_flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return ret;
      }
 
-+#ifdef __PROSPERO__
-+    if (needed_flags & CONTEXT_I386_DEBUG_REGISTERS)
-+    {
-+        context->Dr0 = (DWORD)amd64_data->dr0;
-+        context->Dr1 = (DWORD)amd64_data->dr1;
-+        context->Dr2 = (DWORD)amd64_data->dr2;
-+        context->Dr3 = (DWORD)amd64_data->dr3;
-+        context->Dr6 = (DWORD)amd64_data->dr6;
-+        context->Dr7 = (DWORD)amd64_data->dr7;
-+        context->ContextFlags |= CONTEXT_I386_DEBUG_REGISTERS;
-+        if (!(needed_flags & ~CONTEXT_I386_DEBUG_REGISTERS)) return STATUS_SUCCESS;
-+    }
-+#endif
-     if (!(wow_frame = get_cpu_area( data, IMAGE_FILE_MACHINE_I386 ))) return STATUS_INVALID_PARAMETER;
-
-     if (needed_flags & CONTEXT_I386_INTEGER)
-@@ -3656,6 +5399,165 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
+@@ -3656,6 +5390,169 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
          rec.NumberParameters = 2;
          rec.ExceptionInformation[0] = (ERROR_sig(sigcontext) >> 1) & 0x09;
          rec.ExceptionInformation[1] = (ULONG_PTR)siginfo->si_addr;
 +#ifdef __PROSPERO__
-+        if (data->hw_xol_orig_rip && data->hw_xol_slot &&
-+            RIP_sig(sigcontext) >= (ULONG64)(uintptr_t)data->hw_xol_slot &&
-+            RIP_sig(sigcontext) < (ULONG64)(uintptr_t)data->hw_xol_slot + 16)
++        if (pw_debug_regs_enabled)
 +        {
-+            struct amd64_thread_data *amd64_data = amd64_thread_data( data );
-+            RIP_sig(sigcontext) = data->hw_xol_orig_rip;
-+            data->hw_xol_orig_rip = 0;
-+            if (!amd64_data || !amd64_data->hw_watch_user_tf)
-+                EFL_sig(sigcontext) &= ~0x100;
-+            if (amd64_data) amd64_data->hw_watch_user_tf = 0;
-+        }
-+        if (rec.ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT &&
-+            virtual_watch_has_exec_page( (void *)RIP_sig(sigcontext) ))
-+        {
-+            struct amd64_thread_data *amd64_data = amd64_thread_data( data );
-+            BYTE hit = hw_exec_match_mask( amd64_data, RIP_sig(sigcontext) );
-+            if (hit && !amd64_data->hw_exec_rf)
++            if (data->hw_xol_orig_rip && data->hw_xol_slot &&
++                RIP_sig(sigcontext) >= (ULONG64)(uintptr_t)data->hw_xol_slot &&
++                RIP_sig(sigcontext) < (ULONG64)(uintptr_t)data->hw_xol_slot + 16)
 +            {
-+                amd64_data->dr6 = 0xffff0ff0u | hit;
-+                save_context( data, &context, sigcontext );
-+                context.c.EFlags &= ~0x100;
-+                rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
-+                rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
-+                rec.NumberParameters = 0;
-+                setup_raise_exception( data, sigcontext, &rec, &context );
-+                return;
++                struct amd64_thread_data *amd64_data = amd64_thread_data( data );
++                RIP_sig(sigcontext) = data->hw_xol_orig_rip;
++                data->hw_xol_orig_rip = 0;
++                if (!amd64_data || !amd64_data->hw_watch_user_tf)
++                    EFL_sig(sigcontext) &= ~0x100;
++                if (amd64_data) amd64_data->hw_watch_user_tf = 0;
 +            }
-+            if (!hit && hw_exec_page_owned( amd64_data, RIP_sig(sigcontext) ))
++            if (rec.ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT &&
++                virtual_watch_has_exec_page( (void *)RIP_sig(sigcontext) ))
 +            {
-+                unsigned int nsteps = virtual_watch_exec_step_inc( (void *)RIP_sig(sigcontext) );
-+                if (nsteps >= 512)
++                struct amd64_thread_data *amd64_data = amd64_thread_data( data );
++                BYTE hit = hw_exec_match_mask( amd64_data, RIP_sig(sigcontext) );
++                if (hit && !amd64_data->hw_exec_rf)
 +                {
-+                    hw_bp_promote_exec_page( amd64_data, RIP_sig(sigcontext) );
-+                    leave_handler( data, sigcontext );
++                    amd64_data->dr6 = 0xffff0ff0u | hit;
++                    save_context( data, &context, sigcontext );
++                    context.c.EFlags &= ~0x100;
++                    rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
++                    rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
++                    rec.NumberParameters = 0;
++                    setup_raise_exception( data, sigcontext, &rec, &context );
 +                    return;
 +                }
-+            }
-+            {
-+                BYTE user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
-+                int xol_res = hw_exec_step_via_xol( data, sigcontext );
-+                if (xol_res == 1)
++                if (!hit && hw_exec_page_owned( amd64_data, RIP_sig(sigcontext) ))
 +                {
-+                    if (amd64_data) amd64_data->hw_exec_rf = 0;
-+                    EFL_sig(sigcontext) &= ~0x10000;
-+                    if (user_tf)
++                    unsigned int nsteps = virtual_watch_exec_step_inc( (void *)RIP_sig(sigcontext) );
++                    if (nsteps >= 512)
 +                    {
-+                        if (amd64_data) amd64_data->dr6 = 0xffff0ff0u | 0x4000u;
-+                        save_context( data, &context, sigcontext );
-+                        context.c.EFlags &= ~0x100;
-+                        rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
-+                        rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
-+                        rec.NumberParameters = 0;
-+                        setup_raise_exception( data, sigcontext, &rec, &context );
++                        hw_bp_promote_exec_page( amd64_data, RIP_sig(sigcontext) );
++                        leave_handler( data, sigcontext );
 +                        return;
 +                    }
-+                    leave_handler( data, sigcontext );
-+                    return;
 +                }
-+                if (xol_res == 2)
 +                {
-+                    if (amd64_data) amd64_data->hw_watch_user_tf = user_tf;
-+                    leave_handler( data, sigcontext );
-+                    return;
-+                }
-+
-+            }
-+        }
-+        {
-+            void *alias_addr = virtual_watch_get_alias( (void *)rec.ExceptionInformation[1], rec.ExceptionInformation[0] );
-+            if (alias_addr)
-+            {
-+                ULONG64 fault_rip = RIP_sig(sigcontext);
-+                if (hw_watch_try_xol_loop( amd64_thread_data( data ), sigcontext, rec.ExceptionInformation[1], alias_addr ))
-+                {
-+                    if (hw_insn_done_in_handler( data, fault_rip, fault_rip + 1 )) EFL_sig(sigcontext) &= ~0x100;
-+                    if (virtual_subpage_step_done( data ))
++                    BYTE user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
++                    int xol_res = hw_exec_step_via_xol( data, sigcontext );
++                    if (xol_res == 1)
 +                    {
-+                        struct amd64_thread_data *ad = amd64_thread_data( data );
-+                        BYTE prev_hit = ad ? ad->hw_watch_hit : 0;
-+                        BYTE user_tf = ad ? ad->hw_watch_user_tf : 0;
-+                        if (ad) { ad->hw_watch_hit = 0; ad->hw_watch_user_tf = 0; }
-+                        if (!user_tf) EFL_sig(sigcontext) &= ~0x100;
-+                        if (prev_hit || user_tf)
++                        if (amd64_data) amd64_data->hw_exec_rf = 0;
++                        EFL_sig(sigcontext) &= ~0x10000;
++                        if (user_tf)
 +                        {
-+                            if (ad) ad->dr6 = 0xffff0ff0u | prev_hit | (user_tf ? 0x4000u : 0u);
-+                            save_context( data, &context, sigcontext );
-+                            context.c.EFlags &= ~0x100;
-+                            rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
-+                            rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
-+                            rec.NumberParameters = 0;
-+                            setup_raise_exception( data, sigcontext, &rec, &context );
-+                            return;
-+                        }
-+                    }
-+                    leave_handler( data, sigcontext );
-+                    return;
-+                }
-+                {
-+                    struct amd64_thread_data *amd64_data = amd64_thread_data( data );
-+                    BYTE hit = 0;
-+                    if (hw_watch_emulate_via_alias( amd64_data, sigcontext, rec.ExceptionInformation[1], alias_addr, rec.ExceptionInformation[0], &hit ))
-+                    {
-+                        BYTE user_tf;
-+                        if (hw_insn_done_in_handler( data, fault_rip, RIP_sig(sigcontext) )) EFL_sig(sigcontext) &= ~0x100;
-+                        if (virtual_subpage_step_done( data ))
-+                        {
-+                            if (amd64_data)
-+                            {
-+                                hit |= amd64_data->hw_watch_hit;
-+                                amd64_data->hw_watch_hit = 0;
-+                                user_tf = amd64_data->hw_watch_user_tf;
-+                                amd64_data->hw_watch_user_tf = 0;
-+                            }
-+                            else user_tf = 0;
-+                            if (!user_tf) EFL_sig(sigcontext) &= ~0x100;
-+                        }
-+                        else
-+                        {
-+                            user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
-+                        }
-+                        if (hit || user_tf)
-+                        {
-+                            if (amd64_data) amd64_data->dr6 = 0xffff0ff0u | hit | (user_tf ? 0x4000u : 0u);
++                            if (amd64_data) amd64_data->dr6 = 0xffff0ff0u | 0x4000u;
 +                            save_context( data, &context, sigcontext );
 +                            context.c.EFlags &= ~0x100;
 +                            rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
@@ -1995,34 +1909,112 @@ index 803009c..131dd94 100644
 +                        leave_handler( data, sigcontext );
 +                        return;
 +                    }
-+                }
-+            }
-+        }
-+        {
-+            BOOL already_stepping = (data->subpage_step[0] != NULL);
-+            if (!virtual_handle_fault( data, &rec, (void *)RSP_sig(sigcontext) ) ||
-+                check_invalid_gsbase( data, sigcontext ) || pw_repair_guest_fs( data, sigcontext, siginfo, &rec ))
-+            {
-+                if (data->subpage_step[0])
-+                {
-+                    struct amd64_thread_data *amd64_data = amd64_thread_data( data );
-+                    if (amd64_data)
++                    if (xol_res == 2)
 +                    {
-+                        if (!already_stepping)
-+                            amd64_data->hw_watch_user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
-+                        amd64_data->hw_watch_hit |= hw_watch_match_mask( amd64_data, rec.ExceptionInformation[1], rec.ExceptionInformation[0] );
++                        if (amd64_data) amd64_data->hw_watch_user_tf = user_tf;
++                        leave_handler( data, sigcontext );
++                        return;
 +                    }
-+                    EFL_sig(sigcontext) |= 0x100;
++
 +                }
-+                leave_handler( data, sigcontext );
-+                return;
++            }
++            {
++                void *alias_addr = virtual_watch_get_alias( (void *)rec.ExceptionInformation[1], rec.ExceptionInformation[0] );
++                if (alias_addr)
++                {
++                    ULONG64 fault_rip = RIP_sig(sigcontext);
++                    if (hw_watch_try_xol_loop( amd64_thread_data( data ), sigcontext, rec.ExceptionInformation[1], alias_addr ))
++                    {
++                        if (hw_insn_done_in_handler( data, fault_rip, fault_rip + 1 )) EFL_sig(sigcontext) &= ~0x100;
++                        if (virtual_subpage_step_done( data ))
++                        {
++                            struct amd64_thread_data *ad = amd64_thread_data( data );
++                            BYTE prev_hit = ad ? ad->hw_watch_hit : 0;
++                            BYTE user_tf = ad ? ad->hw_watch_user_tf : 0;
++                            if (ad) { ad->hw_watch_hit = 0; ad->hw_watch_user_tf = 0; }
++                            if (!user_tf) EFL_sig(sigcontext) &= ~0x100;
++                            if (prev_hit || user_tf)
++                            {
++                                if (ad) ad->dr6 = 0xffff0ff0u | prev_hit | (user_tf ? 0x4000u : 0u);
++                                save_context( data, &context, sigcontext );
++                                context.c.EFlags &= ~0x100;
++                                rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
++                                rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
++                                rec.NumberParameters = 0;
++                                setup_raise_exception( data, sigcontext, &rec, &context );
++                                return;
++                            }
++                        }
++                        leave_handler( data, sigcontext );
++                        return;
++                    }
++                    {
++                        struct amd64_thread_data *amd64_data = amd64_thread_data( data );
++                        BYTE hit = 0;
++                        if (hw_watch_emulate_via_alias( amd64_data, sigcontext, rec.ExceptionInformation[1], alias_addr, rec.ExceptionInformation[0], &hit ))
++                        {
++                            BYTE user_tf;
++                            if (hw_insn_done_in_handler( data, fault_rip, RIP_sig(sigcontext) )) EFL_sig(sigcontext) &= ~0x100;
++                            if (virtual_subpage_step_done( data ))
++                            {
++                                if (amd64_data)
++                                {
++                                    hit |= amd64_data->hw_watch_hit;
++                                    amd64_data->hw_watch_hit = 0;
++                                    user_tf = amd64_data->hw_watch_user_tf;
++                                    amd64_data->hw_watch_user_tf = 0;
++                                }
++                                else user_tf = 0;
++                                if (!user_tf) EFL_sig(sigcontext) &= ~0x100;
++                            }
++                            else
++                            {
++                                user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
++                            }
++                            if (hit || user_tf)
++                            {
++                                if (amd64_data) amd64_data->dr6 = 0xffff0ff0u | hit | (user_tf ? 0x4000u : 0u);
++                                save_context( data, &context, sigcontext );
++                                context.c.EFlags &= ~0x100;
++                                rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
++                                rec.ExceptionAddress = (void *)RIP_sig(sigcontext);
++                                rec.NumberParameters = 0;
++                                setup_raise_exception( data, sigcontext, &rec, &context );
++                                return;
++                            }
++                            leave_handler( data, sigcontext );
++                            return;
++                        }
++                    }
++                }
++            }
++            {
++                BOOL already_stepping = (data->subpage_step[0] != NULL);
++                if (!virtual_handle_fault( data, &rec, (void *)RSP_sig(sigcontext) ) ||
++                    check_invalid_gsbase( data, sigcontext ) || pw_repair_guest_fs( data, sigcontext, siginfo, &rec ))
++                {
++                    if (data->subpage_step[0])
++                    {
++                        struct amd64_thread_data *amd64_data = amd64_thread_data( data );
++                        if (amd64_data)
++                        {
++                            if (!already_stepping)
++                                amd64_data->hw_watch_user_tf = (EFL_sig(sigcontext) & 0x100) ? 1 : 0;
++                            amd64_data->hw_watch_hit |= hw_watch_match_mask( amd64_data, rec.ExceptionInformation[1], rec.ExceptionInformation[0] );
++                        }
++                        EFL_sig(sigcontext) |= 0x100;
++                    }
++                    leave_handler( data, sigcontext );
++                    return;
++                }
 +            }
 +        }
-+#else
++        else
++#endif
          if (!virtual_handle_fault( data, &rec, (void *)RSP_sig(sigcontext) ) ||
              check_invalid_gsbase( data, sigcontext )
  #ifdef __PROSPERO__
-@@ -3664,10 +5566,11 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
+@@ -3664,7 +5561,7 @@ static void __attribute__((used)) segv_handler( int signal, siginfo_t *siginfo,
              )
          {
              /* a neighbour's protection only: run the instruction, then close the host page */
@@ -2031,19 +2023,15 @@ index 803009c..131dd94 100644
              leave_handler( data, sigcontext );
              return;
          }
-+#endif
-         if (rec.ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-             rec.ExceptionInformation[0] == EXCEPTION_EXECUTE_FAULT)
-         {
-@@ -3743,12 +5646,71 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
+@@ -3743,12 +5640,74 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
  #endif
      if (handle_syscall_trap( data, sigcontext, siginfo )) return;
 
 +#ifdef __PROSPERO__
-+    if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && data->hw_exec_step &&
++    if (pw_debug_regs_enabled && TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && data->hw_exec_step &&
 +        (data->hw_xol_orig_rip || data->subpage_step[0]))
 +        sw_exec_bp_step_done( data );
-+    if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && data->hw_xol_orig_rip)
++    if (pw_debug_regs_enabled && TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && data->hw_xol_orig_rip)
 +    {
 +        struct amd64_thread_data *amd64_data = amd64_thread_data( data );
 +        ULONG64 slot = (ULONG64)(uintptr_t)data->hw_xol_slot;
@@ -2070,34 +2058,38 @@ index 803009c..131dd94 100644
 +#endif
      if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && virtual_subpage_step_done( data ))
      {
+-        EFL_sig(sigcontext) &= ~0x100;  /* the step virtual_handle_fault asked for */
 +#ifdef __PROSPERO__
-+        struct amd64_thread_data *amd64_data = amd64_thread_data( data );
-+        BYTE hit = amd64_data ? amd64_data->hw_watch_hit : 0;
-+        BYTE user_tf = amd64_data ? amd64_data->hw_watch_user_tf : 0;
-+        if (amd64_data)
++        if (pw_debug_regs_enabled)
 +        {
-+            amd64_data->hw_watch_hit = 0;
-+            amd64_data->hw_watch_user_tf = 0;
-+            amd64_data->hw_exec_rf = 0;
++            struct amd64_thread_data *amd64_data = amd64_thread_data( data );
++            BYTE hit = amd64_data ? amd64_data->hw_watch_hit : 0;
++            BYTE user_tf = amd64_data ? amd64_data->hw_watch_user_tf : 0;
++            if (amd64_data)
++            {
++                amd64_data->hw_watch_hit = 0;
++                amd64_data->hw_watch_user_tf = 0;
++                amd64_data->hw_exec_rf = 0;
++            }
++            EFL_sig(sigcontext) &= ~(0x100 | 0x10000);
++            if (hit || user_tf)
++            {
++                amd64_data->dr6 = 0xffff0ff0u | hit | (user_tf ? 0x4000u : 0u);
++                save_context( data, &context, sigcontext );
++                context.c.EFlags &= ~0x100;
++                rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
++                setup_raise_exception( data, sigcontext, &rec, &context );
++                return;
++            }
 +        }
-+        EFL_sig(sigcontext) &= ~(0x100 | 0x10000);
-+        if (hit || user_tf)
-+        {
-+            amd64_data->dr6 = 0xffff0ff0u | hit | (user_tf ? 0x4000u : 0u);
-+            save_context( data, &context, sigcontext );
-+            context.c.EFlags &= ~0x100;
-+            rec.ExceptionCode = EXCEPTION_SINGLE_STEP;
-+            setup_raise_exception( data, sigcontext, &rec, &context );
-+            return;
-+        }
-+#else
-         EFL_sig(sigcontext) &= ~0x100;  /* the step virtual_handle_fault asked for */
++        else
 +#endif
++            EFL_sig(sigcontext) &= ~0x100;  /* the step virtual_handle_fault asked for */
 +        leave_handler( data, sigcontext );
 +        return;
 +    }
 +#ifdef __PROSPERO__
-+    if (TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && sw_exec_bp_step_done( data ))
++    if (pw_debug_regs_enabled && TRAP_sig(sigcontext) == TRAP_x86_TRCTRAP && sw_exec_bp_step_done( data ))
 +    {
 +        EFL_sig(sigcontext) &= ~0x100;
          leave_handler( data, sigcontext );
@@ -2107,19 +2099,21 @@ index 803009c..131dd94 100644
 
      save_context( data, &context, sigcontext );
 
-@@ -3772,6 +5734,65 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
+@@ -3772,6 +5731,67 @@ static void __attribute__((used)) trap_handler( int signal, siginfo_t *siginfo,
          break;
      case TRAP_x86_BPTFLT:
          rec.ExceptionAddress = (char *)rec.ExceptionAddress - 1;  /* back up over the int3 instruction */
 +#ifdef __PROSPERO__
++        if (sw_exec_bp_any())
 +        {
 +            struct amd64_thread_data *amd64_data = amd64_thread_data( data );
 +            ULONG64 bp_addr = (ULONG64)(uintptr_t)rec.ExceptionAddress;
++            sigset_t mask;
 +            BOOL is_sw_bp = FALSE;
 +            BYTE orig_byte = 0;
 +            unsigned int i;
 +
-+            pthread_mutex_lock( &sw_exec_bp_mutex );
++            virtual_bp_enter( &mask );
 +            for (i = 0; i < ARRAY_SIZE(sw_exec_bps); i++)
 +            {
 +                if (sw_exec_bps[i].refcount && sw_exec_bps[i].addr == bp_addr)
@@ -2143,7 +2137,7 @@ index 803009c..131dd94 100644
 +                }
 +                if (dr6_bits)
 +                {
-+                    pthread_mutex_unlock( &sw_exec_bp_mutex );
++                    virtual_bp_leave( &mask );
 +                    amd64_data->dr6 = 0xffff0ff0u | dr6_bits;
 +                    context.c.Rip = bp_addr;
 +                    context.c.Dr0 = amd64_data->dr0;
@@ -2158,33 +2152,36 @@ index 803009c..131dd94 100644
 +                }
 +                else
 +                {
-+                    sw_exec_bp_write_byte( bp_addr, orig_byte );
++                    virtual_bp_patch( bp_addr, orig_byte, NULL );
 +                    data->hw_exec_step = bp_addr;
-+                    pthread_mutex_unlock( &sw_exec_bp_mutex );
++                    virtual_bp_leave( &mask );
 +                    RIP_sig(sigcontext) = bp_addr;
 +                    EFL_sig(sigcontext) |= 0x100;
 +                    leave_handler( data, sigcontext );
 +                    return;
 +                }
 +            }
-+            pthread_mutex_unlock( &sw_exec_bp_mutex );
++            virtual_bp_leave( &mask );
 +        }
 +#endif
          /* fall through */
      default:
          rec.ExceptionCode = EXCEPTION_BREAKPOINT;
-@@ -4335,6 +6356,9 @@ void signal_free_thread( TEB *teb )
+@@ -4335,6 +6355,12 @@ void signal_free_thread( TEB *teb )
 
  #ifndef __PROSPERO__
      if (teb->WowTebOffset && !fs32_sel) ldt_free_entry( thread_data->fs );
 +#else
-+    thread_data->dr7 = 0;
-+    hw_bp_sync( thread_data );
++    if (pw_debug_regs_enabled)
++    {
++        thread_data->dr7 = 0;
++        hw_bp_sync( thread_data );
++    }
  #endif
  }
 
 diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
-index fa44e32..725d787 100644
+index fa44e32..f997994 100644
 --- a/dlls/ntdll/unix/unix_private.h
 +++ b/dlls/ntdll/unix/unix_private.h
 @@ -122,7 +122,12 @@ struct thread_data
@@ -2211,11 +2208,16 @@ index fa44e32..725d787 100644
  };
 
  C_ASSERT( sizeof(struct teb_data) <= sizeof(((TEB *)0)->GdiTebBatch) );
-@@ -368,6 +376,18 @@ extern void virtual_init_user_shared_data(void);
+@@ -368,6 +376,23 @@ extern void virtual_init_user_shared_data(void);
  extern SIZE_T virtual_host_page_size(void);
  extern NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec, void *stack );
  extern BOOL virtual_subpage_step_done( struct thread_data *data );
 +#ifdef __PROSPERO__
++extern BOOL pw_debug_regs_enabled;
++extern void virtual_bp_enter( sigset_t *mask );
++extern void virtual_bp_leave( sigset_t *mask );
++extern BOOL virtual_bp_patch( ULONG64 addr, BYTE value, BYTE *previous );
++extern void signal_bp_forget( const void *base, size_t size );
 +extern BOOL virtual_watch_page_update( void *old_page, int old_rw, void *new_page, int new_rw );
 +extern void *virtual_watch_get_alias( const void *addr, ULONG_PTR err );
 +extern SIZE_T virtual_watch_alias_span( const void *addr, ULONG_PTR err );
@@ -2231,27 +2233,32 @@ index fa44e32..725d787 100644
  extern ssize_t virtual_locked_read( int fd, void *addr, size_t size );
  extern ssize_t virtual_locked_pread( int fd, void *addr, size_t size, off_t offset );
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
-index d17e41f..b166119 100644
+index d17e41f..d6379a8 100644
 --- a/dlls/ntdll/unix/virtual.c
 +++ b/dlls/ntdll/unix/virtual.c
-@@ -2492,8 +2492,16 @@ static void unregister_view( struct file_view *view )
+@@ -2492,8 +2492,21 @@ static void unregister_view( struct file_view *view )
   *
   * Deletes a view. virtual_mutex must be held by caller.
   */
 +#ifdef __PROSPERO__
++BOOL pw_debug_regs_enabled;
 +static void watch_alias_free_slot( void *alias );
 +
-+static void watch_page_invalidate_range( const void *base, size_t size );
++static void watch_page_invalidate_range( const void *base, size_t size, BOOL decommit );
 +#endif
  static void delete_view( struct file_view *view ) /* [in] View */
  {
 +#ifdef __PROSPERO__
-+    watch_page_invalidate_range( view->base, view->size );
++    if (pw_debug_regs_enabled)
++    {
++        signal_bp_forget( view->base, view->size );
++        watch_page_invalidate_range( view->base, view->size, FALSE );
++    }
 +#endif
      if (!(view->protect & VPROT_SYSTEM)) unmap_area( view->base, view->size );
      set_page_vprot( view->base, view->size, 0 );
      if (view->protect & VPROT_ARM64EC) clear_arm64ec_range( view->base, view->size );
-@@ -2641,9 +2649,16 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image
+@@ -2641,9 +2654,16 @@ static NTSTATUS get_vprot_flags( DWORD protect, unsigned int *vprot, BOOL image
   *
   * Wrapper for mprotect, adds PROT_EXEC if forced by force_exec_prot
   */
@@ -2269,7 +2276,7 @@ index d17e41f..b166119 100644
      {
          TRACE( "forcing exec permission on %p-%p\n", base, (char *)base + size - 1 );
          if (!mprotect( base, size, unix_prot | PROT_EXEC )) return 0;
-@@ -2665,6 +2680,471 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
+@@ -2665,6 +2685,536 @@ static inline int mprotect_exec( void *base, size_t size, int unix_prot )
   * because of such a neighbour are stepped over in virtual_handle_fault, until
   * they run hot beside an inaccessible page (subpage_hot).
   */
@@ -2335,7 +2342,7 @@ index d17e41f..b166119 100644
 +    return FALSE;
 +}
 +
-+static void watch_page_invalidate_range( const void *base, size_t size )
++static void watch_page_invalidate_range( const void *base, size_t size, BOOL decommit )
 +{
 +    const char *start = (const char *)base;
 +    const char *end = start + size;
@@ -2347,11 +2354,19 @@ index d17e41f..b166119 100644
 +        struct watch_page *wp = &watch_pages[i];
 +        if (wp->page >= start && wp->page < end)
 +        {
++            if (wp->alias) watch_alias_free_slot( wp->alias );
++            wp->alias = NULL;
++            /* Keep live watch references across decommit. Rebuild the alias
++             * from the new backing on the first permitted access. */
++            if (decommit && (wp->rw_refs || wp->w_refs || wp->x_refs))
++            {
++                ++i;
++                continue;
++            }
 +            if (wp->rw_refs || wp->w_refs || wp->x_refs)
 +            {
 +                if (watch_page_active_count) watch_page_active_count--;
 +            }
-+            if (wp->alias) watch_alias_free_slot( wp->alias );
 +            watch_pages[i] = watch_pages[--watch_page_count];
 +            continue;
 +        }
@@ -2411,7 +2426,7 @@ index d17e41f..b166119 100644
 +    if (view->protect & VPROT_SYSTEM) return;
 +    if (!(view->protect & SEC_IMAGE) && !is_view_valloc( view )) return;
 +    cur_prot = get_unix_prot( get_host_page_vprot( wp->page ) );
-+    if (cur_prot & PROT_EXEC) return; /* only alias data pages */
++    if (!cur_prot || (cur_prot & PROT_EXEC)) return; /* only alias data pages */
 +    fd = shm_open( SHM_ANON, O_RDWR, 0600 );
 +    if (fd == -1) return;
 +    if (ftruncate( fd, host_page_size ) == -1)
@@ -2465,7 +2480,7 @@ index d17e41f..b166119 100644
 +}
 +
 +static char *xol_pool_base;
-+static unsigned int xol_pool_next;
++static BYTE xol_used[256]; /* first half of a 16 KiB host page, 32 bytes per thread */
 +static unsigned int xol_loop_next;
 +
 +static void ensure_xol_pool_locked( void )
@@ -2527,15 +2542,50 @@ index d17e41f..b166119 100644
 +    return TRUE;
 +}
 +
++/* Promotion, deletion and protection changes share the recursive VM lock.
++ * NtSetContextThread also reaches these functions outside a signal handler. */
++extern void ps5_suspend_guard_enter(void);
++extern void ps5_suspend_guard_leave(void);
++
++void virtual_bp_enter( sigset_t *mask )
++{
++    ps5_suspend_guard_enter();
++    server_enter_uninterrupted_section( &virtual_mutex, mask );
++}
++
++void virtual_bp_leave( sigset_t *mask )
++{
++    server_leave_uninterrupted_section( &virtual_mutex, mask );
++    ps5_suspend_guard_leave();
++}
++
++/* virtual_mutex held. Use Wine's protection cache and reapply all subpage,
++ * write-watch and execute restrictions after the temporary write. */
++BOOL virtual_bp_patch( ULONG64 addr, BYTE value, BYTE *previous )
++{
++    BYTE *ptr = (BYTE *)(uintptr_t)addr;
++    void *page = ROUND_ADDR( ptr, host_page_mask );
++
++    if (!pw_debug_regs_enabled || !find_view( ptr, 1 ) ||
++        !(get_unix_prot( get_page_vprot( ptr ) ) & PROT_EXEC)) return FALSE;
++    if (mprotect( page, host_page_size, PROT_READ | PROT_WRITE | PROT_EXEC ) &&
++        mprotect( page, host_page_size, PROT_READ | PROT_WRITE )) return FALSE;
++    if (previous) *previous = *ptr;
++    *(volatile BYTE *)ptr = value;
++    __sync_synchronize();
++    return !mprotect_range( page, host_page_size, 0, 0 );
++}
++
 +BOOL virtual_watch_page_update( void *old_page, int old_rw, void *new_page, int new_rw )
 +{
 +    char *op = old_page ? ROUND_ADDR( old_page, host_page_mask ) : NULL;
 +    char *np = new_page ? ROUND_ADDR( new_page, host_page_mask ) : NULL;
 +    BOOL ok = TRUE;
 +
-+    if (op == np && old_rw == new_rw) return TRUE;
++    sigset_t mask;
 +
-+    mutex_lock( &virtual_mutex );
++    if (!pw_debug_regs_enabled || (op == np && old_rw == new_rw)) return TRUE;
++    virtual_bp_enter( &mask );
 +    if (op && (old_rw == 1 || old_rw == 2 || old_rw == 3))
 +        watch_page_dec( op, old_rw );
 +    if (np && (new_rw == 1 || new_rw == 2 || new_rw == 3))
@@ -2545,7 +2595,7 @@ index d17e41f..b166119 100644
 +        if (op && find_view( op, 0 )) mprotect_range( op, host_page_size, 0, 0 );
 +        if (np && np != op && find_view( np, 0 )) mprotect_range( np, host_page_size, 0, 0 );
 +    }
-+    mutex_unlock( &virtual_mutex );
++    virtual_bp_leave( &mask );
 +    return ok;
 +}
 +
@@ -2556,18 +2606,25 @@ index d17e41f..b166119 100644
 +    void *ret = NULL;
 +    int need, prot;
 +
-+    if (!watch_page_active_count || err == EXCEPTION_EXECUTE_FAULT) return NULL;
++    if (err == EXCEPTION_EXECUTE_FAULT) return NULL;
 +    page = ROUND_ADDR( addr, host_page_mask );
 +    need = (err == EXCEPTION_WRITE_FAULT) ? PROT_WRITE : PROT_READ;
 +
 +    mutex_lock( &virtual_mutex );
 +    wp = find_watch_page( page );
-+    if (wp && wp->alias && (wp->rw_refs || wp->w_refs))
++    if (wp && (wp->rw_refs || wp->w_refs))
 +    {
 +        BYTE vprot = get_page_vprot( addr );
 +        prot = get_unix_prot( vprot );
 +        if ((prot & need) && !(vprot & (VPROT_GUARD | VPROT_WRITEWATCH)))
-+            ret = wp->alias + ((uintptr_t)addr & host_page_mask);
++        {
++            if (!wp->alias)
++            {
++                watch_page_create_alias( wp );
++                mprotect_range( wp->page, host_page_size, 0, 0 );
++            }
++            if (wp->alias) ret = wp->alias + ((uintptr_t)addr & host_page_mask);
++        }
 +    }
 +    mutex_unlock( &virtual_mutex );
 +    return ret;
@@ -2703,9 +2760,20 @@ index d17e41f..b166119 100644
 +    unsigned int idx;
 +
 +    if (!xol_pool_base) return NULL;
-+    idx = __sync_fetch_and_add( &xol_pool_next, 1 );
-+    if ((idx + 1) * 32 > host_page_size / 2) return NULL;
-+    return xol_pool_base + (idx * 32);
++    for (idx = 0; idx < ARRAY_SIZE(xol_used) && (idx + 1) * 32 <= host_page_size / 2; ++idx)
++        if (!__atomic_test_and_set( &xol_used[idx], __ATOMIC_ACQUIRE ))
++            return xol_pool_base + idx * 32;
++    return NULL;
++}
++
++static void free_xol_slot( struct thread_data *data )
++{
++    if (data->hw_xol_slot)
++    {
++        size_t idx = ((char *)data->hw_xol_slot - xol_pool_base) / 32;
++        data->hw_xol_slot = NULL;
++        __atomic_clear( &xol_used[idx], __ATOMIC_RELEASE );
++    }
 +}
 +
 +void *virtual_alloc_xol_loop_slot( void )
@@ -2720,7 +2788,12 @@ index d17e41f..b166119 100644
 +
 +BOOL virtual_watch_has_exec_page( const void *addr )
 +{
-+    return watch_page_has_exec_range( ROUND_ADDR( addr, host_page_mask ), host_page_size );
++    BOOL active;
++
++    mutex_lock( &virtual_mutex );
++    active = watch_page_has_exec_range( ROUND_ADDR( addr, host_page_mask ), host_page_size );
++    mutex_unlock( &virtual_mutex );
++    return active;
 +}
 +
 +unsigned int virtual_watch_exec_step_inc( const void *addr )
@@ -2729,7 +2802,6 @@ index d17e41f..b166119 100644
 +    struct watch_page *wp;
 +    unsigned int steps = 0;
 +
-+    if (!watch_page_active_count) return 0;
 +    mutex_lock( &virtual_mutex );
 +    wp = find_watch_page( page );
 +    if (wp && wp->x_refs) steps = ++wp->x_steps;
@@ -2741,7 +2813,7 @@ index d17e41f..b166119 100644
  static int get_host_page_unix_prot( const void *addr, const char *start, const char *end, BYTE set, BYTE clear )
  {
      const char *page = ROUND_ADDR( addr, host_page_mask );
-@@ -2674,19 +3154,24 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
+@@ -2674,19 +3224,24 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
      size_t i;
 
      prot = get_unix_prot( (get_host_page_vprot( addr ) & ~clear) | set );
@@ -2777,15 +2849,39 @@ index d17e41f..b166119 100644
      return prot ? prot : PROT_NONE;
  }
 
-@@ -4897,6 +5382,7 @@ void virtual_init(void)
-     size = (char *)address_space_start - (char *)0x10000;
-     if (size && mmap_is_in_reserved_area( (void*)0x10000, size ) == 1)
-         anon_mmap_fixed( (void *)0x10000, size, PROT_READ | PROT_WRITE, 0 );
-+
- }
+@@ -3419,6 +3974,13 @@ static NTSTATUS decommit_pages( struct file_view *view, char *base, size_t size
+     }
 
+ #ifdef __PROSPERO__
++    if (pw_debug_regs_enabled)
++    {
++        signal_bp_forget( base, size );
++        /* Only the interior is remapped. Partial edges still share their backing. */
++        if (host_start < host_end)
++            watch_page_invalidate_range( host_start, host_end - host_start, TRUE );
++    }
+     if (host_start < host_end &&
+         anon_mmap_fixed( host_start, host_end - host_start, PROT_NONE, 0 ) == MAP_FAILED)
+     {
+@@ -4876,6 +5438,7 @@ void virtual_init(void)
+ #endif
 
-@@ -5916,6 +6402,22 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
+ #ifdef __PROSPERO__
++    pw_debug_regs_enabled = pw_wine_vm_env_on( getenv( "PW_DEBUG_REGS" ) );
+     /* Wine patch 1260: read once here, single-threaded, and said once when on */
+     if (pw_wine_vm_env_on( getenv( "PW_PS5_VIRTUAL_LIMIT" ) ))
+     {
+@@ -5400,6 +5963,9 @@ void virtual_free_thread_data( struct thread_data *data )
+
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+     signal_free_thread( teb );
++#ifdef __PROSPERO__
++    if (pw_debug_regs_enabled) free_xol_slot( data );
++#endif
+     list_remove( &data->entry );
+     ptr = teb;
+     if (!is_win64) ptr = (char *)ptr - teb_offset;
+@@ -5916,6 +6482,27 @@ static NTSTATUS grow_thread_stack_to( struct thread_data *data, char *page, stru
  }
 
 
@@ -2799,16 +2895,21 @@ index d17e41f..b166119 100644
 +{
 +    unsigned int i;
 +
-+    for (i = 0; i < ARRAY_SIZE(data->subpage_step); i++)
-+        if (!data->subpage_step[i] || data->subpage_step[i] == page) return i;
-+    return i;
++#ifdef __PROSPERO__
++    if (pw_debug_regs_enabled)
++        for (i = 0; i < ARRAY_SIZE(data->subpage_step); i++)
++            if (!data->subpage_step[i] || data->subpage_step[i] == page) return i;
++#else
++    (void)i;
++#endif
++    return !data->subpage_step[0] || data->subpage_step[0] == page ? 0 : ARRAY_SIZE(data->subpage_step);
 +}
 +
 +
  /***********************************************************************
   *           virtual_handle_fault
   */
-@@ -5926,6 +6428,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -5926,6 +6513,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
      void *addr = (void *)rec->ExceptionInformation[1];
      char *page = ROUND_ADDR( addr, host_page_mask );
      struct thread_stack_info stack_info;
@@ -2816,12 +2917,12 @@ index d17e41f..b166119 100644
      BYTE vprot;
 
      mutex_lock( &virtual_mutex );  /* no need for signal masking inside signal handler */
-@@ -6023,8 +6526,33 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -6023,8 +6611,33 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
      /* A thread can fault again on the host page it is stepping over when another thread
       * protects that page again first (restore_write_access, virtual_subpage_step_done):
       * it is opened again for the same instruction. */
 +#ifdef __PROSPERO__
-+    if (ret == STATUS_ACCESS_VIOLATION && watch_page_ever_used)
++    if (pw_debug_regs_enabled && ret == STATUS_ACCESS_VIOLATION && watch_page_ever_used)
 +    {
 +        int need = err == EXCEPTION_WRITE_FAULT ? PROT_WRITE : err == EXCEPTION_EXECUTE_FAULT ? PROT_EXEC : PROT_READ;
 +        int prot = get_unix_prot( get_page_vprot( addr ) );
@@ -2851,7 +2952,7 @@ index d17e41f..b166119 100644
      {
          /* The page itself allows the access and the host page only refuses it for a
           * neighbour's sake: open the host page for one instruction, and close it
-@@ -6059,7 +6587,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
+@@ -6059,7 +6672,7 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
          }
          else if (!mprotect_exec( page, host_page_size, get_unix_prot( get_host_page_vprot( page ) ) ))
          {
@@ -2860,7 +2961,7 @@ index d17e41f..b166119 100644
              ret = STATUS_SUCCESS;
          }
      }
-@@ -6080,17 +6608,20 @@ report_fault:
+@@ -6080,17 +6693,20 @@ report_fault:
  /***********************************************************************
   *           virtual_subpage_step_done
   *

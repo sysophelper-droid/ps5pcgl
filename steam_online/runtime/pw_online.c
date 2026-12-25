@@ -23,36 +23,63 @@ static void reset(int dir)
     const char *names[]={BASE "ask",BASE "ask.tmp",BASE "answer",BASE "say",TMP};
     for(size_t i=0;i<sizeof(names)/sizeof(names[0]);++i)unlinkat(dir,names[i],0);
 }
-int pw_online_begin(PwOnline *s,const char *prefix)
+static void close_channel(PwOnline *s)
 {
-    if(!s)return -1;
-    *s=(PwOnline){.fd=-1,.pressed=1};
+    if(s->fd>=0){reset(s->fd);close(s->fd);s->fd=-1;}
+}
+static int begin_locked(PwOnline *s,const char *prefix)
+{
+    close_channel(s);
+    s->pressed=1;s->next=s->seen=s->open=s->until=s->offset=0;
+    s->limit=(PwHelperSayLimit){0};
     if(!prefix||*prefix!='/')return -1;
-    int p=open(prefix,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(p<0)return -1;
+    int p=openat(AT_FDCWD,prefix,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(p<0)return -1;
     int c=openat(p,"drive_c",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(p);if(c<0)return -1;
     s->fd=openat(c,"ps5pcgl",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(c);
     if(s->fd<0)return -1;
     reset(s->fd);
-    if(unlinkat(s->fd,"steam-host.ready",0)&&errno!=ENOENT){pw_online_end(s);return -1;}
-    if(make(s->fd,BASE "say","")||make(s->fd,BASE "answer","")){pw_online_end(s);return -1;}
+    if(unlinkat(s->fd,"steam-host.ready",0)&&errno!=ENOENT){close_channel(s);return -1;}
+    if(make(s->fd,BASE "say","")||make(s->fd,BASE "answer","")){close_channel(s);return -1;}
     return 0;
+}
+int pw_online_begin(PwOnline *s,const char *prefix)
+{
+    if(!s)return -1;
+    pthread_mutex_lock(&s->lock);
+    int rc=begin_locked(s,prefix);
+    pthread_mutex_unlock(&s->lock);
+    return rc;
 }
 static size_t read_text(int dir,const char *name,size_t offset,char *text,size_t cap)
 {
     int fd=openat(dir,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW);if(fd<0)return 0;
     struct stat st;ssize_t n=0;
-    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_nlink==1&&st.st_size<=1048576)
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_nlink<=1&&st.st_size<=1048576)
         n=pread(fd,text,cap,(off_t)offset);
     close(fd);return n>0?(size_t)n:0;
 }
-int pw_online_ready(const PwOnline *s,int helper_status)
+static size_t response(PwOnline *s,char *buf,size_t cap)
 {
-    char buf[64];
-    if(!s||s->fd<0||helper_status!=0)return 0;
-    size_t n=read_text(s->fd,"steam-host.ready",0,buf,sizeof(buf));
-    return n==3&&!memcmp(buf,"ok\n",3);
+    if(!s)return 0;
+    pthread_mutex_lock(&s->lock);
+    size_t n=s->fd<0?0:read_text(s->fd,"steam-host.ready",0,buf,cap);
+    pthread_mutex_unlock(&s->lock);
+    return n;
 }
-void pw_online_poll(PwOnline *s,uint64_t now,int both,int (*notify)(const char *))
+int pw_online_ready(PwOnline *s,int helper_status)
+{
+    char buf[4];
+    return !helper_status&&response(s,buf,sizeof(buf))==3&&!memcmp(buf,"ok\n",3);
+}
+int pw_online_error(PwOnline *s)
+{
+    char buf[11];
+    if(response(s,buf,sizeof(buf))!=10||memcmp(buf,"failed ",7)||buf[9]!='\n'||
+       buf[7]<'0'||buf[7]>'1'||buf[8]<'0'||buf[8]>'9')return 0;
+    int code=(buf[7]-'0')*10+buf[8]-'0';
+    return code<=13?code:0;
+}
+static void poll_locked(PwOnline *s,uint64_t now,int both,int (*notify)(const char *))
 {
     if(!s||s->fd<0||!notify)return;
     int edge=both&&!s->pressed;s->pressed=!!both;
@@ -78,7 +105,16 @@ void pw_online_poll(PwOnline *s,uint64_t now,int both,int (*notify)(const char *
         s->open=0;
     }
 }
+void pw_online_poll(PwOnline *s,uint64_t now,int both,int (*notify)(const char *))
+{
+    if(!s||pthread_mutex_trylock(&s->lock))return;
+    poll_locked(s,now,both,notify);
+    pthread_mutex_unlock(&s->lock);
+}
 void pw_online_end(PwOnline *s)
 {
-    if(s&&s->fd>=0){reset(s->fd);close(s->fd);s->fd=-1;}
+    if(!s)return;
+    pthread_mutex_lock(&s->lock);
+    close_channel(s);
+    pthread_mutex_unlock(&s->lock);
 }

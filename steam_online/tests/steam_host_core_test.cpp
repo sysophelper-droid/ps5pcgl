@@ -3,6 +3,7 @@
 // The Steam host's portable core (tools/steam-host/core): the session file it reads at start and the SHA-256 it checks
 // Valve's client DLL with.
 #include "../host/core/shc.h"
+#include "../host/core/client_build.h"
 
 #include <algorithm>
 #include <cassert>
@@ -73,13 +74,6 @@ void TestSession() {
   assert(Parse(full + "persona=invisible\n", &session) && session.persona == SHC_PERSONA_INVISIBLE);
   for (const char* other : {"online", "Invisible", "invisible2", "offline", ""})
     assert(Parse(full + "persona=" + other + "\n", &session) && session.persona == SHC_PERSONA_ONLINE);
-  // The console's network adapters: left unlisted only for adapters=off; listed when the line is missing or names
-  // anything else.
-  assert(Parse(full, &session) && !session.adapters_off);
-  assert(Parse(full + "adapters=off\n", &session) && session.adapters_off);
-  for (const char* other : {"on", "Off", "off2", "kit", ""})
-    assert(Parse(full + "adapters=" + other + "\n", &session) && !session.adapters_off);
-  // The notice that the account is online: only for notice=1; nothing when the line is missing or says anything else.
   assert(Parse(full, &session) && !session.notice);
   assert(Parse(full + "notice=1\n", &session) && session.notice);
   for (const char* other : {"0", "on", "11", "true", ""})
@@ -510,7 +504,7 @@ void TestConnectWait() {
   assert(ShcConnectWaitDone(&wait, 2001) == 1 && !ShcConnectWaitDue(&wait, 99999));
   assert(wait.tries == 5 && wait.refused == 2);
 
-  // A client that keeps refusing: the game starts at the deadline anyway.
+  // Repeated refusals fail the launch at the deadline.
   ShcConnectWaitInit(&wait, 0, 1000);
   for (std::uint64_t now = 0; now < 1000; now += SHC_CONNECT_RETRY_MS) {
     assert(ShcConnectWaitDone(&wait, now) == 0 && ShcConnectWaitDue(&wait, now));
@@ -526,6 +520,29 @@ void TestConnectWait() {
 }  // namespace
 
 int main() {
+  ShcSession hand{};
+  hand.written = 1000;
+  char stamp[64];
+  auto size = ShcAliveStamp(1239, stamp, sizeof stamp);
+  int takeover = ShcAliveFresh(stamp, size, 1240, nullptr);
+  assert(takeover && ShcSessionAccepted(&hand, 1, takeover, 1240));
+  assert(!ShcSessionAccepted(&hand, 0, takeover, 1240));
+  assert(!ShcSessionAccepted(&hand, 1, ShcAliveFresh(stamp, size, 1255, nullptr), 1255));
+  assert(!ShcSessionAccepted(&hand, 1, 0, 1240));
+  ShcConnectWait wait{};
+  uint64_t owned = SHC_LOGIN_MS + SHC_OWNED_MS;
+  ShcConnectWaitInit(&wait, owned, ShcConnectionDeadline(owned));
+  assert(ShcConnectWaitDue(&wait, owned));
+  ShcConnectWaitRecord(&wait, owned, 1);
+  ShcConnectWaitRecord(&wait, owned + SHC_CONNECT_RETRY_MS, 1);
+  assert(ShcConnectWaitDone(&wait, owned + SHC_CONNECT_RETRY_MS) == 1);
+  assert(ShcConnectionDeadline(owned) < SHC_READY_S * 1000);
+  assert(ShcClientAccepted(SHC_CLIENT64, nullptr, 0));
+  assert(ShcClientAccepted(SHC_CLIENT32, SHC_SERVICE, 1));
+  assert(!ShcClientAccepted(SHC_CLIENT32, nullptr, 0));
+  assert(!ShcClientAccepted(SHC_CLIENT32, SHC_CLIENT64, 1));
+  assert(!ShcClientAccepted("86733271337f4da121be79dbf1112373ffe1dc96484e4f5d8882f4bdafe0a8b1", nullptr, 0));
+  assert(!ShcClientAccepted("60af67757a081fd4d63d62f17640abe9c50dca307580768f442df75ce4f12fc8", SHC_SERVICE, 1));
   TestSha256();
   TestSession();
   TestLaunch();

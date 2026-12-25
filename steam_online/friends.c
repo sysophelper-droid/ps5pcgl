@@ -72,7 +72,7 @@ int so_friends_event(SoFriends *f,uint64_t owner,unsigned kind,SteamSlice msg)
     if(kind!=766&&kind!=767)return 0;
     uint64_t flags=0;
     if(msg.size>STEAM_MESSAGE_LIMIT||sr_u64(msg,1,&flags)<0||flags>UINT32_MAX||(kind==767&&flags>1))return SO_FORMAT;
-    /* Publish a whole message or nothing, including on an incomplete full list. */
+    /* Relations are atomic. Independent persona records can be malformed. */
     SoFriends *next=memory_alloc(sizeof(*next));
     if(!next)return SO_LIMIT;
     size_t bytes=offsetof(SoFriends,people)+(kind==767&&!flags?0:f->count)*sizeof(SoFriend);
@@ -82,11 +82,15 @@ int so_friends_event(SoFriends *f,uint64_t owner,unsigned kind,SteamSlice msg)
     while(sr_next(&r)>0){
         if(r.field!=2)continue;
         uint64_t id=0,rel=0;
-        if(++items>2*SO_MAX_FRIENDS||r.wire!=2||sr_u64(r.bytes,1,&id)!=1||!id){rc=SO_FORMAT;break;}
+        if(++items>2*SO_MAX_FRIENDS){rc=SO_LIMIT;break;}
+        if(r.wire!=2||sr_u64(r.bytes,1,&id)!=1||!id){
+            if(kind==766)continue;
+            rc=SO_FORMAT;break;
+        }
         if(kind==767){
             if(sr_u64(r.bytes,2,&rel)<0){rc=SO_FORMAT;break;}
             rc=relation(next,id,rel);
-        }else rc=persona(next,id,(unsigned)flags,r.bytes);
+        }else (void)persona(next,id,(unsigned)flags,r.bytes);
         if(rc)break;
     }
     if(r.error)rc=SO_FORMAT;
@@ -97,8 +101,9 @@ int so_friends_event(SoFriends *f,uint64_t owner,unsigned kind,SteamSlice msg)
     size_t dirty=offsetof(SoFriends,people)+next->count*sizeof(SoFriend);
     steam_secure_zero(next,dirty>bytes?dirty:bytes);memory_free(next);return rc;
 }
-int so_friends_flush(SoFriends *f,SteamNative *s,int invisible)
+int so_friends_flush(SoFriends *f,SteamNative *s,int opted_in,int invisible)
 {
+    if(!opted_in)return 0;
     if(!f||!s||s->steamid!=f->owner||steam_native_ready(s))return SO_AUTH;
     unsigned persona_state=invisible?7:1;
     unsigned char data[1024];SteamWriter w;

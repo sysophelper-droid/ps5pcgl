@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(steam): Directory-confined online files | Pliki Steam online w wybranym katalogu */
+/* Module(steam): Online files in a private directory | Pliki Steam online w wybranym katalogu */
 #include "internal.h"
 
 int so_part(const char *s)
@@ -23,13 +23,15 @@ int so_number(const char *p,uint64_t *out)
 int so_root(const char *trusted)
 {
     if(!trusted||trusted[0]!='/'){errno=EINVAL;return -1;}
-    return open(trusted,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    /* GPU *at shims reconstruct paths from tracked opens. The caller must
+     * guarantee exclusive access to these roots, including their ancestors. */
+    return openat(AT_FDCWD,trusted,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
 }
 int so_dir(int base,const char *path,int create)
 {
     char part[256];
     if(!path||!*path||strlen(path)>=SO_PATH){errno=EINVAL;return -1;}
-    int fd=openat(base,".",O_RDONLY|O_DIRECTORY);
+    int fd=openat(base,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
     while(fd>=0){
         size_t n=strcspn(path,"/");
         if(!n||n>=sizeof(part)){close(fd);errno=EINVAL;return -1;}
@@ -49,7 +51,7 @@ int so_file(int dir,const char *name)
     if(!so_part(name)){errno=EINVAL;return -1;}
     int fd=openat(dir,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW);
     struct stat st;
-    if(fd>=0&&(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink!=1)){
+    if(fd>=0&&(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink>1)){
         close(fd);errno=EINVAL;return -1;
     }
     return fd;
@@ -75,7 +77,7 @@ int so_atomic(int dir,const char *name,const void *data,size_t size)
     char temp[256];struct stat st;
     if(!so_part(name)||snprintf(temp,sizeof(temp),".%s.new",name)>=(int)sizeof(temp))return SO_FORMAT;
     if(!fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)){
-        if(!S_ISREG(st.st_mode)||st.st_nlink!=1)return SO_CONFLICT;
+        if(!S_ISREG(st.st_mode)||st.st_nlink>1)return SO_CONFLICT;
     }else if(errno!=ENOENT)return SO_IO;
     if(so_remove(dir,temp))return SO_IO;
     int fd=openat(dir,temp,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
@@ -117,11 +119,27 @@ int so_hash(int dir,const char *name,char hex[65])
     if(n<0)return SO_IO;
     runtime_sha256_final(&h,digest);runtime_sha256_hex(digest,hex);return 0;
 }
+/* Only open private, content-addressed partials. Recheck the whole digest
+ * before publication, including bytes left by a previous process. */
+int so_partial(int dir,const char *name,uint64_t bytes,uint64_t *have)
+{
+    int fd=openat(dir,name,O_RDWR|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0600);
+    if(fd<0)return -1;
+    struct stat st;
+    if(fstat(fd,&st)||!S_ISREG(st.st_mode)||st.st_nlink>1||st.st_size<0||
+       ((uint64_t)st.st_size>bytes&&ftruncate(fd,0))){
+        close(fd);return -1;
+    }
+    *have=(uint64_t)st.st_size>bytes?0:(uint64_t)st.st_size;
+    return fd;
+}
 int so_range(const char *host,const char *path,uint64_t bytes,int fd,atomic_int *flag,SoProgress progress,void *ctx)
 {
-    for(uint64_t at=0;at<bytes;){
+    off_t start=lseek(fd,0,SEEK_END);
+    if(start<0||(uint64_t)start>bytes)return SO_IO;
+    for(uint64_t at=(uint64_t)start;at<bytes;){
         if(so_stop(flag))return SO_CANCEL;
-        size_t n=bytes-at>(4u<<20)?4u<<20:(size_t)(bytes-at);
+        size_t n=bytes-at>(256u<<10)?256u<<10:(size_t)(bytes-at);
         char header[100];snprintf(header,sizeof(header),"Range: bytes=%" PRIu64 "-%" PRIu64 "\r\n",at,at+n-1);
         int rc=SO_NET;
         for(unsigned tries=0;tries<3&&!so_stop(flag);++tries){

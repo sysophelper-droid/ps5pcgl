@@ -171,7 +171,7 @@ static int acf(int w,uint32_t app,const SoLocal *list,unsigned count,Text *t)
 {
     char name[64],ids[64];snprintf(name,sizeof(name),"appworkshop_%u.acf",app);
     snprintf(ids,sizeof(ids),".ps5pcgl-%u.items",app);
-    uint64_t prior[SO_ITEMS];Merge m={.t=t,.list=list,.count=count,.app=app,.previous=prior};
+    uint64_t prior[2*SO_ITEMS];Merge m={.t=t,.list=list,.count=count,.app=app,.previous=prior};
     for(unsigned i=0;i<count;++i)m.bytes+=list[i].bytes;
     int fd=so_file(w,ids);
     if(fd>=0){
@@ -198,7 +198,16 @@ static int acf(int w,uint32_t app,const SoLocal *list,unsigned count,Text *t)
         entries(&m);print(t,"}\n\"WorkshopItemDetails\" {}\n}\n");
     }else return SO_CONFLICT;
     if(t->error)return t->error;
-    if(so_atomic(w,name,t->buf,t->len))return SO_IO;
+    /* A cut on either side of the ACF rename must leave every published
+     * entry in the ownership file. Only shrink it after publication. */
+    unsigned used=m.previous_count;
+    for(unsigned i=0;i<count;++i){
+        unsigned j=0;while(j<used&&prior[j]!=list[i].id)++j;
+        if(j<used)continue;
+        if(used==2*SO_ITEMS)return SO_LIMIT;
+        prior[used++]=list[i].id;
+    }
+    if(so_atomic(w,ids,prior,used*sizeof(*prior))||so_atomic(w,name,t->buf,t->len))return SO_IO;
     for(unsigned i=0;i<count;++i)prior[i]=list[i].id;
     return so_atomic(w,ids,prior,count*sizeof(*prior));
 }

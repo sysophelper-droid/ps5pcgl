@@ -100,12 +100,12 @@ int so_plan(RuntimeLaunchSpec *s,const SoLaunch *l)
     if(ceg&&(l->social.join_friend||l->social.count))return SO_CONFLICT;
     char program[RUNTIME_ENV_SIZE],ready[RUNTIME_ENV_SIZE];
     if(snprintf(program,sizeof(program),"PW_HELPER=Z:%s/client/%s",l->parent,ceg?"steam-ceg.exe":"steam.exe")>=(int)sizeof(program))return SO_LIMIT;
-    snprintf(ready,sizeof(ready),"PW_HELPER_READY=%d:ps5pcgl/steam-host.ready",ceg?120:60);
+    snprintf(ready,sizeof(ready),"PW_HELPER_READY=%d:ps5pcgl/steam-host.ready",ceg?120:SHC_READY_S);
     RuntimeLaunchSpec copy=*s;int rc;
     for(unsigned i=0;i<copy.env_count;++i)
-        if(!strcmp(copy.env[i],"PW_SMALL_SECTIONS=1"))return SO_CONFLICT;
+        if(!strcmp(copy.env[i],"PW_SMALL_SECTIONS=1")||(!ceg&&prospero_env_same_name(copy.env[i],"PW_DEBUG_REGS=1")))return SO_CONFLICT;
     if((rc=env(&copy,"PW_CHILDREN=1"))||(rc=env(&copy,program))||(rc=env(&copy,ready))||
-       (rc=env(&copy,"PW_REAL_NETTABLES=1")))return rc;
+       (rc=env(&copy,"PW_REAL_NETTABLES=1"))||(ceg&&(rc=env(&copy,"PW_DEBUG_REGS=1"))))return rc;
     if(prospero_env_list_check(copy.env,copy.env_count,copy.show_fps,NULL))return SO_FORMAT;
     *s=copy;return 0;
 }
@@ -130,7 +130,9 @@ int so_cleanup(const char *prefix,const char *parent,uint64_t preserve_owner)
         "online-session.next.alive.tmp","online-launch.txt",".online-launch.txt.new","steam-host.ready",
         "steam-host.ready.tmp","steam-host.ready.say","steam-host.ready.ask","steam-host.ready.ask.tmp",
         "steam-host.ready.answer",".steam-host.ready.answer.new"};
-    int p=so_root(prefix),r=so_root(parent),rc=r<0&&errno!=ENOENT?SO_IO:0,keep=0;
+    int p=so_root(prefix),rc=p<0&&errno!=ENOENT?SO_IO:0,keep=0;
+    int r=so_root(parent);
+    if(r<0&&errno!=ENOENT)rc=SO_IO;
     if(p>=0){
         int d=so_dir(p,SO_SESSION,0);
         if(d>=0){
@@ -141,7 +143,7 @@ int so_cleanup(const char *prefix,const char *parent,uint64_t preserve_owner)
         }else if(errno!=ENOENT)rc=SO_IO;
         if(!keep&&remove_in(p,"drive_c/users/prospero/AppData/Local/Steam","local.vdf"))rc=SO_IO;
         close(p);
-    }else rc=SO_IO;
+    }
     if(r>=0){
         /* Shared Valve cache never supplies a different game's sign-in. */
         if(remove_in(r,"client/config","loginusers.vdf"))rc=SO_IO;
@@ -231,7 +233,7 @@ static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
     strcpy(rel,path);for(char *c=rel;*c;++c)if(*c=='\\')*c='/';
     if(*rel=='/')return SO_FORMAT;
     if(file){char *slash=strrchr(rel,'/');if(slash)*slash=0;else rel[0]=0;}
-    int d=*rel?so_dir(root,rel,0):dup(root);
+    int d=*rel?so_dir(root,rel,0):openat(root,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
     if(d<0)return SO_IO;
     const char *name="steam_appid.txt",*mark=".ps5pcgl-online-appid";
     char value[24],buf[32];int n=snprintf(value,sizeof(value),"%u\n",app);
@@ -305,15 +307,27 @@ int so_prepare_tile(uint64_t owner,const SoLaunch *l,RuntimeLaunchSpec *spec)
     if((rc=so_cleanup(l->prefix,l->parent,owner))||(rc=so_client_check(l->parent,&client)))return rc;
     int p=so_root(l->prefix);if(p<0)return SO_IO;
     int d=so_dir(p,SO_SESSION,0);close(p);if(d<0)return SO_AUTH;
-    int f=so_file(d,"online-session.txt");close(d);if(f<0)return SO_AUTH;
+    int f=so_file(d,"online-session.txt");if(f<0){close(d);return SO_AUTH;}
     char text[12288];ssize_t n=read(f,text,sizeof(text));close(f);
     ShcSession hand={0};uint64_t id=0;int ceg=l->options.mode==SO_CEG;
     int ok=n>0&&n<(ssize_t)sizeof(text)&&ShcParseSession(text,(size_t)n,&hand)&&hand.keep&&
         hand.app_id==spec->appid&&hand.steam_id==owner&&!steam_native_token_identity(hand.token,&id)&&id==owner&&
         !strcmp(hand.client_sha256,ceg?client.dll32:client.dll64)&&(!ceg||!strcmp(hand.service_sha256,client.service))&&
         hand.invites==(int)l->options.invites&&hand.persona==(l->options.invisible?7u:1u)&&
-        hand.notice==!!l->options.notice&&hand.polish==!!l->options.polish;
+        hand.notice==!!l->options.notice;
+    /* Only the two-byte display language may change on a kept handoff. */
+    if(ok&&hand.polish!=!!l->options.polish){
+        text[n]=0;
+        char *lang=strstr(text,"\nlang=");
+        if(!lang||strncmp(lang+6,hand.polish?"pl\n":"en\n",3))ok=0;
+        else{
+            memcpy(lang+6,l->options.polish?"pl":"en",2);
+            rc=so_atomic(d,"online-session.txt",text,(size_t)n);
+        }
+    }
+    close(d);
     steam_secure_zero(text,sizeof(text));ShcWipeSession(&hand);
+    if(rc)return rc;
     if(!ok)return so_cleanup(l->prefix,l->parent,0)?SO_IO:SO_AUTH;
     p=so_root(l->prefix);int r=so_root(l->parent);
     rc=p>=0&&r>=0?library(p,r,l,&copy):SO_IO;

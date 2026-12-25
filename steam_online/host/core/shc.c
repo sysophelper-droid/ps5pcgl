@@ -86,7 +86,6 @@ int ShcParseSession(const char* text, size_t n, ShcSession* session) {
       else if (Key(line, eq, "chain")) session->chain = Is(value, vn, "1");
       else if (Key(line, eq, "invites")) session->invites = Invites(value, vn);
       else if (Key(line, eq, "persona")) session->persona = Is(value, vn, "invisible") ? SHC_PERSONA_INVISIBLE : SHC_PERSONA_ONLINE;
-      else if (Key(line, eq, "adapters")) session->adapters_off = Is(value, vn, "off");
       else if (Key(line, eq, "notice")) session->notice = Is(value, vn, "1");
       else if (Key(line, eq, "client_sha256") && vn == 64 && LowerHex(value, vn)) Copy(session->client_sha256, sizeof session->client_sha256, value, vn);
       else if (Key(line, eq, "service_sha256") && vn == 64 && LowerHex(value, vn)) Copy(session->service_sha256, sizeof session->service_sha256, value, vn);
@@ -100,6 +99,10 @@ int ShcSessionFresh(const ShcSession* session, int64_t now) {
   if (session->keep) return 1;
   return now > 0 && session->written && session->written <= (uint64_t)now + 5 &&
          session->written <= INT64_MAX && (uint64_t)now <= session->written + 180;
+}
+
+int ShcSessionAccepted(const ShcSession* session, int parsed, int taken_over, int64_t now) {
+  return parsed && (taken_over || ShcSessionFresh(session, now));
 }
 
 void ShcWipeSession(ShcSession* session) {

@@ -8,9 +8,7 @@
  * keeps the client's callbacks running. The game's own steam_api then finds a running Steam, as on a PC.
  *
  * It never starts the game, never changes Valve's files and never writes the token anywhere. Valve's client DLL is
- * used only when its SHA-256 is the one Playden recorded when it installed the client (the session file carries it):
- * the folder is open to everyone. Playden installs Valve's current client, so the calls below go through positions
- * that a newer build may have moved; the launcher records the version.
+ * used only when its SHA-256 matches both the compiled ABI pin and the handoff.
  *
  * Files, all in the game's bottle:
  *   C:\ps5pcgl\online-session.txt  read once, then deleted unless it says keep=1 (runtime/online_session.h); with
@@ -31,6 +29,7 @@
 #include <stdint.h>
 
 #include "shc.h"
+#include "client_build.h"
 
 #define kClientDll L"steamclient64.dll"
 
@@ -195,6 +194,7 @@ static void DropNextSession(void);
 
 /* A failure the game should not wait for: say so and leave cleanly. A crash here would end the game with it. Nothing
  * is left for a next program. */
+/* Only two-digit stage constants cross the title boundary. */
 static void Fail(const char* reason) {
   ShcWipeSession(&g_session);
   Line line = {{0}, 0};
@@ -309,7 +309,7 @@ static int ReadSession(void) {
   CloseHandle(file);
   parsed = ShcParseSession(text, read, &g_session);
   after = ShcSessionAfterRead(&g_session, taken_over);
-  parsed = parsed && ShcSessionFresh(&g_session, UnixNow());
+  parsed = ShcSessionAccepted(&g_session, parsed, taken_over, UnixNow());
   if (!parsed) after = SHC_SESSION_DELETE;
   memset(text, 0, sizeof text);
   if (taken_over) {
@@ -395,7 +395,7 @@ static int ClientIsInstalled(const WCHAR* path, HANDLE* held) {
   } while (read);
   ShcSha256Final(&hash, digest);
   ShcHex(digest, hex);
-  if (g_session.client_sha256[0] && ShcTextEqual(hex, g_session.client_sha256)) { *held = file; return 1; }
+  if (ShcClientAccepted(hex, NULL, 0) && ShcTextEqual(hex, g_session.client_sha256)) { *held = file; return 1; }
   CloseHandle(file);
   {
     Line line = {{0}, 0};
@@ -431,15 +431,13 @@ static void SetNumber(HANDLE root, const WCHAR* key, const WCHAR* name, DWORD va
 static void WriteRegistry(void) {
   static const WCHAR kSteam[] = L"Software\\Valve\\Steam";
   static const WCHAR kActive[] = L"Software\\Valve\\Steam\\ActiveProcess";
-  static WCHAR path[600], account[160];
+  static WCHAR path[600];
   if (Join(path, 600, g_dir, L"\\steamclient.dll")) SetText(HKEY_CURRENT_USER, kActive, L"SteamClientDll", path);
   if (Join(path, 600, g_dir, L"\\steamclient64.dll")) SetText(HKEY_CURRENT_USER, kActive, L"SteamClientDll64", path);
   SetNumber(HKEY_CURRENT_USER, kActive, L"pid", GetCurrentProcessId());
   SetText(HKEY_CURRENT_USER, kActive, L"Universe", L"Public");
   SetText(HKEY_CURRENT_USER, kSteam, L"SteamPath", g_dir);
   if (Join(path, 600, g_dir, L"\\steam.exe")) SetText(HKEY_CURRENT_USER, kSteam, L"SteamExe", path);
-  Widen(account, 160, g_session.account);
-  SetText(HKEY_CURRENT_USER, kSteam, L"AutoLoginUser", account);
   SetText(HKEY_LOCAL_MACHINE, kSteam, L"InstallPath", g_dir);
   SetNumber(HKEY_LOCAL_MACHINE, kSteam, L"SteamPID", GetCurrentProcessId());
   SetText(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Valve\\Steam", L"InstallPath", g_dir);
@@ -469,10 +467,6 @@ static void SetEnvironment(void) {
   SetEnvironmentVariableW(L"STEAM_ENABLE_SHADER_CACHE_MANAGEMENT", L"0");
 }
 
-/* The client's private interfaces, called by position (pointer-sized slots), as in build 1788652215 and 1792618285, with the
- * arguments that build's IClientUser proxies serialize: SetLoginToken(token, account name),
- * SetAccountNameForCachedCredentialLogin(account name, bool), BIsSubscribedApp(app id) -> bool. A missing argument is
- * whatever its register holds. */
 typedef struct {
   int user;
   int id;
@@ -480,33 +474,10 @@ typedef struct {
   int size;
 } CallbackMessage;
 
-enum {
-  kEngineCreateGlobalUser = 0x10 / 8,
-  kEngineGetUser = 0x40 / 8,
-  kEngineGetFriends = 0x68 / 8,
-  kEngineGetUtils = 0x70 / 8, /* GetIClientUtils(pipe) */
-  kEngineGetSharedConnection = 0x228 / 8, /* GetIClientSharedConnection(user, pipe) */
-  kSharedAllocate = 0x00 / 8,             /* AllocateSharedConnection() -> handle */
-  kSharedSendMessage = 0x10 / 8,          /* SendMessage(handle, bytes, size) -> bool */
-  kUtilsSetAppIDForCurrentPipe = 0x90 / 8, /* (app ID, track the process: bool) */
-  kUtilsGetAppID = 0x98 / 8,
-  kUserLogOn = 0x08 / 8,
-  kUserLogOff = 0x18 / 8,
-  kUserLoggedOn = 0x20 / 8,
-  kUserSetLanguage = 0x160 / 8,
-  kUserHasCachedCredentials = 0x188 / 8,
-  kUserSetAccountNameForCachedCredentialLogin = 0x190 / 8,
-  kUserSetLoginToken = 0x1c0 / 8,
-  kUserIsSubscribedApp = 0x5a8 / 8,
-  kFriendsSetPersonaState = 0x28 / 8,
-  /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215
-   * and 1792618285. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
-   * picks Join, so the running game gets GameLobbyJoinRequested_t; not yet seen doing that. */
-  kFriendsNotifyLobbyJoinRequested = 0x610 / 8,
-};
-
 /* Valve's public interfaces, by the Steamworks SDK's headers: their layout is fixed for each version name. */
 enum {
+  kClientGetApps = 15,            /* SteamClient023::GetISteamApps */
+  kAppsIsSubscribedApp = 6,       /* STEAMAPPS_INTERFACE_VERSION009::BIsSubscribedApp */
   kClientCreateSteamPipe = 0,      /* ISteamClient (SteamClient017 to 023): CreateSteamPipe() -> pipe */
   kClientReleaseSteamPipe = 1,     /* BReleaseSteamPipe(pipe) -> bool */
   kClientConnectToGlobalUser = 2,  /* ConnectToGlobalUser(pipe) -> user, 0 when refused */
@@ -552,6 +523,7 @@ static void* g_friends;        /* the client's own IClientFriends */
 static void* g_public_friends; /* ISteamFriends, SteamFriends017 */
 static void* g_matchmaking;    /* ISteamMatchmaking, SteamMatchMaking009 */
 static void* g_user_stats;     /* ISteamUserStats, STEAMUSERSTATS_INTERFACE_VERSION012 */
+static void* g_apps;
 static void* g_public_client;  /* ISteamClient, for the connection test before the game starts */
 static int g_pipe;
 static BOOL (*g_get_callback)(int, CallbackMessage*, int*);
@@ -586,26 +558,14 @@ static int WaitLoggedOn(uint64_t deadline) {
  * Steam and connect half-way later (TF2 then crashed). Wait for the client to know the app is owned, until `deadline`
  * (GetTickCount64). It took about 2.5 s on the console; an account that doesn't own the app (or a game it only borrows)
  * may never say so, so the wait is short. Returns the milliseconds it took, or -1. */
-enum {
-  kOwnedWaitMs = 10000,     /* after the sign-in */
-  kConnectWaitMs = 15000,   /* after that, for the client to take the game's connection (WaitGameConnection) */
-  kConnectDeadlineMs = 40000, /* from the host's start: no new test after this, so a slow Steam call still ends well
-                               * inside the title's 60 s */
-  kOwnedDeadlineMs = 50000, /* from the host's start: the title waits 60 s from starting the second process */
-};
-
-/* Both sign-in attempts end within the title's wait, from the host's start: the client's saved sign-in gets the first
- * 20 s, the token what is left of 45 s. A sign-in that ended after the game started would connect it half-way. */
-enum {
-  kCachedSignInDeadlineMs = 20000,
-  kSignInDeadlineMs = 45000,
-};
+enum { kCachedSignInDeadlineMs = 20000 };
+_Static_assert(SHC_LOGIN_MS + SHC_OWNED_MS + SHC_CONNECT_MS < SHC_READY_S * 1000, "helper timeout");
 
 static int64_t WaitOwned(uint32_t app_id, uint64_t deadline) {
   const uint64_t start = GetTickCount64();
   while (GetTickCount64() < deadline) {
     Pump();
-    if ((uint8_t)(uintptr_t)CALL1(g_user, kUserIsSubscribedApp, (uintptr_t)app_id)) return (int64_t)(GetTickCount64() - start);
+    if ((uint8_t)(uintptr_t)CALL1(g_apps, kAppsIsSubscribedApp, (uintptr_t)app_id)) return (int64_t)(GetTickCount64() - start);
     SleepEx(50, 1);
   }
   return -1;
@@ -1115,7 +1075,7 @@ static void HandleCallback(const CallbackMessage* message) {
  * (achievements' display names). Matchmaking only for a Play that asked for a join or invites, or a game whose Game
  * invites isn't Off; friends also for the online notice (notice=1); user stats for every game. */
 static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_handle) {
-  static const char* const kVersions[] = {"SteamClient023", "SteamClient021", "SteamClient020", "SteamClient017"};
+  static const char* const kVersions[] = {"SteamClient023"};
   void* client = 0;
   void* utils;
   int error = 0;
@@ -1137,6 +1097,7 @@ static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_
     return;
   }
   g_public_client = client;
+  g_apps = CALL3(client, kClientGetApps, (intptr_t)user_handle, (intptr_t)g_pipe, "STEAMAPPS_INTERFACE_VERSION009");
   if (lobbies || g_session.notice)
     g_public_friends = CALL3(client, kClientGetFriends, (intptr_t)user_handle, (intptr_t)g_pipe, "SteamFriends017");
   if (lobbies)
@@ -1161,13 +1122,6 @@ static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_
            (uint64_t)(uint8_t)(uintptr_t)CALL0(g_user_stats, kRequestCurrentStats));
 }
 
-/* Valve's client does a game's peer-to-peer (ISteamNetworking: Portal 2's co-op) itself, here, and it finds no way to
- * reach the other player without the console's network adapters. iphlpapi lists them through nsiproxy's \\.\Nsi
- * device, which only the runtime kit's hosted mode serves on the console: a 64-bit game hosts it (prospero-win patch
- * 1003), a 32-bit game can't, and this second process of the title gets nothing. So the host serves it, before the
- * client loads, the same way: a game that also hosts it finds the device there and uses this one. Not for a game set
- * to go without its network adapters (adapters=off). An older kit without the hosted mode, or a failure, is logged and
- * the start goes on as before. */
 /* The online notice (notice=1): once the game may start, the account's name as Valve's client has it (the session's
  * account name when it has none) and how friends see it, through the title's messages file, which the title shows once
  * the game runs. A title without that file shows nothing. The name never goes into the log. */
@@ -1183,24 +1137,6 @@ static void TellOnline(void) {
   ShcOnlineText(Persona(), from_client ? name : NULL, text, sizeof text);
   Say(text);
   Log(from_client ? "notice: online, with the client's name for the account" : "notice: online, with the account name");
-}
-
-static void HostNetworkAdapters(void) {
-  HANDLE kernel;
-  long (*host_start)(const WCHAR* driver, DWORD timeout_ms) = 0;
-  if (g_session.adapters_off) {
-    Log("adapters: not listed, the game is set to go without them");
-    return;
-  }
-  /* ntoskrnl.exe reads the mode once, as it loads. */
-  SetEnvironmentVariableW(L"WINE_NTOSKRNL_HOSTED", L"nsiproxy");
-  kernel = LoadLibraryW(L"ntoskrnl.exe");
-  if (kernel) host_start = (long (*)(const WCHAR*, DWORD))GetProcAddress(kernel, "wine_ntoskrnl_host_start");
-  if (!host_start)
-    Log("adapters: the runtime kit has no hosted drivers; peer-to-peer may not connect");
-  else
-    LogValue("adapters: nsiproxy hosted for the client, status=", (uint64_t)(uint32_t)host_start(L"nsiproxy", 0));
-  SetEnvironmentVariableW(L"WINE_NTOSKRNL_HOSTED", 0);
 }
 
 /* A connection like the one the game's Steam library makes as it starts (SteamAPI_Init: a pipe, then the account's
@@ -1286,18 +1222,16 @@ void WINAPI Entry(void) {
   }
 
   TakeLaunchRequest();
-  if (!ReadSession()) Fail("no Steam session");
-  LogValue("session: app=", g_session.app_id);
+  if (!ReadSession()) Fail("01");
   ShcLanguage(g_session.polish);
-  if (!Join(client_path, 600, g_dir, L"\\" kClientDll)) Fail("path too long");
+  if (!Join(client_path, 600, g_dir, L"\\" kClientDll)) Fail("02");
   if (!ClientIsInstalled(client_path, &held)) {
     ShcWipeSession(&g_session);
-    Fail("Valve's client files changed since installation");
+    Fail("03");
   }
 
   SetEnvironment();
   WriteRegistry();
-  HostNetworkAdapters();
   SetCurrentDirectoryW(g_dir);
   SetDllDirectoryW(g_dir);
   client = LoadLibraryW(client_path);
@@ -1305,7 +1239,7 @@ void WINAPI Entry(void) {
   if (!client) {
     LogValue("client: cannot load steamclient64.dll, error=", GetLastError());
     ShcWipeSession(&g_session);
-    Fail("Valve's client did not load");
+    Fail("04");
   }
   create = (CreateInterface)GetProcAddress(client, "CreateInterface");
   g_get_callback = (BOOL (*)(int, CallbackMessage*, int*))GetProcAddress(client, "Steam_BGetCallback");
@@ -1314,18 +1248,18 @@ void WINAPI Entry(void) {
   if (!engine || !g_get_callback || !g_free_callback) {
     LogValue("client: no engine interface, error=", (uint64_t)(unsigned)error);
     ShcWipeSession(&g_session);
-    Fail("Valve's client has no engine interface");
+    Fail("05");
   }
   user_handle = (int)(intptr_t)CALL1(engine, kEngineCreateGlobalUser, &g_pipe);
   if (!user_handle || !g_pipe) {
     ShcWipeSession(&g_session);
-    Fail("Valve's client made no user");
+    Fail("06");
   }
   g_user = CALL2(engine, kEngineGetUser, (intptr_t)user_handle, (intptr_t)g_pipe);
   g_friends = CALL2(engine, kEngineGetFriends, (intptr_t)user_handle, (intptr_t)g_pipe);
   if (!g_user) {
     ShcWipeSession(&g_session);
-    Fail("Valve's client has no user interface");
+    Fail("07");
   }
   LogValue("client: global user pipe=", (uint64_t)(unsigned)g_pipe);
   Step("Steam: client loaded");
@@ -1339,17 +1273,17 @@ void WINAPI Entry(void) {
   Log(cached ? "logon: with the client's saved sign-in" : "logon: with the session's token");
   Step("Steam: signing in");
   CALL1(g_user, kUserLogOn, (uintptr_t)g_session.steam_id);
-  logged_on = WaitLoggedOn(started + (cached ? kCachedSignInDeadlineMs : kSignInDeadlineMs));
+  logged_on = WaitLoggedOn(started + (cached ? kCachedSignInDeadlineMs : SHC_LOGIN_MS));
   if (!logged_on && cached) {
     Log("logon: the saved sign-in did not work, trying the token");
     CALL2(g_user, kUserSetLoginToken, g_session.token, g_session.account);
     CALL1(g_user, kUserLogOn, (uintptr_t)g_session.steam_id);
-    logged_on = WaitLoggedOn(started + kSignInDeadlineMs);
+    logged_on = WaitLoggedOn(started + SHC_LOGIN_MS);
   }
   memset(g_session.token, 0, sizeof g_session.token);
   if (!logged_on) {
     CALL0(g_user, kUserLogOff);
-    Fail("sign-in timed out");
+    Fail("08");
   }
   Log("logon: signed in");
   Step("Steam: signed in");
@@ -1361,21 +1295,19 @@ void WINAPI Entry(void) {
   WriteRegistry();
   OpenPublicInterfaces(create, engine, user_handle);
   if (g_session.app_id) {
-    uint64_t deadline = GetTickCount64() + kOwnedWaitMs;
-    if (deadline > started + kOwnedDeadlineMs) deadline = started + kOwnedDeadlineMs;
-    LogValue("ownership: waiting up to 10 s for the client to know this account owns app=", g_session.app_id);
+    if (!g_apps) Fail("05");
+    uint64_t deadline = GetTickCount64() + SHC_OWNED_MS;
     const int64_t waited = WaitOwned(g_session.app_id, deadline);
     if (waited >= 0) {
       LogValue("ownership: the client knows the app is owned after ms=", (uint64_t)waited);
       Step("Steam: game owned");
     } else {
-      Fail("ownership not confirmed");
+      Fail("09");
     }
   }
   {
-    uint64_t deadline = GetTickCount64() + kConnectWaitMs;
-    if (deadline > started + kConnectDeadlineMs) deadline = started + kConnectDeadlineMs;
-    if (!WaitGameConnection(deadline)) Fail("Steam client not ready");
+    uint64_t deadline = ShcConnectionDeadline(GetTickCount64());
+    if (!WaitGameConnection(deadline)) Fail("10");
   }
   Ready("ok");
   Step("Steam: ready");

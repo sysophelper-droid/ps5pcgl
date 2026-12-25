@@ -6,8 +6,8 @@
 static int depot(void *ctx,int event,const SteamVdfNode *n)
 {
     if(event==STEAM_VDF_VALUE&&n->depth==2&&steam_vdf_key(n->path[1],"depots")&&steam_vdf_key(n->key,"workshopdepot")){
-        uint64_t d;if(n->truncated||so_number(n->value,&d)||!d||d>UINT32_MAX)return -1;
-        *(uint32_t *)ctx=(uint32_t)d;
+        uint64_t d;if(n->truncated||so_number(n->value,&d)||d>UINT32_MAX)return -1;
+        if(d)*(uint32_t *)ctx=(uint32_t)d;
     }
     return 0;
 }
@@ -37,12 +37,14 @@ static int detail(SoSubscriptions *list,SteamSlice msg)
 int so_page(SoSubscriptions *list,SteamSlice msg)
 {
     uint64_t total=0;unsigned got=0;
-    if(!list||msg.size>STEAM_MESSAGE_LIMIT||sr_u64(msg,1,&total)!=1||total>UINT32_MAX)return SO_FORMAT;
+    if(!list||msg.size>STEAM_MESSAGE_LIMIT)return SO_FORMAT;
+    int present=sr_u64(msg,1,&total);
+    if(present<0||total>UINT32_MAX)return SO_FORMAT;
     if(list->pages&&total!=list->total)list->complete=0;
     if(total>list->total)list->total=(unsigned)total;
     SteamReader r;sr_init(&r,msg);
     while(sr_next(&r)>0)if(r.field==3){
-        if(++got>100||r.wire!=2)return SO_FORMAT;
+        if(!present||++got>100||r.wire!=2)return SO_FORMAT;
         if(detail(list,r.bytes))list->complete=0;
     }
     if(r.error)return SO_FORMAT;

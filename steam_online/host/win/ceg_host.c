@@ -21,6 +21,7 @@
 #include <stdint.h>
 
 #include "shc.h"
+#include "client_build.h"
 
 #define kClientDll L"steamclient.dll"
 #define kServiceDll L"bin\\SteamService.dll"
@@ -201,6 +202,7 @@ static void Ready(const char* status) {
 
 static void DropNextSession(void);
 
+/* Only two-digit stage constants cross the title boundary. */
 static void Fail(const char* reason) {
   Line l = {{0}, 0};
   ShcWipeSession(&g_session);
@@ -208,8 +210,6 @@ static void Fail(const char* reason) {
   Put(&l, "failed ");
   Put(&l, reason);
   l.text[l.n] = 0;
-  Log(l.text);
-  Step(l.text);
   Ready(l.text);
   ExitProcess(0);
 }
@@ -310,7 +310,7 @@ static int ReadSession(void) {
   CloseHandle(file);
   ok = ShcParseSession(text, read, &g_session);
   after = ShcSessionAfterRead(&g_session, taken_over);
-  ok = ok && ShcSessionFresh(&g_session, UnixNow());
+  ok = ShcSessionAccepted(&g_session, ok, taken_over, UnixNow());
   if (!ok) after = SHC_SESSION_DELETE;
   memset(text, 0, sizeof text);
   if (taken_over) {
@@ -427,7 +427,7 @@ static void SetEnvironment(void) {
 static void WriteRegistry(void) {
   static const WCHAR kSteam[] = L"Software\\Valve\\Steam";
   static const WCHAR kActive[] = L"Software\\Valve\\Steam\\ActiveProcess";
-  static WCHAR path[600], acct[160];
+  static WCHAR path[600];
   if (Join(path, 600, g_dir, L"\\steamclient.dll")) SetRegText(HKEY_CURRENT_USER, kActive, L"SteamClientDll", path);
   if (Join(path, 600, g_dir, L"\\steamclient64.dll"))
     SetRegText(HKEY_CURRENT_USER, kActive, L"SteamClientDll64", path);
@@ -435,8 +435,6 @@ static void WriteRegistry(void) {
   SetRegText(HKEY_CURRENT_USER, kActive, L"Universe", L"Public");
   SetRegText(HKEY_CURRENT_USER, kSteam, L"SteamPath", g_dir);
   if (Join(path, 600, g_dir, L"\\steam-ceg.exe")) SetRegText(HKEY_CURRENT_USER, kSteam, L"SteamExe", path);
-  Widen(acct, 160, g_session.account);
-  SetRegText(HKEY_CURRENT_USER, kSteam, L"AutoLoginUser", acct);
   SetRegText(HKEY_LOCAL_MACHINE, kSteam, L"InstallPath", g_dir);
   SetRegDword(HKEY_LOCAL_MACHINE, kSteam, L"SteamPID", GetCurrentProcessId());
   SetRegText(HKEY_LOCAL_MACHINE, L"Software\\WOW6432Node\\Valve\\Steam", L"InstallPath", g_dir);
@@ -548,15 +546,6 @@ typedef struct {
 } CallbackMessage;
 
 enum {
-  kEngineCreateGlobalUser = 2,
-  kEngineGetUser = 8,
-
-  kUserLogOn = 1,
-  kUserLogOff = 3,
-  kUserLoggedOn = 4,
-  kUserSetLoginToken = 56,
-  kUserRequestCustomBinaries = 71,
-
   kCbDrmDownloadFinished = 1020025, /* 0xf9079 */
 };
 
@@ -620,16 +609,16 @@ void WINAPI Entry(void) {
     Emit(&l);
   }
 
-  if (!ReadSession()) Fail("no Steam session");
-  LogValue("session: app=", g_session.app_id);
+  if (!ReadSession()) Fail("01");
 
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll) || !Join(service_path, 600, g_dir, L"\\" kServiceDll))
-    Fail("path too long");
-  if (!FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
+    Fail("02");
+  if (!ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
+      !FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
       !FileMatchesSha256(service_path, g_session.service_sha256, &service_hold)) {
     if (client_hold != INVALID_HANDLE) CloseHandle(client_hold);
     if (service_hold != INVALID_HANDLE) CloseHandle(service_hold);
-    Fail("Valve's client files changed since installation");
+    Fail("03");
   }
 
   SetEnvironment();
@@ -643,7 +632,7 @@ void WINAPI Entry(void) {
   if (!svc) {
     CloseHandle(client_hold);
     LogValue("service: cannot load SteamService.dll, error=", GetLastError());
-    Fail("Valve's Steam service did not load");
+    Fail("13");
   }
   {
     typedef void* (__cdecl* StartFn)(const char*);
@@ -664,7 +653,7 @@ void WINAPI Entry(void) {
   CloseHandle(client_hold);
   if (!client) {
     LogValue("client: cannot load steamclient.dll, error=", GetLastError());
-    Fail("Valve's client did not load");
+    Fail("04");
   }
   {
     typedef void* (__cdecl* CreateIfaceFn)(const char*, int*);
@@ -676,17 +665,17 @@ void WINAPI Entry(void) {
     engine = create ? create("CLIENTENGINE_INTERFACE_VERSION005", &err) : 0;
     if (!engine || !g_get_cb || !g_free_cb) {
       ShcWipeSession(&g_session);
-      Fail("Valve's client has no engine interface");
+      Fail("05");
     }
     user_handle = ((CreateGlobalFn)Slot(engine, kEngineCreateGlobalUser))(engine, &g_pipe);
     if (!user_handle || !g_pipe) {
       ShcWipeSession(&g_session);
-      Fail("Valve's client made no user");
+      Fail("06");
     }
     user = ((GetIfaceFn)Slot(engine, kEngineGetUser))(engine, user_handle, g_pipe);
     if (!user) {
       ShcWipeSession(&g_session);
-      Fail("Valve's client has no user interface");
+      Fail("07");
     }
   }
   LogValue("client: global user pipe=", (unsigned)g_pipe);
@@ -704,7 +693,7 @@ void WINAPI Entry(void) {
     memset(g_session.token, 0, sizeof g_session.token);
     if (!logged_on) {
       ((LogOffFn)Slot(user, kUserLogOff))(user);
-      Fail("sign-in timed out");
+      Fail("08");
     }
   }
   LogValue("logon: signed in at ms=", GetTickCount64() - g_started);
@@ -751,7 +740,7 @@ void WINAPI Entry(void) {
         const char* ceg_err = ShcCegWaitOutcome(er, &g_ceg_wait);
         if (ceg_err) {
           LogValue("ceg: failed first_error=", g_ceg_wait.first_error);
-          Fail(ceg_err);
+          Fail("11");
         }
       }
     }
@@ -765,7 +754,7 @@ void WINAPI Entry(void) {
     if (!th || WaitForSingleObject(g_ipc_ready_ev, 5000u) != 0 || !g_ipc_ready_ok) {
       if (th) CloseHandle(th);
       if (g_ipc_ready_ev) CloseHandle(g_ipc_ready_ev);
-      Fail("could not start DRM IPC responder");
+      Fail("12");
     }
     CloseHandle(th);
     CloseHandle(g_ipc_ready_ev);

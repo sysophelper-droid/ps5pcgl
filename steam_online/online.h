@@ -35,7 +35,8 @@ SoFriends *so_friends_create(uint64_t owner);
 void so_friends_destroy(SoFriends *);
 const SoFriend *so_friends_list(const SoFriends *,size_t *count);
 int so_friends_event(SoFriends *,uint64_t owner,unsigned kind,SteamSlice);
-int so_friends_flush(SoFriends *,SteamNative *,int invisible);
+/* opted_in defaults to zero. A silent login sends neither status nor persona requests. */
+int so_friends_flush(SoFriends *,SteamNative *,int opted_in,int invisible);
 typedef struct {
     uint64_t join_friend,invites[SO_INVITES];
     unsigned count;
@@ -52,7 +53,8 @@ int so_client_check(const char *parent,SoClient *);
 
 #define SO_CEG_MAX 32
 typedef struct { unsigned count; char paths[SO_CEG_MAX][260]; } SoCeg;
-int so_ceg_scan(const char *game,SoCeg *);
+/* On any nonzero result the scan is inconclusive and the output is cleared. */
+int so_ceg_scan(const char *game,SoCeg *,atomic_int *cancel);
 typedef struct { uint32_t id,owner; uint64_t manifest; } SoDepot;
 typedef struct {
     const char *prefix,*parent,*installdir,*language,*branch;
