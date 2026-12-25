@@ -1570,7 +1570,7 @@ static void system_poll(UiBridge *b)
     /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
     if(y->valve.end_seq!=b->valve_seen){
         b->valve_seen=y->valve.end_seq;notice(b,y->valve.notice);
-        if(y->valve.notice==UI_NOTICE_VALVE_INCOMPATIBLE||y->valve.notice==UI_NOTICE_VALVE_RESTORED)b->valve_started=1;
+        if(y->valve.notice==UI_NOTICE_VALVE_LOAD_FAILED||y->valve.notice==UI_NOTICE_VALVE_INCOMPATIBLE||y->valve.notice==UI_NOTICE_VALVE_RESTORED)b->valve_started=1;
     }
     int idle = !y->busy && !launch_running(m) && !m->steam_panel.busy && !y->restart_requested;
     /* Populate Settings without waiting for the app's network check. A
@@ -2508,7 +2508,8 @@ static void launch_fail_job(UiBridge *b, int error)
     p.reason[sizeof(p.reason) - 1] = 0;
     memcpy(l->reason, p.reason, sizeof(l->reason));
     l->reason_code = p.reason_code;
-    if(i18n_code_key(&p.reason_code)==I18N_ONLINE_FALLBACK)b->valve_pending=UI_SYS_CMD_VALVE_FALLBACK;
+    if(i18n_code_key(&p.reason_code)==I18N_ONLINE_FALLBACK||
+       i18n_code_key(&p.reason_code)==I18N_ONLINE_VERIFY_ERROR)b->valve_pending=UI_SYS_CMD_VALVE_FALLBACK;
     else if(b->valve_started&&!*b->model.system.valve.installed)b->valve_pending=UI_SYS_CMD_VALVE_LOCAL;
 }
 static void launch_runtime(UiBridge *b)

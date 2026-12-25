@@ -312,11 +312,12 @@ static void valve_job(int cmd)
     else if(cmd==UI_SYS_CMD_VALVE_INSTALL){
         SoClient client;
         if(app_paths_app0(base,sizeof(base))||snprintf(hosts,sizeof(hosts),"%s/steam-online",base)>=(int)sizeof(hosts))rc=SO_IO;
-        else if(game_online_exclusive(1))rc=SO_CONFLICT;
         else{
+            o.exclusive=game_online_exclusive;
             rc=so_client_apply(root,hosts,&o,&cancel_flag,valve_progress,NULL,commit_point,&client);
-            game_online_exclusive(0);
+            o.exclusive=NULL;
         }
+        o.incompatible=o.load_failed=o.restored=0;
         o.available=0;valve_manual=0;
         if(!rc){strcpy(o.installed,client.version);notice=UI_NOTICE_VALVE_DONE;}
         else if(rc==SO_FALLBACK)rc=so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel_flag);
@@ -328,9 +329,14 @@ static void valve_job(int cmd)
         if(action!=SO_QUERY_MANUAL||!valve_manual||now-valve_manual>=SYSTEM_UPDATE_RECHECK_MS){
             rc=so_client_query(root,action,&o,&cancel_flag);
             valve_manual=action==SO_QUERY_MANUAL&&!rc?now:0;
+        }else if(!o.available){
+            /* The manifest can be cached. A previous healthy result cannot
+             * certify that the files are still intact on a manual check. */
+            rc=so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel_flag);
         }
         if(!rc&&action==SO_QUERY_MANUAL&&!o.available)notice=UI_NOTICE_VALVE_CURRENT;
     }
+    if(!rc&&o.load_failed)notice=UI_NOTICE_VALVE_LOAD_FAILED;
     if(!rc&&o.restored)notice=UI_NOTICE_VALVE_RESTORED;
     if(!rc&&o.incompatible)notice=UI_NOTICE_VALVE_INCOMPATIBLE;
     if(rc&&!silent)notice=rc==SO_UNSUPPORTED?UI_NOTICE_VALVE_UNSUPPORTED:
@@ -338,7 +344,7 @@ static void valve_job(int cmd)
     valve_offer=o;
     pthread_mutex_lock(&lock);
     UiValveUpdate *v=&state.valve;
-    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;v->untested=o.untested;
+    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;v->untested=o.untested;v->repair=o.repair;
     copy_text(v->installed,sizeof(v->installed),o.installed);
     copy_text(v->version,sizeof(v->version),o.package.version);
     v->size=o.package.size;v->done=0;
@@ -386,7 +392,7 @@ static int start(uint32_t value,int command)
        (state.rt_state!=UI_RTF_MISSING&&state.rt_state!=UI_RTF_CORRUPT))){pthread_mutex_unlock(&lock);errno=EPERM;return -1;}
     if(command==UI_SYS_CMD_VALVE_INSTALL||command==UI_SYS_CMD_VALVE_SKIP){
         if(!state.valve.available||state.valve.seq!=(value>>8)||state.restart_pending||
-           (command==UI_SYS_CMD_VALVE_SKIP&&state.valve.fallback)){
+           (command==UI_SYS_CMD_VALVE_SKIP&&(state.valve.fallback||state.valve.repair))){
             pthread_mutex_unlock(&lock);errno=ESTALE;return -1;
         }
         state.valve.available=0;state.valve.done=0;

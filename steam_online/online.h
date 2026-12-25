@@ -59,7 +59,9 @@ typedef struct {
     SoPackage package;
     char installed[24];
     unsigned modes,required;
-    int off,fallback,available,untested,restored,incompatible;
+    int off,fallback,available,untested,restored,incompatible,repair,load_failed;
+    /* Optional external game lock. The launch worker already owns it. */
+    int (*exclusive)(int acquire);
 } SoOffer;
 enum { SO_QUERY_LOCAL, SO_QUERY_START, SO_QUERY_MANUAL, SO_QUERY_FALLBACK, SO_TOGGLE, SO_SKIP };
 int so_client_query(const char *parent,int action,SoOffer *,atomic_int *);

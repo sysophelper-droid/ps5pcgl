@@ -70,8 +70,7 @@ def fixture_client():
     sha=lambda b:hashlib.sha256(b).hexdigest()
     files=''.join(sha(value)+' '+name+'\n' for name,value in entries.items() if value and value!=b'omit')
     hdr=(SO/'host/core/client_build.h').read_text()
-    for key,value in dict(ARCHIVE_SIZE=len(data),ARCHIVE_SHA=sha(data),CLIENT32=sha(b'x86'),
-                          CLIENT64=sha(b'x64'),SERVICE=sha(b'service')).items():
+    for key,value in dict(ARCHIVE_SIZE=len(data),ARCHIVE_SHA=sha(data)).items():
         hdr=re.sub(r'^#define SHC_'+key+r' .*$', '#define SHC_'+key+' '+json.dumps(value),hdr,flags=re.M)
     (tree/'host/core/client_build.h').write_text(hdr)
     client=re.sub(r'^#define FILES_SHA .*$', '#define FILES_SHA "'+sha(files.encode())+'"',
@@ -90,6 +89,11 @@ static int fake_resolve(int ceg,ShcSlots *t)
     return 0;
 }
 static int seal_files(""")
+    # Exercise unreviewed digests for generated records. The actual Valve
+    # packages below cover reviewed identities and the production resolver.
+    client=client.replace('static void build_scope(', 'extern char test_build[32];\n#undef PS5PCGL_VERSION\n#define PS5PCGL_VERSION test_build\nstatic void build_scope(')
+    client=client.replace('ceg?SHC_CLIENT32:SHC_CLIENT64','ceg?'+json.dumps(sha(b'x86'))+':'+json.dumps(sha(b'x64')))
+    client=client.replace('strcpy(t->service,SHC_SERVICE)','strcpy(t->service,'+json.dumps(sha(b'service'))+')')
     (tree/'client.c').write_text(client)
     return tree/'client.c'
 
@@ -117,7 +121,8 @@ def hosts():
         assert code.index('ResolveFile(client_path')<code.index(' = LoadLibraryW(')<code.index('EngineOK(')<code.index('kEngineCreateGlobalUser')
         assert code.index('kEngineGetSharedConnection')<code.index('InterfacesOK(')<code.index('kUserSetLoginToken')
         ready=code.split('static void Ready(',1)[1].split('static void Fail(',1)[0]
-        assert ready.index('FlushFileBuffers(file)')<ready.index('MoveFileExW')<ready.index('ClientResult(1)')
+        assert ready.index('FlushFileBuffers(file)')<ready.index('MoveFileExW')<ready.index('ClientResult(SHC_READY)')
+        assert code.index('ClientResult(SHC_BEGIN)')<code.index(' = LoadLibraryW(')<code.index('InterfacesOK(')<code.index('ClientResult(SHC_PASSED)')<code.index('kUserSetLoginToken')
         assert 'ShcSessionAccepted(' in code
         assert code.count('!CheckBeforeLogin(client_path)')==2 if filename=='host.c' else '!SlotsValid() || !ReadSlots()' in code
         assert all(re.fullmatch(r'"(0[1-9]|1[0-3])"',arg) for arg in re.findall(r'\bFail\((.*?)\);',code))
@@ -159,7 +164,7 @@ def build(tools, fork):
         obj=BUILD/('synthetic.o' if src==synthetic else 'test_shc.o' if src.name=='shc.c' else src.stem+'.o')
         if src.name!='client.c':objects.append(obj)
         jobs.append(['cc',*flags,'-Wno-deprecated-declarations',*extra,'-c',src,'-o',obj])
-    jobs.append(['cc',*flags,'-Wall','-Wextra','-Werror',SO/'tests/client_pe_test.c','-o',BUILD/'client_pe_test'])
+    jobs.append(['cc',*flags,'-Wall','-Wextra','-Werror','-I'+str(SO/'host/core'),SO/'tests/client_pe_test.c',SO/'host/core/shc.c','-o',BUILD/'client_pe_test'])
     parallel(jobs)
     link=['cc','-fsanitize=address,undefined','-pthread',*objects,tls,
           '-Wl,-dead_strip' if sys.platform=='darwin' else '-Wl,--gc-sections']

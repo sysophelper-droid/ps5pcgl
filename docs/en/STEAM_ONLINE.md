@@ -21,9 +21,13 @@ CEG uses all five environment entries. Custom profile entries are skipped for th
 
 The window shows both versions and the download size. **Install** downloads the update. You can cancel until the final switch. **Later** closes the window. **Skip this version** suppresses automatic reminders for that release. Starting a game uses the installed client without updating it. If Steam refuses sign-in, use the check on the results screen. An older client is one possible cause.
 
-The window warns you when a version has not yet been tried with this app. Allow enough space for both clients and the download. The launcher keeps the previous client until the new one starts successfully. If the compatibility check fails at launch, the launcher restores the previous client and remembers the rejected version for that mode. A connection or sign-in error does not trigger a rollback.
+The window warns you when a version has not yet been tried with this app. Keep room for the archive and both clients. The backup typically takes about 150 MB. The launcher keeps it until both previously supported modes have worked, or until three successful starts, whichever comes first.
 
-On a first installation you can choose the previously verified version **1792618285** if Valve still provides it. Standard Online and CEG are checked separately. After switching versions, start each game once from the library to renew a saved tile sign-in.
+If the client cannot load or fails its compatibility check, the launcher restores the previous version. Two starts that stop before compatibility checks finish also trigger recovery. Connection and sign-in failures do not count. After a rollback, start each game with a saved PS5 tile sign-in once from the library.
+
+If no previous version is available, or if the installed client supports only one of standard Online and CEG, you can choose the previously verified version **1792618285** if Valve still provides it. A launcher or helper update checks the missing mode again on the next Online launch.
+
+If files are missing or damaged, choose **Repair** in the prompt or use **Settings → Application → Check the Valve client now**. Repair downloads a clean copy of the installed version or the latest available package. You can cancel before the switch.
 
 ## Signing in from PS5 Home
 

@@ -188,6 +188,17 @@ static int ShcResolve(Image *im,Bytes p,size_t n,unsigned kind,ShcSlots *t)
         named(im,t,".?AVIClientUtilsMap@@",kUtilsSetAppIDForCurrentPipe,kUtilsGetAppID);
 }
 
+/* The disk table is only a cross-check. Dispatch uses the resolver's
+ * output, including every byte of each 16-bit index. */
+static inline int ShcBind(ShcSlots *bound,const ShcSlots *actual,const ShcSlots *disk)
+{
+    if(pe_diff(actual->index,disk->index,sizeof actual->index)||
+       pe_diff(actual->client,disk->client,sizeof actual->client)||
+       pe_diff(actual->service,disk->service,sizeof actual->service))return 0;
+    *bound=*actual;
+    return 1;
+}
+
 /* MSVC stores absolute pointers on i386, image-relative references on AMD64.
  * The vptr and vtable entries themselves are absolute on both. */
 static inline uint64_t pe_link(const Image *im,Bytes p)

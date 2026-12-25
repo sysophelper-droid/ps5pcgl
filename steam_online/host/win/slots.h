@@ -9,7 +9,7 @@ IMPORT BOOL WINAPI ReadProcessMemory(HANDLE, const void*, void*, size_t, size_t*
 typedef struct {void *start,*allocation; DWORD initial; size_t length; DWORD state,protect,type;} Page;
 IMPORT size_t WINAPI VirtualQuery(const void*, Page*, size_t);
 
-static ShcSlots g_slots;
+static ShcSlots g_slots, g_expected;
 static Image g_image;
 static ShcGate g_gate;
 static void *g_objects[SHC_OBJECTS];
@@ -28,9 +28,10 @@ static int ReadSlots(void) {
   int ok = ReadFile(f, &next, sizeof next, &n, 0) && n == sizeof next &&
            ReadFile(f, &tail, 1, &extra, 0) && !extra;
   CloseHandle(f);
-  if (!ok || (g_bound && pe_diff(&next, &g_slots, sizeof next))) return 0;
-  g_slots = next;
-  return SlotsValid();
+  if (!ok || !ShcTableValid(&next, g_session.client_sha256, g_session.service_sha256, HOST_CEG)) return 0;
+  if (g_bound) return !pe_diff(&next, &g_slots, sizeof next);
+  g_expected = next;
+  return 1;
 }
 
 /* The handoff hashes are checked against open, write-denying handles.
@@ -47,10 +48,12 @@ static int ResolveFile(const WCHAR *path, unsigned kind) {
     Image im;
     ShcSha256 h; uint8_t digest[32]; char hex[65];
     ShcSha256Init(&h); ShcSha256Update(&h, p, n); ShcSha256Final(&h, digest); ShcHex(digest, hex);
-    ok = ShcSameHash(hex, kind == 2 ? g_slots.service : g_slots.client) &&
+    ok = ShcSameHash(hex, kind == 2 ? g_session.service_sha256 : g_session.client_sha256) &&
          ShcResolve(&im, p, n, kind, &actual);
     if (ok && kind != 2) {
-      ok = !pe_diff(actual.index, g_slots.index, kSlotCount);
+      memcpy(actual.client, hex, sizeof hex);
+      if (HOST_CEG) memcpy(actual.service, g_session.service_sha256, sizeof actual.service);
+      ok = ShcBind(&g_slots, &actual, &g_expected) && SlotsValid();
       if (ok) { g_image = im; g_bound = 1; }
     }
   }
@@ -78,40 +81,51 @@ static uint64_t Vptr(void *obj) {
   size_t n = 0;
   /* Objects may be allocated on Valve's heap. Never follow an unchecked
    * object pointer. Copy just one word using the OS's checked read. */
-  return obj && !((uintptr_t)obj % sizeof v) &&
-         ReadProcessMemory((HANDLE)(intptr_t)-1, obj, &v, sizeof v, &n) && n == sizeof v ? v : 0;
+  if (!obj || (uintptr_t)obj % sizeof v) Fail("06");
+  if (!ReadProcessMemory((HANDLE)(intptr_t)-1, obj, &v, sizeof v, &n) || n != sizeof v) Fail("02");
+  if (!v) Fail("06");
+  return v;
 }
 static int EngineOK(void *dll, void *engine) {
   if (!g_bound || !dll || g_image.w != sizeof(void*) || g_image.size > UINTPTR_MAX-(uintptr_t)dll) return 0;
   g_image.base = (uintptr_t)dll;
   g_objects[SHC_ENGINE] = engine;
-  return LiveSection(dll, &g_image.text, 1) && LiveSection(dll, &g_image.ro, 0) &&
-         LiveSection(dll, &g_image.data, 0) &&
-         ShcObject(&g_image, &g_slots, SHC_ENGINE, Vptr(engine), &g_gate);
+  if (!LiveSection(dll, &g_image.text, 1) || !LiveSection(dll, &g_image.ro, 0) ||
+      !LiveSection(dll, &g_image.data, 0)) Fail("02");
+  return ShcObject(&g_image, &g_slots, SHC_ENGINE, Vptr(engine), &g_gate);
 }
 static int InterfacesOK(int user, int pipe) {
   uint64_t v[SHC_OBJECTS];
   for (unsigned i=0; i<SHC_OBJECTS; ++i) v[i]=Vptr(g_objects[i]);
   return ShcBeforeLogin(&g_image, &g_slots, v, user, pipe, &g_gate);
 }
-/* Written inside this installation, never carried into the staged tree.
- * An interrupted result write is equivalent to an unconfirmed launch. */
-static void ClientResult(int ready) {
+/* Publish BEGIN before even the first DllMain. PASSED replaces it before
+ * sign-in, so a timeout during network work cannot count as a loader crash. */
+static int g_trial;
+static int ClientResult(int code) {
   WCHAR path[600], tmp[600];
-  if (!Join(path,600,g_dir,L"\\.client-result") || !Join(tmp,600,g_dir,L"\\.client-result.tmp")) return;
+  if (!Join(path,600,g_dir,L"\\.client-result") || !Join(tmp,600,g_dir,L"\\.client-result.tmp")) return 0;
   HANDLE f = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
-  if (f == INVALID_HANDLE) return;
+  if (f == INVALID_HANDLE) return 0;
   char result[65]; DWORD count = 0;
-  result[0] = (char)((ready?'A':'a') + HOST_CEG);
-  memcpy(result+1,g_session.client_sha256,64);
+  result[0] = (char)(code + HOST_CEG);
+  memcpy(result+1,g_slots.client,64);
   int ok = WriteFile(f,result,sizeof result,&count,0) && count == sizeof result && FlushFileBuffers(f);
-  CloseHandle(f);
-  if (!ok || !MoveFileExW(tmp,path,MOVEFILE_REPLACE_EXISTING|8u)) DeleteFileW(tmp);
+  if (!CloseHandle(f) || !ok || !MoveFileExW(tmp,path,MOVEFILE_REPLACE_EXISTING|8u)) {
+    DeleteFileW(tmp);
+    return 0;
+  }
+  g_trial = code;
+  return 1;
 }
-static void Incompatible(void) {
-  ClientResult(0);
-  Fail("07");
+static void EndFailure(const char *reason) {
+  if (g_trial != SHC_BEGIN && g_trial != SHC_PASSED) return;
+  if (ShcTextEqual(reason,"07")) ClientResult(SHC_MISMATCH);
+  else if (ShcTextEqual(reason,"04") || ShcTextEqual(reason,"05") || ShcTextEqual(reason,"13"))
+    ClientResult(SHC_LOAD_FAILED);
+  else if (g_trial == SHC_BEGIN) ClientResult(SHC_RETRY);
 }
+static void Incompatible(void) { Fail("07"); }
 static void *Slot(void *obj, int slot) {
   uint64_t v=Vptr(obj);
   if (slot<0 || slot>=SHC_SLOT_LIMIT || v<g_image.base || v-g_image.base>=g_image.size) Incompatible();

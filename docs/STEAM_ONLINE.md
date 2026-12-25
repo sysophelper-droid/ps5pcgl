@@ -21,9 +21,13 @@ W **Ustawieniach → Aplikacja** zobaczysz zainstalowaną wersję. Opcja **Spraw
 
 Okno pokazuje obie wersje i rozmiar pobierania. **Zainstaluj** rozpoczyna pobieranie aktualizacji. Możesz je anulować do chwili przełączenia wersji. **Później** zamyka okno. **Pomiń tę wersję** wyłącza automatyczne przypomnienia o tym wydaniu. Start gry używa zainstalowanego klienta bez aktualizacji. Jeśli Steam odrzuca logowanie, sprawdź aktualizacje na ekranie wyniku sesji. Jedną z przyczyn może być zbyt stara wersja klienta.
 
-Okno ostrzega, gdy danej wersji jeszcze nie sprawdzono z aplikacją. Zostaw miejsce na obie wersje klienta i pobierane archiwum. Launcher zachowuje poprzedniego klienta do pierwszego udanego startu nowej wersji. Jeśli kontrola zgodności przy starcie się nie powiedzie, przywraca poprzednią wersję i zapamiętuje odrzuconą wersję dla danego trybu. Błąd połączenia lub logowania nie powoduje cofnięcia aktualizacji.
+Okno ostrzega, gdy danej wersji jeszcze nie sprawdzono z aplikacją. Zostaw miejsce na archiwum i obie wersje klienta. Kopia zapasowa zajmuje zwykle około 150 MB. Launcher zachowuje ją do potwierdzenia działania wszystkich wcześniej obsługiwanych trybów lub do trzeciego udanego startu, zależnie od tego, co nastąpi wcześniej.
 
-Przy pierwszej instalacji możesz wybrać sprawdzoną wersję **1792618285**, o ile Valve nadal ją udostępnia. Zwykły tryb online i CEG sprawdzamy osobno. Po zmianie wersji uruchom każdą grę raz z biblioteki, aby odnowić logowanie z kafelka.
+Jeśli klient się nie załaduje lub nie przejdzie kontroli zgodności, launcher przywróci poprzednią wersję. Przywracanie uruchamia się także po dwóch przerwanych startach przed zakończeniem kontroli. Błędy połączenia i logowania nie liczą się do tego limitu. Po przywróceniu wersji uruchom raz z biblioteki każdą grę z zapamiętanym logowaniem z kafelka PS5.
+
+Jeśli nie ma poprzedniej wersji lub klient obsługuje tylko jeden z trybów (zwykły online albo CEG), możesz wybrać sprawdzoną wersję **1792618285**, o ile Valve nadal ją udostępnia. Po aktualizacji aplikacji lub pomocnika launcher ponownie sprawdzi brakujący tryb przy najbliższym starcie online.
+
+Jeśli plików brakuje lub są uszkodzone, wybierz **Napraw** w oknie albo **Ustawienia → Aplikacja → Sprawdź teraz klienta Valve**. Launcher pobierze czystą kopię zainstalowanej wersji lub najnowszy dostępny pakiet. Możesz anulować naprawę do chwili przełączenia wersji.
 
 ## Logowanie z kafelka PS5
 

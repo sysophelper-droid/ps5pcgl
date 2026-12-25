@@ -2453,11 +2453,15 @@ static int theme_frames(void)
         (void)i18n_set_language(i<UI_THEME_COUNT?"pl":"en");
         model.prefs.ext_flags=(i%UI_THEME_COUNT)<<UI_EXT_THEME_SHIFT;
         Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
+        UiCanvas canvas={.atlas=ui_render_atlas(render)};uint16_t starts[4];
+        if(ui_text_layout(&canvas,UI_FONT_BODY,ui_notice_text(UI_NOTICE_VALVE_RESTORED),1336,starts,4)>2)return 13;
+        model.notice=UI_NOTICE_VALVE_RESTORED;
         f=frame(10000+i*2000);if(check(&f,"Valve settings"))return 11;
-        for(int k=0;k<3;k++){
-            model.system.valve.fallback=k==1;model.system.valve.untested=k==0;
-            shell.confirm_kind=APP_CONFIRM_VALVE+k;nav_open(&nav,NAV_CONFIRM);nav_focus(&nav,k?1:2);
-            f=frame(10500+i*2000+k*500);if(check(&f,"Valve client"))return 12;
+        model.notice=0;
+        for(int k=0;k<4;k++){
+            model.system.valve.fallback=k==1;model.system.valve.untested=k==0;model.system.valve.repair=k==3;
+            shell.confirm_kind=k==3?APP_CONFIRM_VALVE_FALLBACK:APP_CONFIRM_VALVE+k;nav_open(&nav,NAV_CONFIRM);nav_focus(&nav,k?1:2);
+            f=frame(10400+i*2000+k*400);if(check(&f,"Valve client"))return 12;
             nav_back(&nav);
         }
     }

@@ -378,6 +378,8 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
             push(s,APP_ITEM_LAUNCH_CLOSE,1);
         }else if(st==UI_LAUNCH_FAILED){
             if(m->launch.cloud_failed)push(s,APP_ITEM_LAUNCH_SKIP_CLOUD,1);
+            if(m->system.valve.enabled&&i18n_code_key(&m->launch.reason_code)==I18N_ONLINE_VERIFY_ERROR)
+                push(s,APP_ITEM_VALVE_CHECK,!m->system.busy&&!m->system.restart_pending);
             /* 2026-12-13: no runtime (or a damaged one) and the app can download it */
             if((m->launch.error==UI_LAUNCH_E_RUNTIME_MISSING||m->launch.error==UI_LAUNCH_E_RUNTIME_DAMAGED)&&m->system.feature==UI_FEATURE_READY)
                 push(s,APP_ITEM_LAUNCH_RUNTIME,!ui_system_blocks_launch(&m->system));
@@ -2324,7 +2326,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
        (m->launch.state==UI_LAUNCH_IDLE||m->launch.state>=UI_LAUNCH_FAILED)&&may_interrupt(n->view)&&!a->intent_count){
         nav_open(n,NAV_CONFIRM);
         if(n->view==NAV_CONFIRM){
-            s->confirm_kind=y->valve.fallback?APP_CONFIRM_VALVE_FALLBACK:APP_CONFIRM_VALVE;
+            s->confirm_kind=y->valve.fallback||y->valve.repair?APP_CONFIRM_VALVE_FALLBACK:APP_CONFIRM_VALVE;
             s->confirm_appid=0;s->valve_seen=y->valve.seq;
         }
     }

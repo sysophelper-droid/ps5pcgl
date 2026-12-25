@@ -2732,10 +2732,15 @@ enum {
     I18N_VALVE_HELP,   /* valve.help */
     I18N_VALVE_HIDE,   /* valve.hide */
     I18N_VALVE_INCOMPATIBLE,   /* valve.incompatible */
+    I18N_VALVE_LOAD_FAILED,   /* valve.load_failed */
     I18N_VALVE_NONE,   /* valve.none */
     I18N_VALVE_OFFER,   /* valve.offer */
     I18N_VALVE_PROGRESS,   /* valve.progress */
     I18N_VALVE_REFUSED,   /* valve.refused */
+    I18N_VALVE_REPAIR,   /* valve.repair */
+    I18N_VALVE_REPAIR_BODY,   /* valve.repair_body */
+    I18N_VALVE_REPAIR_TITLE,   /* valve.repair_title */
+    I18N_VALVE_RESCUE,   /* valve.rescue */
     I18N_VALVE_RESTORED,   /* valve.restored */
     I18N_VALVE_ROW,   /* valve.row */
     I18N_VALVE_SIZE,   /* valve.size */

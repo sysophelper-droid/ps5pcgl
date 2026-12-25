@@ -178,7 +178,8 @@ static void LogValue(const char* s, uint64_t v) {
 
 static void Step(const char* text) { (void)text; }
 
-static void ClientResult(int ready);
+static int ClientResult(int code);
+static void EndFailure(const char *reason);
 static void Ready(const char* status) {
   static int done;
   DWORD written = 0;
@@ -191,7 +192,7 @@ static void Ready(const char* status) {
     int complete = WriteFile(file, status, n, &written, 0) && written == n &&
                     WriteFile(file, "\n", 1, &written, 0) && written == 1 && FlushFileBuffers(file);
     if (!CloseHandle(file) || !complete) return;
-    if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(1);
+    if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(SHC_READY);
   }
   {
     Line l = {{0}, 0};
@@ -207,6 +208,7 @@ static void DropNextSession(void);
 
 /* Only two-digit stage constants cross the title boundary. */
 static void Fail(const char* reason) {
+  EndFailure(reason);
   Line l = {{0}, 0};
   ShcWipeSession(&g_session);
   DropNextSession();
@@ -619,7 +621,7 @@ void WINAPI Entry(void) {
 
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll) || !Join(service_path, 600, g_dir, L"\\" kServiceDll))
     Fail("02");
-  if (!ReadSlots()) Incompatible();
+  if (!ReadSlots()) Fail("03");
   if (!ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
       !FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
       !FileMatchesSha256(service_path, g_session.service_sha256, &service_hold)) {
@@ -628,13 +630,14 @@ void WINAPI Entry(void) {
     Fail("03");
   }
 
-  if (!ResolveFile(client_path, 1) || !ResolveFile(service_path, 2)) Incompatible();
+  if (!ResolveFile(client_path, 1) || !ResolveFile(service_path, 2)) Fail("03");
   SetEnvironment();
   WriteRegistry();
   SetCurrentDirectoryW(g_dir);
   SetDllDirectoryW(g_dir);
 
   /* Start Valve's 32-bit SteamService.dll in-process so RequestCustomBinaries can run its collector. */
+  if (!ClientResult(SHC_BEGIN)) Fail("02");
   svc = LoadLibraryW(service_path);
   if (!svc) {
     CloseHandle(client_hold);
@@ -669,19 +672,21 @@ void WINAPI Entry(void) {
     g_get_cb = (BOOL (__cdecl*)(int, CallbackMessage*, int*))GetProcAddress(client, "Steam_BGetCallback");
     g_free_cb = (void (__cdecl*)(int))GetProcAddress(client, "Steam_FreeLastCallback");
     engine = create ? create("CLIENTENGINE_INTERFACE_VERSION005", &err) : 0;
+    if (!engine) Fail("05");
     if (!EngineOK(client, engine)) Incompatible();
     if (!g_get_cb || !g_free_cb) {
       ShcWipeSession(&g_session);
       Fail("05");
     }
     user_handle = ((CreateGlobalFn)Slot(engine, g_slots.index[kEngineCreateGlobalUser]))(engine, &g_pipe);
-    if (!user_handle || !g_pipe) Incompatible();
+    if (!user_handle || !g_pipe) Fail("06");
     typedef void* (__thiscall* GetUtilsFn)(void*, int);
     g_objects[SHC_USER] = user = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetUser]))(engine, user_handle, g_pipe);
     g_objects[SHC_FRIENDS] = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetFriends]))(engine, user_handle, g_pipe);
     g_objects[SHC_UTILS] = ((GetUtilsFn)Slot(engine, g_slots.index[kEngineGetUtils]))(engine, g_pipe);
     g_objects[SHC_SHARED] = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetSharedConnection]))(engine, user_handle, g_pipe);
     if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
+    if (!ClientResult(SHC_PASSED)) Fail("02");
   }
   LogValue("client: global user pipe=", (unsigned)g_pipe);
   Step("Steam: client loaded");
@@ -692,7 +697,7 @@ void WINAPI Entry(void) {
     typedef void (__thiscall* LogOnFn)(void*, uint64_t);
     typedef void (__thiscall* LogOffFn)(void*);
     HANDLE check = INVALID_HANDLE;
-    if (!SlotsValid() || !ReadSlots()) Incompatible();
+    if (!SlotsValid() || !ReadSlots()) Fail("03");
     if (!FileMatchesSha256(client_path, g_session.client_sha256, &check)) Fail("03");
     CloseHandle(check);
     if (!FileMatchesSha256(service_path, g_session.service_sha256, &check)) Fail("03");

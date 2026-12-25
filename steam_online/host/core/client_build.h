@@ -39,6 +39,10 @@ enum {
     kFriendsNotifyLobbyJoinRequested,
     kOwnershipProbe, kSlotCount
 };
+/* Durable result byte plus the measured client hash. The adjacent byte
+ * in each pair represents the 32-bit host. */
+enum { SHC_BEGIN='S', SHC_PASSED='P', SHC_LOAD_FAILED='L', SHC_RETRY='I',
+       SHC_MISMATCH='a', SHC_READY='A' };
 #define SHC_SLOT_LIMIT 512
 typedef struct { char client[65],service[65]; uint16_t index[kSlotCount]; } ShcSlots;
 static inline int ShcSameHash(const char *actual,const char *pin)

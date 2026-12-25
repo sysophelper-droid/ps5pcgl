@@ -2070,7 +2070,9 @@ int main(int argc,char **argv)
         y->valve.seq++;y->valve.fallback=1;tick2(0,1);
         assert(shell.confirm_kind==APP_CONFIRM_VALVE_FALLBACK&&app_shell_list_count(&shell,&n,&model)==2);
         a=press2(NAV_BACK);assert(!a.intent_count);
-        y->valve.seq++;y->valve.fallback=0;tick2(0,1);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+        y->valve.seq++;y->valve.fallback=0;y->valve.repair=1;tick2(0,1);
+        assert(n.view==NAV_CONFIRM&&app_shell_list_count(&shell,&n,&model)==2);
+        press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].value==UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,4));
         y->valve.available=0;y->job=UI_SYS_CMD_VALVE_INSTALL;y->busy=y->can_cancel=1;tick2(0,1);
         assert(shell.confirm_kind==APP_CONFIRM_VALVE_WORK&&ui_system_blocks_launch(y));

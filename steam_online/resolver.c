@@ -12,7 +12,7 @@ int so_pe_read(const unsigned char *p,size_t n,unsigned kind,ShcSlots *t)
 }
 static int inspect(int d,const char *name,unsigned kind,ShcSlots *t,atomic_int *flag)
 {
-    int fd=so_file(d,name);if(fd<0)return SO_UNSUPPORTED;
+    int fd=so_file(d,name);if(fd<0)return errno==ENOENT?SO_UNSUPPORTED:SO_IO;
     struct stat st;unsigned char *buf=NULL;int rc=SO_IO;
     if(fstat(fd,&st))goto done;
     if(st.st_size<=0||st.st_size>(64<<20)){rc=SO_UNSUPPORTED;goto done;}

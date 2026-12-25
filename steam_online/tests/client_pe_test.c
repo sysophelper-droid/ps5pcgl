@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Pure data. Exercise the same PE, live RTTI and pre-token gate as both hosts. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 #include <assert.h>
@@ -97,7 +98,14 @@ static void check(unsigned width)
     for(unsigned i=5;i<kSlotCount;i++)assert(t.index[i]==(i==kUserSetLoginToken?260:i+17));
     uint64_t v[SHC_OBJECTS];
     for(unsigned i=0;i<SHC_OBJECTS;i++)v[i]=base+vt(i);
-    assert(attempt(&im,&t,v,1,1));
+    ShcSlots disk=t,bound={0};
+    for(unsigned k=0;k<kSlotCount;k++)for(unsigned byte=0;byte<2;byte++){
+        disk=t;disk.index[k]^=(uint16_t)(1u<<(byte*8));
+        assert(!ShcBind(&bound,&t,&disk));
+    }
+    disk=t;assert(ShcBind(&bound,&t,&disk));
+    disk.index[kUserSetLoginToken]++;
+    assert(bound.index[kUserSetLoginToken]==260&&attempt(&im,&bound,v,1,1));
     unsigned saved=tokens;
     assert(!attempt(&im,&t,v,0,1)&&!attempt(&im,&t,v,1,0));
     for(unsigned i=0;i<SHC_OBJECTS;i++){
@@ -119,8 +127,10 @@ static void check(unsigned width)
     assert(!ShcResolve(&im,pe,sizeof(pe),w==4,&t));
     fixture(width);pe[0x2000]=0;assert(!ShcResolve(&im,pe,sizeof(pe),w==4,&t));
 }
+#include "host_trial_test.h"
 int main(void)
 {
+    host_trial(4);host_trial(8);
     check(4);check(8);assert(tokens==2);
     puts("Client ABI: unseen x86 and x64 layouts accepted, invalid objects refused before token");
     return 0;

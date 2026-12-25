@@ -165,7 +165,8 @@ static void LogValue(const char* text, uint64_t value) {
 static void Step(const char* text) { (void)text; }
 
 /* The file the title waits for: written once, when the game may start. */
-static void ClientResult(int ready);
+static int ClientResult(int code);
+static void EndFailure(const char *reason);
 static void Ready(const char* status) {
   static int written;
   DWORD count = 0;
@@ -181,7 +182,7 @@ static void Ready(const char* status) {
   int complete = WriteFile(file, status, n, &count, 0) && count == n &&
                   WriteFile(file, "\n", 1, &count, 0) && count == 1 && FlushFileBuffers(file);
   if (!CloseHandle(file) || !complete) return;
-  if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(1);
+  if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(SHC_READY);
   {
     Line line = {{0}, 0};
     Put(&line, "ready: ");
@@ -199,6 +200,7 @@ static void DropNextSession(void);
  * is left for a next program. */
 /* Only two-digit stage constants cross the title boundary. */
 static void Fail(const char* reason) {
+  EndFailure(reason);
   ShcWipeSession(&g_session);
   Line line = {{0}, 0};
   DropNextSession();
@@ -408,7 +410,7 @@ static int ClientIsInstalled(const WCHAR* path, HANDLE* held) {
 
 static int CheckBeforeLogin(const WCHAR* path) {
   HANDLE check;
-  if (!SlotsValid() || !ReadSlots()) Incompatible();
+  if (!SlotsValid() || !ReadSlots()) Fail("03");
   if (!ClientIsInstalled(path, &check)) return 0;
   CloseHandle(check);
   return 1;
@@ -1230,17 +1232,18 @@ void WINAPI Entry(void) {
   if (!ReadSession()) Fail("01");
   ShcLanguage(g_session.polish);
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll)) Fail("02");
-  if (!ReadSlots()) Incompatible();
+  if (!ReadSlots()) Fail("03");
   if (!ClientIsInstalled(client_path, &held)) {
     ShcWipeSession(&g_session);
     Fail("03");
   }
 
-  if (!ResolveFile(client_path, 0)) Incompatible();
+  if (!ResolveFile(client_path, 0)) Fail("03");
   SetEnvironment();
   WriteRegistry();
   SetCurrentDirectoryW(g_dir);
   SetDllDirectoryW(g_dir);
+  if (!ClientResult(SHC_BEGIN)) Fail("02");
   client = LoadLibraryW(client_path);
   if (!client) {
     LogValue("client: cannot load steamclient64.dll, error=", GetLastError());
@@ -1251,6 +1254,7 @@ void WINAPI Entry(void) {
   g_get_callback = (BOOL (*)(int, CallbackMessage*, int*))GetProcAddress(client, "Steam_BGetCallback");
   g_free_callback = (void (*)(int))GetProcAddress(client, "Steam_FreeLastCallback");
   engine = create ? create("CLIENTENGINE_INTERFACE_VERSION005", &error) : 0;
+  if (!engine) Fail("05");
   if (!EngineOK(client, engine)) Incompatible();
   if (!g_get_callback || !g_free_callback) {
     LogValue("client: no engine interface, error=", (uint64_t)(unsigned)error);
@@ -1258,12 +1262,13 @@ void WINAPI Entry(void) {
     Fail("05");
   }
   user_handle = (int)(intptr_t)CALL1(engine, g_slots.index[kEngineCreateGlobalUser], &g_pipe);
-  if (!user_handle || !g_pipe) Incompatible();
+  if (!user_handle || !g_pipe) Fail("06");
   g_objects[SHC_USER] = g_user = CALL2(engine, g_slots.index[kEngineGetUser], (intptr_t)user_handle, (intptr_t)g_pipe);
   g_objects[SHC_FRIENDS] = g_friends = CALL2(engine, g_slots.index[kEngineGetFriends], (intptr_t)user_handle, (intptr_t)g_pipe);
   g_objects[SHC_UTILS] = CALL1(engine, g_slots.index[kEngineGetUtils], (intptr_t)g_pipe);
   g_objects[SHC_SHARED] = g_shared = CALL2(engine, g_slots.index[kEngineGetSharedConnection], (intptr_t)user_handle, (intptr_t)g_pipe);
   if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
+  if (!ClientResult(SHC_PASSED)) Fail("02");
   LogValue("client: global user pipe=", (uint64_t)(unsigned)g_pipe);
   Step("Steam: client loaded");
 

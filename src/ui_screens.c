@@ -39,7 +39,7 @@ const char *ui_notice_text(int notice)
         I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED,
         I18N_APP_UPDATE_NOTICE_AVAILABLE, I18N_RUNTIME_FETCH_NOTICE_INSTALLED, I18N_RUNTIME_FETCH_NOTICE_FAILED, I18N_APP_UPDATE_NOTICE_FAILED,
         I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED, I18N_RUNTIME_FETCH_NOTICE_READY,
-        I18N_NOTICE_CLOUD_PREFS_UNREADABLE, I18N_VALVE_DONE, I18N_ONLINE_UNSUPPORTED, I18N_VALVE_RESTORED, I18N_VALVE_INCOMPATIBLE, I18N_VALVE_FAILED, I18N_VALVE_CURRENT};
+        I18N_NOTICE_CLOUD_PREFS_UNREADABLE, I18N_VALVE_DONE, I18N_ONLINE_UNSUPPORTED, I18N_VALVE_RESTORED, I18N_VALVE_LOAD_FAILED, I18N_VALVE_INCOMPATIBLE, I18N_VALVE_FAILED, I18N_VALVE_CURRENT};
     _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
     return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
 }
@@ -521,6 +521,15 @@ static void finish(UiCanvas *c, const UiFrameInput *in, const UiHint *hints, uns
         ui_format_bytes(m->data_clean.freed, size);
         I18N_FORMAT(text, sizeof(text), m->notice == UI_NOTICE_DATA_CLEANED ? I18N_NOTICE_DATA_FREED : I18N_NOTICE_DATA_FREED_PARTIAL, I18N_ARG_STR("size", size));
         ui_toast(c, text);
+    } else if (m->notice == UI_NOTICE_VALVE_RESTORED || m->notice == UI_NOTICE_VALVE_LOAD_FAILED) {
+        /* Keep the tile sign-in instruction visible, including in Polish. */
+        const char *text = ui_notice_text(m->notice);
+        if (ui_text_measure(c, UI_FONT_BODY, text) <= 1336) ui_toast(c, text);
+        else {
+            float x = (DL_VIRTUAL_WIDTH - 1400) * 0.5f;
+            ui_panel(c, dl_make_rect(x, 826, 1400, 116), UI_RADIUS_LARGE, c->colors->selected, 0.96f);
+            (void)ui_text_wrap(c, UI_FONT_BODY, text, x + 32, 872, 1336, 2, 44, c->colors->text);
+        }
     } else if (m->notice) ui_toast(c, ui_notice_text(m->notice));
     else if (m->online_warning) ui_toast(c,i18n_text(I18N_ONLINE_CLEANUP));
 }
@@ -1476,12 +1485,13 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
     if (valve) {
         const UiValveUpdate *v = &y->valve;
         app_shell_size_text(v->size, size);
-        I18N_FORMAT(heading, sizeof(heading), I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
+        I18N_FORMAT(heading, sizeof(heading), v->repair ? I18N_VALVE_REPAIR_TITLE : I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
         I18N_FORMAT(line, sizeof(line), I18N_VALVE_SIZE, I18N_ARG_STR("current", *v->installed ? v->installed : i18n_text(I18N_VALVE_NONE)), I18N_ARG_STR("size", size));
-        unsigned message = v->fallback ? I18N_ONLINE_FALLBACK : v->untested ?
+        unsigned message = v->repair ? I18N_VALVE_REPAIR_BODY : v->fallback ?
+            (*v->installed ? I18N_VALVE_RESCUE : I18N_ONLINE_FALLBACK) : v->untested ?
             (*v->installed ? I18N_VALVE_UNTESTED : I18N_VALVE_UNTESTED_FIRST) : I18N_VALVE_BODY;
         snprintf(body, sizeof(body), "%s", i18n_text(message));
-        no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER; yes = I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
+        no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER; yes = v->repair ? I18N_VALVE_REPAIR : I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
     } else if (work) {
         snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_VALVE_PROGRESS));
         app_shell_size_text(y->valve.done, size); app_shell_size_text(y->valve.size, unpacked);
