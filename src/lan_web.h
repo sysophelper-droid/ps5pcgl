@@ -6,7 +6,8 @@
  * http://<console IPv4>:<port>/ asks for the 6-digit pairing code shown on the console (new at every start); a right code
  * gives a session cookie (128 random bits, HttpOnly, SameSite=Strict, no Max-Age: it dies with the server) and a CSRF token
  * the page sends in X-PCGL-Token with every authenticated request. LAN_WEB_TRIES wrong codes lock the code for LAN_WEB_LOCK_MS.
- * Features: list of local games (callback), free space of each drive (internal, USB, extended storage / M.2), upload of
+ * Features: browse local games and imports on each drive (internal, USB, extended storage / M.2). New files can be
+ * added under an existing game, without replacing files or creating a top-level game. New games use a separate upload of
  * files into a NEW import folder <drive>/ps5pcgl-import/<name>/ (internal: <private root>/ps5pcgl-import; streamed to a
  * .pcgl-part file, size checked against usable space = free - storage_target_reserve - LAN_WEB_SLACK, renamed at the end)
  * and "Dodaj jako grę lokalną": the folder is renamed into the local games root of the same drive (<APP_PATH_LOCAL>/<name>
@@ -15,7 +16,7 @@
  * Security (all mandatory): bound to the console's private IPv4 (never 0.0.0.0), peers only from its /24, Host header must
  * be exactly <ip>:<port> (DNS rebinding), one connection at a time (backlog LAN_WEB_BACKLOG) so one upload at a time,
  * header/line/body limits, no chunked bodies, names only from a safe ASCII set (lan_web_name_check), no "..", no absolute
- * paths, links never followed (directory-relative I/O, O_NOFOLLOW), fixed pages with
+ * paths, directory descriptors and O_NOFOLLOW (on PS5, verified paths with lstat and fstat), built-in pages with
  * HTML/JSON escaping, CSP without inline scripts. Plain HTTP (home network only, said on the page and in the help text).
  * Nothing is logged here: the code, the tokens, file names and peers never leave the module; callers read the counters. */
 #include "lan_fs.h"
@@ -94,6 +95,8 @@ typedef struct LanWeb LanWeb;
 LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,char *code,size_t code_capacity);
 /* Owner thread: starts the FTP listener on this interface and shares this run's code and lockout. */
 int lan_web_enable_ftp(LanWeb *);
+/* Owner thread publishes the current UI_THEME_* without restarting a transfer. */
+void lan_web_set_theme(LanWeb *,unsigned);
 void lan_web_ftp_address(LanWeb *,char *,size_t);
 int lan_web_state(LanWeb *);                       /* LAN_WEB_*; STOPPED for NULL */
 void lan_web_stats(LanWeb *,LanWebStats *out);

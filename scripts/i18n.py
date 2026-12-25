@@ -434,6 +434,9 @@ def unused_keys(pl):
     sources = [p for p in sorted((ROOT / 'src').glob('*.[ch]')) if p.name not in (KEYS_H.name, BUILTIN_H.name)]
     sources += sorted((ROOT / 'console').rglob('*.[ch]'))
     used = ' '.join(p.read_text(errors='replace') for p in sources)
+    # scripts/lan_assets.py converts {{key}} into an I18N_LAN_WEB_* reference at build time.
+    markup = (ROOT / 'assets/lan/index.html').read_text()
+    used += ' ' + ' '.join(enum_name('lan.web.' + key) for key in re.findall(r'\{\{([a-z0-9_]+)\}\}', markup))
     return [k for k in pl.values if enum_name(k) not in used and f'"{k}"' not in used and not k.startswith('lang.name.')]
 
 

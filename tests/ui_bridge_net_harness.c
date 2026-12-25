@@ -561,6 +561,7 @@ LanWeb *lan_web_start(const LanWebConfig *config, char *url, size_t url_capacity
     snprintf(url, url_capacity, "http://198.51.100.20:9040/"); snprintf(code, code_capacity, "123456"); return (LanWeb *)(void *)&lan_fake_object;
 }
 static int lan_fake_ftp_starts, lan_fake_ftp_busy;
+void lan_web_set_theme(LanWeb *l, unsigned theme) { (void)l; (void)theme; }
 int lan_web_enable_ftp(LanWeb *l) { if (!l) return -1; ++lan_fake_ftp_starts; if (lan_fake_ftp_busy) { errno=EADDRINUSE; return -1; } return 0; }
 void lan_web_ftp_address(LanWeb *l,char *out,size_t cap) { if (l) snprintf(out,cap,"%s",lan_fake_ftp_busy?"":"ftp://198.51.100.20:9050"); }
 void lan_web_stats(LanWeb *l, LanWebStats *out)

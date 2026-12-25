@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(platform): LAN web page for importing games while the app is open | Strona WWW w sieci lokalnej do importu gier, gdy aplikacja jest otwarta */
+/* Module(platform): Themed LAN browser, game imports and file uploads | Panel WWW z motywami, importem gier i dogrywaniem plików */
 /* "Dostęp przez sieć" (lan_web.h, docs/LAN_ACCESS.md). One worker, one connection at a time, HTTP/1.1 without keep-alive.
  * All file operations use verified directory descriptors. Pages are static and names reach the browser as text. */
 #ifndef _GNU_SOURCE
@@ -31,7 +31,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #define ACCEPT_SLEEP_US 20000u
-#define PAGE_MAX 12288u
 #define PATHN STORAGE_PATH_MAX
 #define TEMP_NAME_N (sizeof(LAN_FS_RECOVER_PREFIX)-1+LAN_WEB_TOKEN_HEX+sizeof(LAN_WEB_PART))
 #define SPACE_RECHECK (16u*1024u*1024u)
@@ -52,7 +51,7 @@ struct LanWeb {
     Created created[LAN_WEB_CREATED_MAX];unsigned created_count,manifest_slots,entries,entries_max;
     char internal_parent[PATHN],local_dir[PATHN];int language;
     unsigned (*games)(void *,LanWebGame *,unsigned);int (*rescan)(void *);void *ctx;
-    char page[2][PAGE_MAX];
+    atomic_uint theme;
     char head[LAN_WEB_HEADER_MAX+1];unsigned char *buf;   /* upload buffer, also the JSON answer of /api/state */
     StorageTargetList targets;int mounts[STORAGE_TARGET_MAX];LanWebGame list[LAN_WEB_GAMES_MAX];
 };
@@ -99,92 +98,42 @@ static void put_u64(Out *o,uint64_t v){char t[24];snprintf(t,sizeof(t),"%llu",(u
 size_t lan_web_test_json(const char *text,char *out,size_t capacity){Out o={out,capacity,0,capacity>0};if(capacity)out[0]=0;put_json(&o,text?text:"");return o.fits?o.n:0;}
 #endif
 /* ---- page ---- */
-static const char style[]="body{font-family:sans-serif;margin:16px auto;max-width:760px;padding:0 12px;background:#111;color:#eee}"
-    "h1{font-size:22px}h2{font-size:18px;margin-top:28px}button,input,select{font-size:16px;padding:8px;margin:4px 0;border-radius:6px;border:1px solid #555;"
-    "background:#222;color:#eee}button{background:#7a3ff2;border:0;color:#fff;cursor:pointer}ul{padding-left:20px}li{margin:6px 0}"
-    ".m{color:#aaa;font-size:14px}.w{color:#fc6}label{display:block;margin-top:10px}";
-/* Texts the script reads by name (data-k): the page holds them as escaped element text. */
-static const struct {const char *name;unsigned key;} texts[]={
-    {"code_wrong",I18N_LAN_WEB_CODE_WRONG},{"code_locked",I18N_LAN_WEB_CODE_LOCKED},{"session_gone",I18N_LAN_WEB_SESSION_GONE},
-    {"drive_free",I18N_LAN_WEB_DRIVE_FREE},{"games_none",I18N_LAN_WEB_GAMES_NONE},{"imports_none",I18N_LAN_WEB_IMPORTS_NONE},
-    {"add",I18N_LAN_WEB_ADD},{"added",I18N_LAN_WEB_ADDED},{"add_exists",I18N_LAN_WEB_ADD_EXISTS},{"add_partial",I18N_LAN_WEB_ADD_PARTIAL},
-    {"ftp_count",I18N_LAN_WEB_FTP_COUNT},
-    {"upload_progress",I18N_LAN_WEB_UPLOAD_PROGRESS},{"upload_done",I18N_LAN_WEB_UPLOAD_DONE},{"upload_skipped",I18N_LAN_WEB_UPLOAD_SKIPPED},
-    {"err_name",I18N_LAN_WEB_ERR_NAME},{"err_exists",I18N_LAN_WEB_ERR_EXISTS},{"err_space",I18N_LAN_WEB_ERR_SPACE},
-    {"err_busy",I18N_LAN_WEB_ERR_BUSY},{"err_failed",I18N_LAN_WEB_ERR_FAILED},{"err_drive",I18N_LAN_WEB_ERR_DRIVE},{"err_empty",I18N_LAN_WEB_ERR_EMPTY},
-};
-static int page_make(char *out,size_t cap,int lang){
-    int b=lang==LANG_PL?I18N_LANG_PL:I18N_LANG_EN;
-#define L(key) i18n_builtin_text(b,(key))
-    Out o={out,cap,0,cap>0};if(cap)out[0]=0;
-    puts_(&o,lang==LANG_PL?"<!doctype html><html lang=\"pl\">":"<!doctype html><html lang=\"en\">");
-    puts_(&o,"<head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>");
-    put_html(&o,L(I18N_LAN_WEB_TITLE));puts_(&o,"</title><style>");puts_(&o,style);puts_(&o,"</style></head><body><h1>");
-    put_html(&o,L(I18N_LAN_WEB_TITLE));puts_(&o,"</h1><p class=\"m\">");put_html(&o,L(I18N_LAN_WEB_NOTE));puts_(&o,"</p>");
-    puts_(&o,"<form id=\"lf\" hidden><label for=\"code\">");put_html(&o,L(I18N_LAN_WEB_CODE_PROMPT));
-    puts_(&o,"</label><input id=\"code\" inputmode=\"numeric\" autocomplete=\"off\" maxlength=\"6\" pattern=\"[0-9]{6}\" required> <button>");
-    put_html(&o,L(I18N_LAN_WEB_CODE_SEND));puts_(&o,"</button><p id=\"lm\" class=\"w\"></p></form><div id=\"main\" hidden><h2>");
-    put_html(&o,L(I18N_LAN_WEB_DRIVES));puts_(&o,"</h2><ul id=\"drives\"></ul><h2>");put_html(&o,L(I18N_LAN_WEB_UPLOAD));
-    puts_(&o,"</h2><label for=\"drive\">");put_html(&o,L(I18N_LAN_WEB_UPLOAD_DRIVE));puts_(&o,"</label><select id=\"drive\"></select><label for=\"name\">");
-    put_html(&o,L(I18N_LAN_WEB_UPLOAD_NAME));puts_(&o,"</label><input id=\"name\" maxlength=\"120\" autocomplete=\"off\"><label for=\"dir\">");
-    put_html(&o,L(I18N_LAN_WEB_UPLOAD_FOLDER));puts_(&o,"</label><input id=\"dir\" type=\"file\" webkitdirectory multiple><label for=\"files\">");
-    put_html(&o,L(I18N_LAN_WEB_UPLOAD_FILES));puts_(&o,"</label><input id=\"files\" type=\"file\" multiple><p><button id=\"send\" type=\"button\">");
-    put_html(&o,L(I18N_LAN_WEB_UPLOAD_SEND));puts_(&o,"</button></p><p id=\"um\" class=\"w\"></p><p id=\"sk\" class=\"m\"></p><h2>");
-    put_html(&o,L(I18N_LAN_WEB_IMPORTS));puts_(&o,"</h2><ul id=\"imports\"></ul><p id=\"am\" class=\"w\"></p><h2>");
-    put_html(&o,L(I18N_LAN_WEB_GAMES));puts_(&o,"</h2><ul id=\"games\"></ul><p><button id=\"rf\" type=\"button\">");
-    put_html(&o,L(I18N_LAN_WEB_REFRESH));puts_(&o,"</button></p></div><div id=\"t\" hidden>");
-    for(unsigned i=0;i<sizeof(texts)/sizeof(texts[0]);++i){puts_(&o,"<span data-k=\"");puts_(&o,texts[i].name);puts_(&o,"\">");put_html(&o,L(texts[i].key));puts_(&o,"</span>");}
-    puts_(&o,"</div><script src=\"/app.js\"></script></body></html>");
-#undef L
-    return o.fits?0:-1;
+#include "lan_assets.h"
+#include "../assets/forest_jpeg.h"
+#include "ui_theme.h"
+
+void lan_web_set_theme(LanWeb *l,unsigned theme){
+    if(l)atomic_store(&l->theme,theme<UI_THEME_COUNT?theme:UI_THEME_STEAM);
 }
-/* The script: names reach the page through textContent; the token is kept in origin-scoped tab storage. */
-static const char script[]=
-"'use strict';const T={};document.querySelectorAll('#t span').forEach(s=>{T[s.dataset.k]=s.textContent;});\n"
-"const $=i=>document.getElementById(i);let tok='',drives=[],busy=false;\n"
-"try{tok=sessionStorage.getItem('pcglToken')||'';}catch(e){}\n"
-"function remember(t){tok=t;try{if(t)sessionStorage.setItem('pcglToken',t);else sessionStorage.removeItem('pcglToken');}catch(e){}}\n"
-"function f(k,o){let s=T[k]||'';for(const n in (o||{}))s=s.split('{'+n+'}').join(String(o[n]));return s;}\n"
-"function msg(i,k,o){$(i).textContent=k?f(k,o):'';}\n"
-"function el(t,x,c){const e=document.createElement(t);if(x!==undefined)e.textContent=x;if(c)e.className=c;return e;}\n"
-"async function api(m,u,b,h){let r;try{r=await fetch(u,{method:m,body:b,headers:Object.assign({'X-PCGL-Token':tok},h||{}),credentials:'same-origin',cache:'no-store'});}\n"
-" catch(e){return{status:0,error:'gone'};}let j={};try{j=await r.json();}catch(e){}j.status=r.status;return j;}\n"
-"const E={name:'err_name',exists:'err_exists',space:'err_space',busy:'err_busy',drive:'err_drive',locked:'code_locked',code:'code_wrong',\n"
-" unauthorized:'session_gone',gone:'session_gone',add_exists:'add_exists',partial:'add_partial'};\n"
-"function err(j){return E[j.error]||'err_failed';}\n"
-"async function start(){const j=tok?await api('GET','/api/session'):{};const on=!!j.token;if(!on)remember('');$('lf').hidden=on;$('main').hidden=!on;\n"
-" if(on)load();else if(j.status===0)msg('lm','session_gone');}\n"
-"$('lf').addEventListener('submit',async e=>{e.preventDefault();\n"
-" const j=await api('POST','/api/login','code='+encodeURIComponent($('code').value),{'Content-Type':'application/x-www-form-urlencoded'});\n"
-" $('code').value='';if(j.token){remember(j.token);msg('lm');start();}else msg('lm',err(j));});\n"
-"function gb(b){return (b/1e9).toFixed(1)+' GB';}\n"
-"async function load(){const j=await api('GET','/api/state');if(j.status!==200){if(j.status===401||j.status===403||j.status===0){remember('');$('main').hidden=true;$('lf').hidden=false;msg('lm','session_gone');}return;}\n"
-" drives=j.drives||[];const d=$('drives'),s=$('drive'),im=$('imports'),g=$('games'),keep=s.value;d.replaceChildren();s.replaceChildren();im.replaceChildren();g.replaceChildren();\n"
-" let any=false;for(const x of drives){const li=el('li');li.append(el('b',x.label),el('div',f('drive_free',{free:gb(x.free),usable:gb(x.usable)}),'m'));d.append(li);\n"
-"  const o=el('option',x.label);o.value=String(x.id);s.append(o);\n"
-"  for(const [names,ftp] of [[x.imports,false],[x.ftp_imports,true]])for(const n of names){any=true;const r=el('li');r.append(el('b',n),el('span',' '),el('span',x.label,'m'),el('span',' '));const b=el('button',T.add);b.type='button';\n"
-"   b.addEventListener('click',()=>add(x.id,n,ftp));r.append(b);im.append(r);}}\n"
-" if(keep)s.value=keep;if(!any)im.append(el('li',T.imports_none,'m'));\n"
-" for(const x of (j.games||[]))g.append(el('li',x.name));if(!(j.games||[]).length)g.append(el('li',T.games_none,'m'));}\n"
-"async function add(id,n,ftp){if(busy)return;let q='';if(ftp){const count=prompt(T.ftp_count);if(count===null)return;\n"
-" if(!/^[1-9][0-9]{0,3}$/.test(count)){msg('am','add_partial');return;}q='&n='+count;}\n"
-" busy=true;const j=await api('POST','/api/add?d='+id+'&f='+encodeURIComponent(n)+q);busy=false;msg('am',j.status===200?'added':err(j));load();}\n"
-"const N=/^[A-Za-z0-9 _.,'()+&!#@=~\\[\\]{}-]+$/;\n"
-"function ok(n){return n.length>0&&n.length<=120&&N.test(n)&&!/^[. ]/.test(n)&&!/[. ]$/.test(n)&&!/\\.pcgl-part$/i.test(n);}\n"
-"$('dir').addEventListener('change',()=>{const x=$('dir').files[0];if(x&&!$('name').value)$('name').value=x.webkitRelativePath.split('/')[0];});\n"
-"$('send').addEventListener('click',async()=>{if(busy)return;const files=[...$('files').files,...$('dir').files],name=$('name').value.trim(),id=$('drive').value;\n"
-" msg('um');$('sk').textContent='';if(!ok(name)){msg('um','err_name');return;}if(!files.length){msg('um','err_empty');return;}\n"
-" const list=[];let skipped=0,total=0;\n"
-" for(const x of files){let p=(x.webkitRelativePath||x.name).split('/');if(x.webkitRelativePath)p=p.slice(1);\n"
-"  if(!p.length||p.length>16||!p.every(ok)||p.join('/').length>=512){skipped++;continue;}list.push([p.join('/'),x]);total+=x.size;}\n"
-" if(skipped){msg('sk','upload_skipped',{count:skipped});return;}\n"
-" const dr=drives.find(x=>String(x.id)===id);if(!dr){msg('um','err_drive');return;}if(total>dr.usable){msg('um','err_space');return;}\n"
-" busy=true;let j=await api('POST','/api/folder?d='+id+'&f='+encodeURIComponent(name)+'&n='+list.length);if(j.status!==201){busy=false;msg('um',err(j));return;}\n"
-" let done=0;for(const [p,x] of list){msg('um','upload_progress',{done:done,total:list.length});\n"
-"  j=await api('PUT','/api/file?d='+id+'&f='+encodeURIComponent(name)+'&p='+encodeURIComponent(p),x,{'Content-Type':'application/octet-stream'});\n"
-"  if(j.status!==201){busy=false;msg('um',j.status===0?'err_failed':err(j));load();return;}done++;}\n"
-" busy=false;msg('um','upload_done',{total:done});load();});\n"
-"$('rf').addEventListener('click',load);start();\n";
+static size_t page_make(LanWeb *l,int lang){
+    Out o={(char *)l->buf,LAN_WEB_BUFFER,0,1};
+    int b=lang==LANG_PL?I18N_LANG_PL:I18N_LANG_EN;
+    puts_(&o,lang==LANG_PL?"<!doctype html><html lang=\"pl\"":"<!doctype html><html lang=\"en\"");
+    puts_(&o," data-theme=\"");put_u64(&o,atomic_load(&l->theme));puts_(&o,"\">");
+    for(unsigned i=0;i<sizeof(layout)/sizeof(layout[0]);++i){
+        puts_(&o,layout[i].html);
+        if(layout[i].key)put_html(&o,i18n_builtin_text(b,layout[i].key));
+    }
+    return o.fits?o.n:0;
+}
+/* Use all the UI palettes directly, including the independent focus colour
+ * of the Epic theme. Changing data-theme never interrupts an upload. */
+static size_t stylesheet(LanWeb *l){
+    Out o={(char *)l->buf,LAN_WEB_BUFFER,0,1};
+    for(unsigned i=0;i<UI_THEME_COUNT;++i){
+        const UiPalette *p=ui_palette(i);
+        char rule[512];
+        int n=snprintf(rule,sizeof(rule),
+            "[data-theme=\"%u\"]{--bg:#%06x;--ink:#%06x;--accent:#%06x;--dim:#%06x;--panel:#%06x;"
+            "--sel:#%06x;--deep:#%06x;--line:#%06x;--top:#%06x;--bottom:#%06x;--ok:#%06x;--warn:#%06x;"
+            "--danger:#%06x;--shadow:#%06x;--focus:#%06x;--apply:#%06x;}\n",
+            i,p->background,p->text,p->accent,p->muted,p->panel,p->selected,p->overlay,p->divider,
+            p->background_top,p->background_bottom,p->success,p->warning,p->danger,p->shadow,p->focus,p->apply);
+        if(n<0||(size_t)n>=sizeof(rule))return 0;
+        put(&o,rule,(size_t)n);
+    }
+    puts_(&o,style);return o.fits?o.n:0;
+}
 /* ---- HTTP ---- */
 typedef struct {
     char method[8];const char *target;size_t target_len;const char *query;size_t query_len;
@@ -212,7 +161,7 @@ static void respond(LanWeb *l,int fd,int status,const char *type,const char *ext
     char head[1024];
     int k=snprintf(head,sizeof(head),"HTTP/1.1 %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\nCache-Control: no-store\r\n"
         "Referrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nCross-Origin-Resource-Policy: same-origin\r\n"
-        "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; "
+        "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; form-action 'none'; "
         "frame-ancestors 'none'; base-uri 'none'\r\n%s\r\n",reason(status),type?type:"application/json; charset=utf-8",n,extra?extra:"");
     uint64_t end=np_milliseconds()+l->read_ms;
     if(k>0&&(size_t)k<sizeof(head)&&!send_all(l,fd,head,(size_t)k,end)&&n)(void)send_all(l,fd,body,n,end);
@@ -271,7 +220,10 @@ static int parse(LanWeb *l,size_t got,Req *r){
         else if(IS("Accept-Language"))r->language=v;
         else if(IS("Content-Type"))r->ctype=v;
         else if(IS("Transfer-Encoding"))r->chunked=1;
-        else if(IS("Expect"))r->expect=1;
+        else if(IS("Expect")){
+            if(r->expect)return 417;
+            r->expect=(end-v==12&&!strncasecmp(v,"100-continue",12))?1:-1;
+        }
         else if(IS("Content-Length")){
             if(r->length>=0)return 400;int64_t n=0;const char *d=v;unsigned digits=0;
             while(*d>='0'&&*d<='9'){if(++digits>15)return 413;n=n*10+(*d-'0');++d;}
@@ -355,15 +307,19 @@ static void close_mounts(LanWeb *l){
     for(unsigned i=0;i<STORAGE_TARGET_MAX;++i){lan_fs_close(l->mounts[i]);l->mounts[i]=-1;}
 }
 static void refresh_drives(LanWeb *l){
-    close_mounts(l);storage_targets_presence(&l->targets);
+    close_mounts(l);storage_targets_locations(&l->targets);
     for(unsigned i=0;i<STORAGE_TARGET_MAX&&!stopped(l);++i)l->mounts[i]=lan_fs_mount(&l->stop,&l->targets.targets[i]);
 }
 static int mount_fd(LanWeb *l,const StorageTarget *t){return l->mounts[t-l->targets.targets];}
-static const StorageTarget *drive_of(LanWeb *l,uint32_t id){
+static const StorageTarget *read_drive(LanWeb *l,uint32_t id){
     const StorageTarget *t=storage_targets_find(&l->targets,id);
-    if(!t||t->status!=STORAGE_STATUS_READY||stopped(l))return NULL;
+    if(!storage_target_listable(t)||mount_fd(l,t)<0||stopped(l))return NULL;
     if(t->kind==STORAGE_KIND_INTERNAL&&(!l->internal_parent[0]||!l->local_dir[0]))return NULL;
     return t;
+}
+static const StorageTarget *drive_of(LanWeb *l,uint32_t id){
+    const StorageTarget *t=read_drive(l,id);
+    return t&&t->status==STORAGE_STATUS_READY?t:NULL;
 }
 static uint64_t usable(LanWeb *l,const StorageTarget *t,uint64_t free_bytes){
     uint64_t reserve=storage_target_reserve(t);
@@ -433,10 +389,12 @@ static void api_state(LanWeb *l,int fd,int lang,uint64_t session){
     Out o={(char *)l->buf,LAN_WEB_BUFFER,0,1};l->buf[0]=0;
     puts_(&o,"{\"drives\":[");int first=1;
     for(uint32_t i=0;i<l->targets.count&&i<STORAGE_TARGET_MAX;++i){
-        const StorageTarget *t=drive_of(l,l->targets.targets[i].id);if(!t)continue;
+        const StorageTarget *t=read_drive(l,l->targets.targets[i].id);if(!t)continue;
         char label[64];drive_label(t,lang,label,sizeof(label));
         if(!first)puts_(&o,",");first=0;
         puts_(&o,"{\"id\":");put_u64(&o,t->id);puts_(&o,",\"label\":\"");put_json(&o,label);puts_(&o,"\",\"free\":");put_u64(&o,t->free_bytes);
+        puts_(&o,",\"total\":");put_u64(&o,t->total_bytes);
+        puts_(&o,",\"writable\":");put_u64(&o,t->status==STORAGE_STATUS_READY);
         puts_(&o,",\"usable\":");put_u64(&o,usable(l,t,t->free_bytes));puts_(&o,",\"imports\":[");
         unsigned listed=0;
         int root=import_root(l,t,0);
@@ -500,7 +458,7 @@ static int make_subdir(LanWeb *l,const StorageTarget *t,int parent,const char *n
     memcpy(entry->path,rel,len);entry->path[len]=0;return 0;
 }
 int lan_web_ftp_mkdir(LanWeb *l,const StorageTarget *t,int parent,const char *leaf,const char *rel){
-    if(!rel)return make_dir(l,t,parent,leaf);   /* common import root */
+    if(!rel)return make_dir(l,t,parent,leaf);   /* common import root or an existing game */
     Created *c=ftp_created(l,t->id,rel);
     const char *sub=strchr(rel,'/');
     if(sub){
@@ -596,6 +554,51 @@ static int query_number(const Req *r,const char *key,unsigned max,uint32_t *out)
     for(const char *p=num;*p;++p){if(*p<'0'||*p>'9')return -1;v=v*10+(unsigned)(*p-'0');if(v>max)return -1;}
     *out=(uint32_t)v;return 0;
 }
+/* Only the two virtual FTP trees, never an absolute client-supplied path.
+ * Page by raw directory position, not by an unbounded allocation of names. */
+static void api_list(LanWeb *l,int fd,const Req *r){
+    char tree[24],path[LAN_FS_TREE_MAX];uint32_t id,offset;
+    if(query_number(r,"d",255,&id)||field(r->query,r->query_len,"t",tree,sizeof(tree))||
+       (strcmp(tree,"Games")&&strcmp(tree,LAN_FS_IMPORT_DIR))||
+       field(r->query,r->query_len,"p",path,sizeof(path))||
+       query_number(r,"offset",LAN_FS_WALK_MAX,&offset)){fail(l,fd,400,"name");return;}
+    int games=!strcmp(tree,"Games");
+    if(path[0]&&!lan_fs_tree_path(games,path)){fail(l,fd,400,"name");return;}
+    refresh_drives(l);const StorageTarget *t=read_drive(l,id);
+    if(!t){fail(l,fd,404,"drive");return;}
+    int dir=games?lan_fs_library(&l->stop,t,mount_fd(l,t),l->local_dir):import_root(l,t,0);
+    if(dir<0&&errno==ENOENT&&!path[0]){
+        static const char empty[]="{\"entries\":[],\"next\":0}";
+        respond(l,fd,200,NULL,NULL,empty,sizeof(empty)-1);return;
+    }
+    for(char *part=path;dir>=0&&*part;){
+        char *slash=strchr(part,'/');if(slash)*slash=0;
+        int child=stopped(l)?-1:lan_fs_dir_at(dir,part,t->dev);
+        lan_fs_close(dir);dir=child;if(!slash)break;part=slash+1;
+    }
+    if(dir<0){fail(l,fd,404,"drive");return;}
+    DIR *d=lan_fs_read_dir(dir,t->dev);
+    unsigned budget=LAN_FS_WALK_MAX,seen=0,count=0,next=0;int error=!d;
+    Out o={(char *)l->buf,LAN_WEB_BUFFER,0,1};puts_(&o,"{\"entries\":[");
+    while(d){
+        struct dirent *entry=lan_fs_next_entry(&l->stop,d,&budget);
+        if(!entry){error=errno;break;}
+        if(seen++<offset)continue;
+        if(count==256||o.n+2048>=o.cap){next=seen-1;break;}
+        const char *name=entry->d_name;struct stat st;
+        if(!lan_fs_visible_name(games,name,strlen(name)))continue;
+        if(lan_fs_entry(dir,t->dev,name,&st)){
+            if(errno==ESTALE||errno==ENOENT)continue;
+            error=errno;break;
+        }
+        puts_(&o,count++?",{\"name\":\"":"{\"name\":\"");put_json(&o,name);
+        if(S_ISDIR(st.st_mode))puts_(&o,"\",\"dir\":true}");
+        else{puts_(&o,"\",\"size\":");put_u64(&o,(uint64_t)st.st_size);puts_(&o,"}");}
+    }
+    if(d)closedir(d);lan_fs_close(dir);
+    puts_(&o,"],\"next\":");put_u64(&o,next);puts_(&o,"}");
+    if(error||!o.fits)fail(l,fd,500,"drive");else respond(l,fd,200,NULL,NULL,o.out,o.n);
+}
 static int query_drive(const Req *r,uint32_t *drive,char *name,size_t cap){
     return query_number(r,"d",255,drive)||field(r->query,r->query_len,"f",name,cap)||!lan_fs_folder_ok(name);
 }
@@ -622,15 +625,17 @@ static void api_folder(LanWeb *l,int fd,const Req *r,uint64_t session){
     memcpy(c->name,name,strlen(name)+1);l->manifest_slots+=expected;
     count(l,&l->stats.folders);ok_json(l,fd,201);
 }
-/* Lookup by components from the verified import directory. Filesystem comparison rules apply to names. */
-static int file_parent(LanWeb *l,const StorageTarget *t,int game,const char *rel,Created *create,char leaf[LAN_WEB_NAME_MAX+1]){
+/* Walk from the verified import or Games root. Never create a game here. */
+static int file_parent(LanWeb *l,const StorageTarget *t,int game,const char *rel,Created *manifest,int create,char leaf[256]){
     int fd=lan_fs_dir_at(game,".",t->dev);if(fd<0)return -1;
     for(const char *p=rel;;){
         const char *slash=strchr(p,'/');
         if(!slash){strcpy(leaf,p);return fd;}
         size_t n=(size_t)(slash-p);memcpy(leaf,p,n);leaf[n]=0;
         int child=stopped(l)?-1:lan_fs_dir_at(fd,leaf,t->dev);
-        if(child<0&&errno==ENOENT&&create&&(!make_subdir(l,t,fd,leaf,create,rel,(size_t)(slash-rel))||errno==EEXIST))
+        /* For direct additions, the first component must already be a game. */
+        if(child<0&&errno==ENOENT&&create&&(manifest||p!=rel)&&lan_fs_name_check(leaf,n)&&
+           (!make_subdir(l,t,fd,leaf,manifest,rel,(size_t)(slash-rel))||errno==EEXIST))
             child=lan_fs_dir_at(fd,leaf,t->dev);
         lan_fs_close(fd);fd=child;if(fd<0)return -1;p=slash+1;
     }
@@ -689,27 +694,34 @@ static void test_pause(unsigned bit){
 }
 unsigned lan_web_test_waiting(void){return atomic_load(&test_waiting);}
 #endif
-static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session){
+static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session,int direct){
     uint64_t start=np_milliseconds();uint32_t id;char name[LAN_WEB_NAME_MAX+1],rel[LAN_WEB_REL_MAX];
-    if(query_drive(r,&id,name,sizeof(name))||field(r->query,r->query_len,"p",rel,sizeof(rel))||!lan_web_path_check(rel)){
+    if((direct?query_number(r,"d",255,&id):query_drive(r,&id,name,sizeof(name)))||
+       field(r->query,r->query_len,"p",rel,sizeof(rel))||
+       !(direct?lan_fs_game_destination(rel):lan_web_path_check(rel))){
         count(l,&l->stats.failed_uploads);fail(l,fd,400,"name");return;}
     if(r->length<0){count(l,&l->stats.failed_uploads);fail(l,fd,411,"failed");return;}
-    Created *c=created_find(l,id,name,session);if(!c){count(l,&l->stats.failed_uploads);fail(l,fd,403,"name");return;}
-    if(c->complete>=c->expected){count(l,&l->stats.failed_uploads);fail(l,fd,409,"exists");return;}
+    Created *c=direct?NULL:created_find(l,id,name,session);if(!direct&&!c){count(l,&l->stats.failed_uploads);fail(l,fd,403,"name");return;}
+    if(c&&c->complete>=c->expected){count(l,&l->stats.failed_uploads);fail(l,fd,409,"exists");return;}
     refresh_drives(l);const StorageTarget *t=drive_of(l,id);if(!t){count(l,&l->stats.failed_uploads);fail(l,fd,404,"drive");return;}
-    char leaf[LAN_WEB_NAME_MAX+1],temp[TEMP_NAME_N]="";struct stat st;LanFsNode temporary={0},parent_node,live_node;
-    int root=import_root(l,t,0),game=-1,parent=-1,out=-1,live=-1,error=0,owns_temp=0;
-    if(root<0||(game=open_import(root,c))<0)goto failed;
+    char leaf[256],temp[TEMP_NAME_N]="";struct stat st;LanFsNode temporary={0},parent_node,live_node;
+    int root=-1,game=-1,parent=-1,out=-1,live=-1,error=0,owns_temp=0;
+    if(direct)game=lan_fs_library(&l->stop,t,mount_fd(l,t),l->local_dir);
+    else {root=import_root(l,t,0);if(root>=0)game=open_import(root,c);}
+    if(game<0)goto failed;
     if(require_space(l,t,game,(uint64_t)r->length,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
-    parent=file_parent(l,t,game,rel,c,leaf);
+    parent=file_parent(l,t,game,rel,c,1,leaf);
     if(parent<0||lan_fs_identify(parent,&parent_node)||lan_fs_absent(parent,leaf))goto failed;
     if(require_space(l,t,parent,(uint64_t)r->length,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
+    if(direct&&(root=import_root(l,t,1))<0)goto failed;
     char random[LAN_WEB_TOKEN_HEX+1];if(random_hex(random,LAN_WEB_TOKEN_HEX)){errno=EIO;goto failed;}
     snprintf(temp,sizeof(temp),"%s%s%s",LAN_FS_RECOVER_PREFIX,random,LAN_WEB_PART);
     if((out=lan_web_ftp_temp(l,root,temp))<0)goto failed;
     if(fstat(out,&st))goto failed;
     temporary=lan_fs_node(&st);owns_temp=1;
     if(!S_ISREG(st.st_mode)||temporary.dev!=t->dev||st.st_nlink!=1){errno=ESTALE;goto failed;}
+    static const char proceed[]="HTTP/1.1 100 Continue\r\n\r\n";
+    if(r->expect&&send_all(l,fd,proceed,sizeof(proceed)-1,start+l->read_ms)){errno=ECONNRESET;goto failed;}
     set_uploading(l,1);
     if(upload_body(l,t,fd,r,out,parent,start)||fstat(out,&st))goto failed;
     if(close(out)){out=-1;goto failed;}out=-1;
@@ -718,8 +730,10 @@ static void api_file(LanWeb *l,int fd,const Req *r,uint64_t session){
 #endif
     /* Reopen the named tree before publishing, so a moved or swapped parent cannot redirect the file. */
     if(current_mount(l,t))goto failed;
-    live=import_root(l,t,0);int live_game=live>=0?open_import(live,c):-1;lan_fs_close(live);
-    live=live_game>=0?file_parent(l,t,live_game,rel,0,leaf):-1;lan_fs_close(live_game);
+    int live_game;
+    if(direct)live_game=lan_fs_library(&l->stop,t,mount_fd(l,t),l->local_dir);
+    else{live=import_root(l,t,0);live_game=live>=0?open_import(live,c):-1;lan_fs_close(live);}
+    live=live_game>=0?file_parent(l,t,live_game,rel,NULL,0,leaf):-1;lan_fs_close(live_game);
     if(live<0||lan_fs_identify(live,&live_node))goto failed;
     if(!lan_fs_same(live_node,parent_node)||!lan_fs_same_staged(t,root,temp,&st)){errno=ESTALE;goto failed;}
     if(require_space(l,t,parent,0,1)){if(errno!=ECANCELED)errno=ENOSPC;goto failed;}
@@ -737,6 +751,7 @@ done:
     lan_fs_close(live);lan_fs_close(parent);lan_fs_close(game);lan_fs_close(root);set_uploading(l,0);
     if(!error)ok_json(l,fd,201);
     else if(error==ETIMEDOUT)fail(l,fd,408,"failed");
+    else if(direct&&error==ENOENT)fail(l,fd,404,"drive");
     else if(error!=ECANCELED&&error!=ECONNRESET)fs_fail(l,fd,error,0);
 }
 static const ManifestEntry *manifest_find(const ManifestEntry *entries,unsigned count,const char *path){
@@ -919,6 +934,22 @@ static void api_login(LanWeb *l,int fd,const Req *r,uint64_t end){
     int n=snprintf(body2,sizeof(body2),"{\"token\":\"%s\"}",s.csrf);
     respond(l,fd,200,NULL,extra,body2,n>0?(size_t)n:0);wipe(extra,sizeof(extra));wipe(body2,sizeof(body2));wipe(&s,sizeof(s));
 }
+/* No filesystem paths from the HTTP request. These are all build-time assets. */
+static int page_asset(LanWeb *l,int fd,const Req *r,int get,int lang){
+    const char *type,*body=(char *)l->buf;size_t n;
+    if(path_is(r,"/")){type="text/html; charset=utf-8";n=page_make(l,lang);}
+    else if(path_is(r,"/app.css")){type="text/css; charset=utf-8";n=stylesheet(l);}
+    else if(path_is(r,"/app.js")){type="text/javascript; charset=utf-8";body=script;n=sizeof(script)-1;}
+    else if(path_is(r,"/body.ttf")){type="font/ttf";body=(const char *)body_font;n=sizeof(body_font);}
+    else if(path_is(r,"/title.ttf")){type="font/ttf";body=(const char *)title_font;n=sizeof(title_font);}
+    else if(path_is(r,"/forest.jpg")){type="image/jpeg";body=(const char *)forest_jpeg;n=sizeof(forest_jpeg);}
+    else if(path_is(r,"/theme")){type="application/json";n=(size_t)snprintf((char *)l->buf,32,"%u",atomic_load(&l->theme));}
+    else return 0;
+    if(!get)fail(l,fd,405,"bad_request");
+    else if(!n)fail(l,fd,500,"failed");
+    else respond(l,fd,200,type,NULL,body,n);
+    return 1;
+}
 /* One request. */
 static void serve(LanWeb *l,int fd,uint64_t accepted){
     uint64_t end=accepted+l->read_ms;
@@ -929,10 +960,12 @@ static void serve(LanWeb *l,int fd,uint64_t accepted){
     if(st){count(l,&l->stats.bad_requests);fail(l,fd,st,"bad_request");return;}
     if(!value_is(r.host,l->host)){count(l,&l->stats.bad_requests);fail(l,fd,421,"bad_request");return;}   /* DNS rebinding */
     if(r.chunked){count(l,&l->stats.bad_requests);fail(l,fd,501,"bad_request");return;}
-    if(r.expect){count(l,&l->stats.bad_requests);fail(l,fd,417,"bad_request");return;}
     int get=!strcmp(r.method,"GET"),post=!strcmp(r.method,"POST"),put_=!strcmp(r.method,"PUT"),lang=lang_of(l,&r);
-    if(path_is(&r,"/")){if(!get){fail(l,fd,405,"bad_request");return;}const char *p=l->page[lang];respond(l,fd,200,"text/html; charset=utf-8",NULL,p,strlen(p));return;}
-    if(path_is(&r,"/app.js")){if(!get){fail(l,fd,405,"bad_request");return;}respond(l,fd,200,"text/javascript; charset=utf-8",NULL,script,sizeof(script)-1);return;}
+    int file=put_&&path_is(&r,"/api/file"),direct=put_&&path_is(&r,"/api/game");
+    if(r.expect&&(r.expect!=1||(!file&&!direct))){
+        count(l,&l->stats.bad_requests);fail(l,fd,417,"bad_request");return;
+    }
+    if(page_asset(l,fd,&r,get,lang))return;
     if(r.target_len<5||memcmp(r.target,"/api/",5)){fail(l,fd,404,"not_found");return;}
     /* every API call: same origin when the browser says where it comes from */
     if(r.origin&&!value_is(r.origin,l->origin)){count(l,&l->stats.unauthorized);fail(l,fd,403,"unauthorized");return;}
@@ -943,18 +976,19 @@ static void serve(LanWeb *l,int fd,uint64_t accepted){
     uint64_t session=l->sessions[s].serial;
     if(get&&path_is(&r,"/api/session")){char b[64];int n=snprintf(b,sizeof(b),"{\"token\":\"%s\"}",l->sessions[s].csrf);
         respond(l,fd,200,NULL,NULL,b,n>0?(size_t)n:0);wipe(b,sizeof(b));return;}
-    if(get&&path_is(&r,"/api/state")){
+    if(get&&(path_is(&r,"/api/state")||path_is(&r,"/api/list"))){
         if(lan_fs_try_write()){fail(l,fd,429,"busy");return;}
-        api_state(l,fd,lang,session);lan_fs_end_write();return;
+        if(path_is(&r,"/api/list"))api_list(l,fd,&r);else api_state(l,fd,lang,session);
+        lan_fs_end_write();return;
     }
     if(get){fail(l,fd,404,"not_found");return;}
-    int folder=post&&path_is(&r,"/api/folder"),add=post&&path_is(&r,"/api/add"),file=put_&&path_is(&r,"/api/file");
-    if(folder||add||file){
+    int folder=post&&path_is(&r,"/api/folder"),add=post&&path_is(&r,"/api/add");
+    if(folder||add||file||direct){
         if(lan_fs_try_write()){fail(l,fd,429,"busy");return;}
         if(atomic_load(&l->ftp_writers))fail(l,fd,429,"busy");
         else if(folder)api_folder(l,fd,&r,session);
         else if(add)api_add(l,fd,&r,session);
-        else api_file(l,fd,&r,session);
+        else api_file(l,fd,&r,session,direct);
         lan_fs_end_write();return;
     }
     fail(l,fd,post||put_?404:405,"not_found");
@@ -1014,7 +1048,7 @@ LanWeb *lan_web_start(const LanWebConfig *config,char *url,size_t url_capacity,c
     snprintf(l->local_dir,sizeof(l->local_dir),"%s",config->local_dir?config->local_dir:"");
     l->language=config->language==I18N_LANG_PL?I18N_LANG_PL:I18N_LANG_EN;l->games=config->games;l->rescan=config->rescan;l->ctx=config->ctx;
     int error=EINVAL;unsigned char r[4];
-    if(page_make(l->page[LANG_PL],PAGE_MAX,LANG_PL)||page_make(l->page[LANG_EN],PAGE_MAX,LANG_EN))goto fail;
+    atomic_init(&l->theme,UI_THEME_STEAM);
     if(np_random(r,sizeof(r))){error=EIO;goto fail;}
     {uint32_t v=((uint32_t)r[0]<<24|(uint32_t)r[1]<<16|(uint32_t)r[2]<<8|r[3])%1000000u;snprintf(l->code,sizeof(l->code),"%06u",(unsigned)v);wipe(r,sizeof(r));}
     error=EADDRINUSE;

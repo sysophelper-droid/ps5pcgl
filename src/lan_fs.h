@@ -9,6 +9,7 @@
 #define LAN_FS_NAME_MAX 120u
 #define LAN_FS_REL_MAX 512u
 #define LAN_FS_DEPTH_MAX 16u
+#define LAN_FS_TREE_MAX (LAN_FS_NAME_MAX+LAN_FS_REL_MAX+1u)
 #define LAN_FS_IMPORT_DIR "ps5pcgl-import"
 #define LAN_FS_PART ".pcgl-part"
 #define LAN_FS_TEMP_PREFIX ".pcgl-upload-"
@@ -21,6 +22,11 @@ typedef struct {LanFsNode node;uint64_t size;struct timespec mtime;} LanFsStamp;
 typedef enum {LAN_FS_METADATA_EXACT,LAN_FS_METADATA_SECONDS,LAN_FS_METADATA_FAT} LanFsMetadata;
 int lan_fs_name_check(const char *,size_t);
 int lan_fs_path_check(const char *);
+int lan_fs_visible_name(int games,const char *,size_t);
+int lan_fs_tree_path(int games,const char *);
+int lan_fs_game_destination(const char *);
+int lan_fs_entry(int dir,uint64_t dev,const char *,struct stat *);
+int lan_fs_library(const atomic_int *,const StorageTarget *,int mount,const char *local_dir);
 int lan_fs_folder_ok(const char *);
 int lan_fs_stopped(const atomic_int *);
 void lan_fs_close(int);

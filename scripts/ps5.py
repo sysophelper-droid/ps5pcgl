@@ -212,7 +212,7 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "src/shaders").glob("*")) if p.is_file()]
     inputs += ["scripts/ps5.py", "scripts/diagnostics.py", "toolchain.lock.json", "Makefile"]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "service").rglob("*")) if p.is_file() and "node_modules" not in p.parts]
-    inputs += ["scripts/network_deps.py", "scripts/service.py", "network-deps.lock.json", "steam-protocol.lock.json"]
+    inputs += ["scripts/lan_assets.py", "scripts/network_deps.py", "scripts/service.py", "network-deps.lock.json", "steam-protocol.lock.json"]
     inputs += ["scripts/contract.py", "scripts/contract_http.py", "scripts/steam_adapter.py",
                "scripts/contract_setup.py", "scripts/contract_codegen.py"]
     inputs += [str(p.relative_to(ROOT)) for p in sorted((ROOT / "contract").rglob("*")) if p.is_file()]
@@ -268,7 +268,9 @@ def build(log_host=None, log_port=9022, selftest=False, headless=False, screen_s
     if not headless:
         args += ["-lSceVideoOut", "-lSceSystemService", "-lScePad", "-lSceUserService"]
     if interactive:
+        import lan_assets
         import network_deps
+        lan_assets.generate(BUILD)
         tls_source,tls_archive=network_deps.build()
         network_deps.configuration(BUILD, release=release)
         args += ["-I", tls_source / "include", "-I", ROOT / "src", '-DMBEDTLS_CONFIG_FILE="tls_config.h"',

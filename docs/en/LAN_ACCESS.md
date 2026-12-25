@@ -2,13 +2,12 @@
 
 [Polska wersja](../LAN_ACCESS.md)
 
-Status 1.4.5 (test). The modules `src/lan_web.c`, `src/lan_ftp.c` and `src/lan_fs.c` are wired in `src/ui_bridge_net.c`.
+Build for PS5 testing. This branch restores the Network access switch.
+Enable it to browse files, import new games and add files to existing games.
+Both services run only while the app is open. [Local games](LOCAL_GAMES.md)
 
-A browser or FTP client on the same home network sends games to the console into a **new import folder**. The browser can
-add a completed import as a local game. Network access works while the player has switched it on and the app is open.
-[Local games](LOCAL_GAMES.md)
-
-> **1.4.5:** the "Network access" row is hidden on the console — the 2026-12-16 trial showed that the file layer (descriptor-relative operations through libkernel) does not reach the drives there (USB not listed, FTP writes failed). The code and host tests stay; finishing it is in the backlog.
+**Only enable access on a trusted network.** Anyone with the code can add files to game folders,
+including executables. Turn access off after transferring files. HTTP and FTP are unencrypted.
 
 ## 1. On the console
 
@@ -28,9 +27,10 @@ While running the description also shows "Receiving a file from the browser" and
 
 ## 2. The page in the browser
 
-The page is built into the app (HTML + the `/app.js` script, no external resources), in Polish or English following the
-`Accept-Language` header (otherwise the app language). Texts come from the built-in catalogue (`lan.web.*`, protected like
-`lan.page.*` — a community language file cannot change them).
+The console serves the HTML, CSS, script, Barlow fonts and Christmas background. The page uses the Steam, Epic,
+GOG and Christmas palettes from `ui_theme.h`. While the tab is visible and idle it checks the console theme
+every 5 seconds. Theme changes preserve pairing and transfers. The `Accept-Language` header selects
+Polish or English, with the app language as fallback. The page uses the built-in `lan.web.*` catalogue.
 
 1. **Pairing code** — a right code gives a session cookie (`pcgl`, 128 random bits, `HttpOnly`, `SameSite=Strict`, no expiry
    date) and a separate CSRF token. The page keeps the token in tab storage scoped to the address and port, so reloading
@@ -38,12 +38,12 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
 2. **Drives** — internal storage, USB 1–8, extended storage, M.2 SSD: free space and space "for games" = free − the app's
    reserve (`APP_PATHS_CONSOLE_RESERVE` 60 GiB on `/data`, `STORAGE_EXT_RESERVE` 16 GiB on `/mnt/ext*`) − 64 MiB. Internal
    storage only when the private folder lies in `/data` (like `APP_PATH_LOCAL`).
-3. **New game into the import folder** — choose the drive, a new folder name, and the game folder or individual files. The
+3. **Import a game** — choose the drive, a new folder name, and the game folder or individual files. The
    browser declares the number of files when it creates the import. Each file streams to an exclusive temporary file
    `.pcgl-upload-v2-<32 hex digits>.pcgl-part` directly in the drive's `ps5pcgl-import` directory. Internal storage uses the same
    directory under the private app folder. Once synced, each file is published inside the named import and recorded in its
    in-memory manifest.
-4. **Import folders** — the browser offers **“Add as a local game”** after all declared files are stored and the tree for its
+4. **Ready to add** — the browser offers **“Add as a local game”** after all declared files are stored and the tree for its
    paired import is validated in this server run. Add rechecks the full tree against the manifest and returns 409 if any file
    is missing, changed, unexpected or unreadable, or if the walk fails. The folder moves within the same drive to `APP_PATH_LOCAL/<name>` or
    `<drive>/Games/<name>`. The scan picks the byte-order first case variant of `Games`, which must be a real directory.
@@ -54,7 +54,14 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
    difference of up to 2 seconds. FAT32 volumes are ineligible as game targets. At startup the server removes recognized
    staging files from the top level of the import directory. It also retries removal of a staging name left by a link
    publication. The file becomes accessible over FTP once the second name is removed.
-5. **Local games** — list of local game names (text only).
+5. **Browse files** — select a drive and the `Games` or `ps5pcgl-import` tab. Open a directory by clicking its name.
+   Use the drive or folder name in the path bar to go back. The list shows up to 256 entries per page and file sizes.
+   Choose **Refresh** after changing drives or finishing an FTP transfer. Expand **Local games** to see games
+   discovered by the library scan.
+6. **Add files** — open an existing game folder in `Games` and optionally a subfolder. Choose files or a folder
+   and click **Send to the console**. Adding a folder keeps its name. For a new game import the selected folder name
+   becomes the suggested game name. There is no need to add the game to the library again.
+   Each completed file stays on disk. A name conflict stops the transfer and preserves the existing file.
 
 ## 3. Security
 
@@ -64,9 +71,9 @@ The page is built into the app (HTML + the `/app.js` script, no external resourc
 | Guessing the code | 6 digits, 5 tries, then a 60 s lock; constant-time comparison |
 | CSRF / other sites | The `SameSite=Strict` cookie and `X-PCGL-Token` are both required on every authenticated API request, including `/api/state` and `/api/session`. If supplied, `Origin` must match the LAN server. |
 | DNS rebinding | The `Host` header must be exactly `<IP>:<port>` (else 421) |
-| Paths | Names only from a safe ASCII set `[A-Za-z0-9 _.,'()+&!#@=~[]{}-]`, 1–120 bytes, no dot/space at the start or end, no reserved Windows names and no `.pcgl-part`; file path: ≤ 16 levels, < 512 bytes, no `..`, no absolute paths or empty components |
-| Links | Each path component is opened from a verified directory descriptor with `O_DIRECTORY\|O_NOFOLLOW` and checked with `fstat`. The app creates random temporary names with `O_EXCL` and rejects an existing publication target. |
-| Writing outside the import | Upload and validation use the directory descriptors of the selected mount and the import created by this pairing. Cleanup uses directory descriptors and never follows links. |
+| Paths | New names use 1–120 ASCII bytes from `[A-Za-z0-9 _.,'()+&!#@=~[]{}-]`. Leading or trailing dots or spaces, Windows reserved names and the `.pcgl-part` suffix are rejected. Existing names under `Games` can contain UTF-8. A path within an import or below `Games` has up to 16 components and fewer than 512 bytes. |
+| Links | PS5 checks the directory chain with `lstat`, compares the device and inode with the open descriptor via `fstat` and uses `O_NOFOLLOW`. Temporary files have random names and use `O_EXCL`. The server reopens the destination before publication and rejects occupied names. |
+| Write scope | Web and FTP allow imports and creation of new files and subfolders in existing games. Remote deletion, renaming, downloading and overwriting are unavailable under `Games`. Creating a top-level game in `Games` requires a verified import. |
 | Full drive | A fresh space probe on the destination descriptor must succeed and show usable space before creating any file or directory. `Content-Length`, the storage reserve and metadata count against that space. The worker rechecks space during long writes. |
 | Resources | HTTP serves one connection at a time (backlog 8). First byte within 2 s and complete headers within 10 s of accept. Uploads get a 30 s grace period and must sustain 64 KiB/s per 30 s window. They also have a total deadline of 30 s plus declared size divided by 64 KiB/s. HTTP limits include 8 KiB of headers, a 2 KiB request line, 48 headers and a 256 B login body. Web and FTP share limits of 32 active imports, 8,192 file manifest slots and 16,384 file and directory creations per server run. A single import can create up to 8,192 subdirectories. Each file transfer connection has a 256 KiB buffer from `memory_budget`. |
 | Content injection | Fixed pages, HTML-escaped texts, data in JSON with `<>&'"` escaped, the script inserts names only as `textContent`; CSP `default-src 'none'; script-src 'self'; …`, `X-Frame-Options: DENY`, `nosniff`, `no-referrer`, `no-store` |
@@ -86,17 +93,15 @@ Event `local.scan` ([LOCAL_GAMES.md](LOCAL_GAMES.md) §6), codes and numbers onl
 | 44 | stop requested for game launch | 0 |
 | 45 | FTP startup failed, web stays active | errno |
 
-In 1.4.6 a build with a log host checks the drives on the local games worker at startup and on manual rescan.
-Test with a USB drive connected. LAN stays hidden. The probe only reads data and starts no server.
-Compare with `storage.target`. For `local.scan 46` the error field is the mask of available libkernel functions
-(`syscall` 1, `__syscall` 2, `mkdirat` 4, `fstatat` 8, `unlinkat` 16, `renameat` 32, `linkat` 64).
-When both first functions are absent, check availability of the individual operations required for import.
+In builds with a log host, the local library scan runs a read-only probe even with network access off.
+`local.scan 46` with value 128 indicates checked paths. The old probe reported libkernel exports.
+PS5 logs showed a zero mask, `EINVAL` opening USB (111) and `ENOSYS` reading internal storage metadata (102).
+The native app now uses ordinary filesystem operations without `*at` calls.
 
-Drive codes follow `100 + 10 × index + stage`. Index 0 is internal, 1–8 USB and 9–10 extended storage.
-Stage 0 gives the status from the ordinary scan. Further stages show 0 or errno for opening the LAN mount (1),
-`fstatat(".")` (2), opening the import parent (3) and checking space (4).
-For example, 110 = 0 and 111 = EINVAL means the ordinary scan sees USB 1 and opening the LAN mount fails.
-FTP writing needs a separate trial once access is restored.
+Codes follow `100 + 10 × index + stage`. Index 0 is internal, 1–8 USB, 9 extended storage and 10 M.2.
+Stage 0 gives the ordinary scan status. Stages 1–4 give 0 or errno for opening the mount, reading metadata,
+opening the import parent and checking space. Compare `110–114` for USB 1 and `200–204` for M.2 with
+`storage.target`. Read-only checks do not verify writes.
 
 ## 5. Limitations
 
@@ -104,17 +109,17 @@ FTP writing needs a separate trial once access is restored.
 - An interrupted file must be sent from the start. The browser accepts one write at a time. During an FTP upload, the web page reports busy if you try to write or add a game.
 - A subnet other than the console's /24 (e.g. a phone on a guest network) is refused.
 - The manifest expires when the server stops. Incomplete folders stay in staging and can be removed manually.
-- On FreeBSD volumes that require a checked rename, an independent filesystem writer can race the last destination check.
-  A target whose kernel rejects descriptor-relative operations is unavailable for web import.
+- The PS5 app lacks an atomic no-replace rename. HTTP and FTP share a writer lock. An independent program
+  could change a directory or file between the final check and the operation. Avoid modifying the same folders
+  with other tools during a transfer.
 
 ## 6. Tests
 
-`tests/test_lan_web.py` (ASan/UBSan, real sockets on loopback, temporary folders as drives), `tests/test_qr.py` (QR code of
-the address), `tests/test_ui_bridge.py` (stop acknowledgement, switch and launch interleaving),
-`tests/test_app_shell.py` and `tests/test_ui_screens.py` (Settings row). Host tests cover pairing and lockout after incorrect
-codes, uploading and adding a game folder, and rejecting paths outside the import directory. PS5 trials cover pairing
-from a phone, importing to an exFAT USB drive, and stopping the server when a game launches.
-
+`tests/test_lan_web.py` and `tests/test_lan_ftp.py` use real loopback sockets and temporary directories.
+`tests/test_lan_console.py` repeats both suites using the PS5 path implementation. Coverage includes both drives,
+storage changes, pairing, traversal attempts, name checks, interrupted writes and import integrity.
+`tests/test_ui_bridge.py`, `tests/test_app_shell.py` and `tests/test_ui_screens.py` check settings, themes
+and server shutdown. M.2, USB exFAT, both protocols and game launch still require separate testing on the console.
 
 ## 7. FTP access
 
@@ -127,7 +132,7 @@ FTP address in the address bar. In either client, enter user `ps5` and **the sam
 | Control port | First available TCP port from 9050–9059. The panel shows the selected port. |
 | Data port | One TCP port from 9060–9069 for each transfer or listing (`PASV` / `EPSV`). The data socket accepts only the control connection's IPv4 address. |
 | Visible storage | `/internal`, `/usb0`–`/usb7`, `/extended` and `/m2`, depending on availability. Each exposes only its import directory and, when present, the local games root under `Games`. |
-| Import directory | Under `/<storage>/ps5pcgl-import/`, you can make folders, upload and download files, rename entries, and delete files or empty folders. `Games` permits browsing directory contents. |
+| Import directory | Under `/<storage>/ps5pcgl-import/`, you can make folders, upload and download files, rename entries, and delete files or empty folders. Under `Games/<existing game>/` you can browse files, upload new files (`STOR`) and create subfolders (`MKD`). |
 | Pairing | The console's private IPv4 address and its /24 subnet only. Five failed attempts across HTTP and FTP lock pairing on both protocols for one minute. |
 | Limits | Three control sessions and one data connection per session. One writer per file path. Commands are limited to 1024 bytes including CRLF and 131,072 commands per session. Sign-in has 30 s, idle control 120 s, a passive port 15 s and idle data 30 s. A file transfer can run as long as it averages at least 64 KiB/s in each 60 s window. |
 

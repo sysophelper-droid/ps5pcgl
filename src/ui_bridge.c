@@ -3003,7 +3003,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
         m->offline.count = b->ops.offline_rows(b->ops.context,m->offline.rows,OFFLINE_INSTALL_MAX,&m->offline.scanning);
     }
     memset(&m->lan_web, 0, sizeof(m->lan_web));
-    if (b->ops.lan_web_status && b->ops.lan_web_set) { b->ops.lan_web_status(b->ops.context, &m->lan_web); m->lan_web.feature = UI_FEATURE_READY; }
+    if (b->ops.lan_web_status && b->ops.lan_web_set) { b->ops.lan_web_status(b->ops.context, ui_prefs_theme(&b->prefs), &m->lan_web); m->lan_web.feature = UI_FEATURE_READY; }
     /* "Dane gier": the search of NAV_META and the last change of a local game's data (one notice per finished change). */
     {
         uint32_t epoch = m->meta.job_epoch;

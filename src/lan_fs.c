@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(platform): Anchored filesystem access for LAN imports | Dostęp do plików importu przez deskryptory katalogów */
+/* Module(platform): Verified directory access for HTTP and FTP | Sprawdzanie dostępu do katalogów przez HTTP i FTP */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -35,72 +35,154 @@ int lan_fs_folder_ok(const char *name){
     return lan_fs_name_check(name,n)&&strcasecmp(name,"ps5pcgamelauncher")&&strcasecmp(name,"ps5steam")&&strcasecmp(name,LAN_FS_IMPORT_DIR)&&
            strcasecmp(name,"Games")&&strcasecmp(name,"System Volume Information");
 }
-#if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-#include <sys/syscall.h>
-int sceKernelDlsym(int handle,const char *symbol,void **address);
-int _openat(int fd,const char *path,int flags,...);
-static pthread_once_t fs_kernel_once=PTHREAD_ONCE_INIT;
-static struct {
-    int (*syscall)(int,...);
-    off_t (*quad_syscall)(quad_t,...);
-    int (*mkdirat)(int,const char *,mode_t);
-    int (*fstatat)(int,const char *,struct stat *,int);
-    int (*unlinkat)(int,const char *,int);
-    int (*renameat)(int,const char *,int,const char *);
-    int (*linkat)(int,const char *,int,const char *,int);
-} fs_kernel;
-static void *fs_kernel_symbol(const char *name){
-    void *symbol=NULL;int (*volatile lookup)(int,const char *,void **)=sceKernelDlsym;
-    return lookup&&!lookup(0x2001,name,&symbol)?symbol:NULL;
+/* Both protocols expose the same two trees. Games may already contain UTF-8
+ * names. Newly created components use the stricter import rules. */
+int lan_fs_visible_name(int games,const char *name,size_t n){
+    if(!games)return lan_fs_name_check(name,n);
+    return n&&n<256&&name[0]!='.'&&storage_name_component_check(name,n)==STORAGE_NAME_OK;
 }
-static void fs_kernel_init(void){
-    int saved=errno;
-    fs_kernel.syscall=(int (*)(int,...))fs_kernel_symbol("syscall");
-    fs_kernel.quad_syscall=(off_t (*)(quad_t,...))fs_kernel_symbol("__syscall");
-    fs_kernel.mkdirat=(int (*)(int,const char *,mode_t))fs_kernel_symbol("mkdirat");
-    fs_kernel.fstatat=(int (*)(int,const char *,struct stat *,int))fs_kernel_symbol("fstatat");
-    fs_kernel.unlinkat=(int (*)(int,const char *,int))fs_kernel_symbol("unlinkat");
-    fs_kernel.renameat=(int (*)(int,const char *,int,const char *))fs_kernel_symbol("renameat");
-    fs_kernel.linkat=(int (*)(int,const char *,int,const char *,int))fs_kernel_symbol("linkat");
-    errno=saved;
-}
-/* Resolve only against the title's libkernel. The SDK's libkernel_sys stubs
- * are unavailable to titles and the GPU libc's *at shims rebuild paths. */
-static int fs_at(long number,long a,const char *b,long c,long d,long e){
-    pthread_once(&fs_kernel_once,fs_kernel_init);
-    if(fs_kernel.syscall)return fs_kernel.syscall((int)number,a,b,c,d,e);
-    if(fs_kernel.quad_syscall)return (int)fs_kernel.quad_syscall(number,a,b,c,d,e);
-    switch(number){
-    case SYS_openat:return _openat((int)a,b,(int)c,(mode_t)d);
-    case SYS_mkdirat:if(fs_kernel.mkdirat)return fs_kernel.mkdirat((int)a,b,(mode_t)c);break;
-    case SYS_fstatat:if(fs_kernel.fstatat)return fs_kernel.fstatat((int)a,b,(struct stat *)c,(int)d);break;
-    case SYS_unlinkat:if(fs_kernel.unlinkat)return fs_kernel.unlinkat((int)a,b,(int)c);break;
-    case SYS_renameat:if(fs_kernel.renameat)return fs_kernel.renameat((int)a,b,(int)c,(const char *)d);break;
-    case SYS_linkat:if(fs_kernel.linkat)return fs_kernel.linkat((int)a,b,(int)c,(const char *)d,(int)e);break;
+int lan_fs_tree_path(int games,const char *path){
+    const char *slash=strchr(path,'/');
+    if(!games)return lan_fs_name_check(path,slash?(size_t)(slash-path):strlen(path))&&(!slash||lan_fs_path_check(slash+1));
+    if(strlen(path)>=LAN_FS_REL_MAX)return 0;
+    unsigned depth=0;
+    for(const char *p=path;;p=slash+1){
+        slash=strchr(p,'/');
+        if(++depth>LAN_FS_DEPTH_MAX||!lan_fs_visible_name(1,p,slash?(size_t)(slash-p):strlen(p)))return 0;
+        if(!slash)return 1;
     }
-    errno=ENOSYS;return -1;
 }
-#define fs_openat(fd,n,f,m) fs_at(SYS_openat,fd,n,f,m,0)
-#define fs_mkdirat(fd,n,m) fs_at(SYS_mkdirat,fd,n,m,0,0)
-#define fs_statat(fd,n,s) fs_at(SYS_fstatat,fd,n,(long)(s),AT_SYMLINK_NOFOLLOW,0)
-#define fs_unlinkat(fd,n,f) fs_at(SYS_unlinkat,fd,n,f,0,0)
-#define fs_renameat(fd,n,to,leaf) fs_at(SYS_renameat,fd,n,to,(long)(leaf),0)
-#define fs_linkat(fd,n,to,leaf) fs_at(SYS_linkat,fd,n,to,(long)(leaf),0)
+int lan_fs_game_destination(const char *path){
+    const char *leaf=strrchr(path,'/');
+    if(!leaf||!lan_fs_tree_path(1,path)||!lan_fs_name_check(leaf+1,strlen(leaf+1)))return 0;
+    char game[256];size_t n=strcspn(path,"/");memcpy(game,path,n);game[n]=0;
+    return strcasecmp(game,"$RECYCLE.BIN")&&strcasecmp(game,"System Volume Information")&&
+           strcasecmp(game,"ps5pcgamelauncher")&&strcasecmp(game,"ps5steam");
+}
+int lan_fs_entry(int dir,uint64_t dev,const char *name,struct stat *st){
+    if(lan_fs_statat(dir,name,st))return -1;
+    if((uint64_t)st->st_dev!=dev||!(S_ISDIR(st->st_mode)||(S_ISREG(st->st_mode)&&st->st_nlink==1&&st->st_size>=0))){
+        errno=ESTALE;return -1;
+    }
+    return 0;
+}
+int lan_fs_library(const atomic_int *stop,const StorageTarget *t,int mount,const char *local_dir){
+    if(t->kind!=STORAGE_KIND_INTERNAL){char best[256];return lan_fs_games_root(stop,mount,t->dev,best);}
+    int dir=lan_fs_absolute_dir(stop,local_dir,NULL);LanFsNode node;
+    if(dir>=0&&(lan_fs_identify(dir,&node)||node.dev!=t->dev)){lan_fs_close(dir);errno=EXDEV;return -1;}
+    return dir;
+}
+/* The title has no usable *at family (including _openat, EINVAL with a
+ * directory fd). Keep a path only for the lifetime of an owned directory
+ * descriptor. No chdir: the library scan and up to three FTP sessions run
+ * concurrently with HTTP. Host builds normally keep their kernel *at calls. */
+#if (defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP) || defined(LAN_FS_TEST_PATHS)
+#define LAN_CHECKED_PATHS 1
+/* Mounts + recursive verification + FTP workers resolving two paths + scan. */
+static struct {int fd;char path[STORAGE_PATH_MAX];} directories[64];
+static pthread_mutex_t directory_lock=PTHREAD_MUTEX_INITIALIZER;
+static int remember_dir(int fd,const char *path){
+    pthread_mutex_lock(&directory_lock);
+    for(unsigned i=0;i<sizeof(directories)/sizeof(*directories);++i){
+        if(directories[i].path[0])continue;
+        directories[i].fd=fd;strcpy(directories[i].path,path);
+        pthread_mutex_unlock(&directory_lock);return fd;
+    }
+    pthread_mutex_unlock(&directory_lock);close(fd);errno=EMFILE;return -1;
+}
+static int directory_path(int fd,char *out){
+    pthread_mutex_lock(&directory_lock);
+    for(unsigned i=0;i<sizeof(directories)/sizeof(*directories);++i){
+        if(!directories[i].path[0]||directories[i].fd!=fd)continue;
+        if(out)strcpy(out,directories[i].path);else memset(directories[i].path,0,sizeof(directories[i].path));
+        pthread_mutex_unlock(&directory_lock);return 0;
+    }
+    pthread_mutex_unlock(&directory_lock);errno=EBADF;return -1;
+}
+/* Refuse a link anywhere in the parent chain, even if it points back to
+ * the original directory. A missing parent must never pass an absence test. */
+static int checked_path(int fd,const char *name,char path[STORAGE_PATH_MAX]){
+    if(!name||!*name||strchr(name,'/')||!strcmp(name,"..")){errno=EINVAL;return -1;}
+    if(directory_path(fd,path))return -1;
+    struct stat named,opened;
+    for(char *p=path+1;;){
+        char *end=strchr(p,'/');if(end)*end=0;
+        if(lstat(path,&named)){if(errno==ENOENT)errno=ESTALE;return -1;}
+        if(!S_ISDIR(named.st_mode)){errno=S_ISLNK(named.st_mode)?ELOOP:ENOTDIR;return -1;}
+        if(!end)break;*end='/';p=end+1;
+    }
+    if(fstat(fd,&opened))return -1;
+    if(!lan_fs_same(lan_fs_node(&opened),lan_fs_node(&named))){errno=ESTALE;return -1;}
+    if(strcmp(name,".")){
+        size_t n=strlen(path),k=strlen(name);
+        if(n+1+k>=STORAGE_PATH_MAX){errno=ENAMETOOLONG;return -1;}
+        path[n]='/';memcpy(path+n+1,name,k+1);
+    }
+    return 0;
+}
+static int checked_open(int parent,const char *name,int flags,mode_t mode){
+    char path[STORAGE_PATH_MAX];struct stat named,opened;
+    int dir=(flags&O_DIRECTORY)!=0;
+    if(parent<0){
+        /* Only the first, absolute component of lan_fs_absolute_dir. */
+        if(!dir||name[0]!='/'||strchr(name+1,'/')||strlen(name)>=sizeof(path)){errno=EINVAL;return -1;}
+        strcpy(path,name);
+    }else if(checked_path(parent,name,path))return -1;
+    if(!(flags&O_CREAT)){
+        if(lstat(path,&named))return -1;
+        if(S_ISLNK(named.st_mode)){errno=ELOOP;return -1;}
+        if(dir?!S_ISDIR(named.st_mode):!S_ISREG(named.st_mode)){errno=dir?ENOTDIR:ENXIO;return -1;}
+    }else if(!(flags&O_EXCL)){errno=EINVAL;return -1;}
+    int fd=open(path,flags,mode);
+    if(fd<0&&dir&&(errno==EINVAL||errno==EOPNOTSUPP))fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK);
+    if(fd<0)return -1;
+    /* In particular check an exclusive staging file before any body bytes. */
+    if(fstat(fd,&opened)||(dir?!S_ISDIR(opened.st_mode):!S_ISREG(opened.st_mode))||
+       (parent>=0&&checked_path(parent,name,path))||lstat(path,&named)||S_ISLNK(named.st_mode)||
+       !lan_fs_same(lan_fs_node(&named),lan_fs_node(&opened))){
+        close(fd);errno=ESTALE;return -1;
+    }
+    return dir?remember_dir(fd,path):fd;
+}
+int lan_fs_openat(int fd,const char *name,int flags,mode_t mode){
+    if(fd<0){errno=EBADF;return -1;}return checked_open(fd,name,flags,mode);
+}
+int lan_fs_mkdirat(int fd,const char *name,mode_t mode){
+    char path[STORAGE_PATH_MAX];return checked_path(fd,name,path)?-1:mkdir(path,mode);
+}
+int lan_fs_statat(int fd,const char *name,struct stat *st){
+    char path[STORAGE_PATH_MAX];return checked_path(fd,name,path)?-1:lstat(path,st);
+}
+int lan_fs_unlinkat(int fd,const char *name,int flags){
+    char path[STORAGE_PATH_MAX];
+    if(checked_path(fd,name,path))return -1;
+    return flags==AT_REMOVEDIR?rmdir(path):unlink(path);
+}
+static int checked_rename(const atomic_int *stop,int from,const char *name,int to,const char *leaf){
+    char src[STORAGE_PATH_MAX],dst[STORAGE_PATH_MAX];struct stat st;
+    if(checked_path(from,name,src)||checked_path(to,leaf,dst)||lstat(src,&st))return -1;
+    if(!S_ISDIR(st.st_mode)&&!(S_ISREG(st.st_mode)&&st.st_nlink==1)){errno=ESTALE;return -1;}
+    /* Title libc has no exclusive rename. HTTP and FTP hold the same writer
+     * lock, but an independent local writer could still race this check. */
+    if(!lstat(dst,&st)){errno=EEXIST;return -1;}
+    if(errno!=ENOENT||lan_fs_stopped(stop))return -1;
+    return rename(src,dst);
+}
 #else
-#define fs_openat openat
-#define fs_mkdirat mkdirat
-#define fs_statat(fd,n,s) fstatat(fd,n,s,AT_SYMLINK_NOFOLLOW)
-#define fs_unlinkat unlinkat
-#define fs_renameat renameat
-#define fs_linkat(fd,n,to,leaf) linkat(fd,n,to,leaf,0)
+int lan_fs_openat(int fd,const char *name,int flags,mode_t mode){return openat(fd,name,flags,mode);}
+int lan_fs_mkdirat(int fd,const char *name,mode_t mode){return mkdirat(fd,name,mode);}
+int lan_fs_statat(int fd,const char *name,struct stat *st){return fstatat(fd,name,st,AT_SYMLINK_NOFOLLOW);}
+int lan_fs_unlinkat(int fd,const char *name,int flags){return unlinkat(fd,name,flags);}
 #endif
-
-int lan_fs_openat(int fd,const char *name,int flags,mode_t mode){return fs_openat(fd,name,flags,mode);}
-int lan_fs_mkdirat(int fd,const char *name,mode_t mode){return fs_mkdirat(fd,name,mode);}
-int lan_fs_statat(int fd,const char *name,struct stat *st){return fs_statat(fd,name,st);}
-int lan_fs_unlinkat(int fd,const char *name,int flags){return fs_unlinkat(fd,name,flags);}
 int lan_fs_stopped(const atomic_int *stop){if(!atomic_load(stop))return 0;errno=ECANCELED;return 1;}
-void lan_fs_close(int fd){if(fd>=0){int e=errno;close(fd);errno=e;}}
+void lan_fs_close(int fd){
+    if(fd<0)return;
+    int e=errno;
+#ifdef LAN_CHECKED_PATHS
+    (void)directory_path(fd,NULL);
+#endif
+    close(fd);errno=e;
+}
 LanFsNode lan_fs_node(const struct stat *st){return (LanFsNode){(uint64_t)st->st_dev,(uint64_t)st->st_ino};}
 int lan_fs_same(LanFsNode a,LanFsNode b){return a.dev==b.dev&&a.ino==b.ino;}
 #ifdef LAN_WEB_TEST
@@ -165,7 +247,15 @@ int lan_fs_absolute_dir(const atomic_int *stop,const char *path,int *parent){
         char part[STORAGE_PATH_MAX];const char *slash=strchr(p,'/');size_t n=slash?(size_t)(slash-p):strlen(p);
         if(!n||n+1>=sizeof(part)||(n==1&&p[0]=='.')||(n==2&&p[0]=='.'&&p[1]=='.')){lan_fs_close(fd);errno=EINVAL;return -1;}
         part[0]='/';memcpy(part+1,p,n);part[n+1]=0;
-        int child=lan_fs_stopped(stop)?-1:fd<0?open(part,DIR_FLAGS):lan_fs_dir_at(fd,part+1,0);
+        int child=-1;
+        if(!lan_fs_stopped(stop)){
+            if(fd>=0)child=lan_fs_dir_at(fd,part+1,0);
+#ifdef LAN_CHECKED_PATHS
+            else child=checked_open(-1,part,DIR_FLAGS,0);
+#else
+            else child=open(part,DIR_FLAGS);
+#endif
+        }
         LanFsNode got;if(child>=0&&fd<0&&lan_fs_identify(child,&got)){lan_fs_close(child);child=-1;}
         if(child>=0&&parent&&(!slash||!slash[1])){*parent=fd;return child;}
         lan_fs_close(fd);fd=child;if(fd<0||!slash)break;p=slash+1;
@@ -175,6 +265,9 @@ int lan_fs_absolute_dir(const atomic_int *stop,const char *path,int *parent){
 }
 DIR *lan_fs_read_dir(int fd,uint64_t dev){
     int stream=lan_fs_dir_at(fd,".",dev);if(stream<0)return NULL;
+#ifdef LAN_CHECKED_PATHS
+    (void)directory_path(stream,NULL); /* closedir owns the fd on success */
+#endif
     DIR *d=fdopendir(stream);if(!d)lan_fs_close(stream);return d;
 }
 /* Skips dot entries but preserves EOF vs read failure. The caller owns the directory stream. */
@@ -209,10 +302,7 @@ void lan_fs_diagnose(const atomic_int *stop,const StorageTargetList *targets,con
     if(atomic_load(stop))return;
     int saved=errno;
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
-    pthread_once(&fs_kernel_once,fs_kernel_init);
-    int available=(fs_kernel.syscall?1:0)|(fs_kernel.quad_syscall?2:0)|(fs_kernel.mkdirat?4:0)|
-                  (fs_kernel.fstatat?8:0)|(fs_kernel.unlinkat?16:0)|(fs_kernel.renameat?32:0)|(fs_kernel.linkat?64:0);
-    diag_emit(DIAG_LOCAL_SCAN,46,available);
+    diag_emit(DIAG_LOCAL_SCAN,46,128); /* checked paths */
 #endif
     for(unsigned i=0;i<targets->count&&i<STORAGE_TARGET_MAX&&!atomic_load(stop);++i){
         StorageTarget t=targets->targets[i];
@@ -267,27 +357,31 @@ int lan_fs_require_space(const atomic_int *stop,const StorageTarget *t,int dir,u
 }
 int lan_fs_rename(const atomic_int *stop,int from,const char *name,int to,const char *leaf){
     if(lan_fs_stopped(stop))return -1;
+#ifdef LAN_CHECKED_PATHS
+    return checked_rename(stop,from,name,to,leaf);
+#else
 #if defined(__APPLE__)
-    return renameatx_np(from,name,to,leaf,RENAME_EXCL);
+    if(!renameatx_np(from,name,to,leaf,RENAME_EXCL))return 0;
+    if(errno!=ENOTSUP&&errno!=EOPNOTSUPP)return -1;
 #elif defined(__linux__)
     return renameat2(from,name,to,leaf,RENAME_NOREPLACE);
-#else
-    /* FreeBSD and exFAT have no exclusive rename. LAN writers hold the same lock. */
+#endif
+    /* FreeBSD and macOS exFAT lack exclusive rename. LAN writes are serialized. */
     if(lan_fs_absent(to,leaf)||lan_fs_stopped(stop))return -1;
-    return fs_renameat(from,name,to,leaf);
+    return renameat(from,name,to,leaf);
 #endif
 }
 int lan_fs_publish_file(const atomic_int *stop,const StorageTarget *target,int from,const char *name,int to,const char *leaf,
                         const struct stat *before,struct stat *after,int *owns_temp){
     int linked=0;
     if(lan_fs_stopped(stop))return -1;
-#if !defined(__APPLE__) && !defined(__linux__)
-    if(!fs_linkat(from,name,to,leaf))linked=1;
+#if !defined(LAN_CHECKED_PATHS) && !defined(__APPLE__) && !defined(__linux__)
+    if(!linkat(from,name,to,leaf,0))linked=1;
     else if(errno!=EOPNOTSUPP&&errno!=ENOSYS&&errno!=EPERM&&errno!=EINVAL)return -1;
 #endif
 #ifdef LAN_WEB_TEST
     if(!linked&&atomic_load(&test_fail_unlink)){
-        if(fs_linkat(from,name,to,leaf))return -1;
+        if(linkat(from,name,to,leaf,0))return -1;
         linked=1;
     }
 #endif

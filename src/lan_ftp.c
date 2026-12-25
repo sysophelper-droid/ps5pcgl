@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(platform): Passive FTP for LAN imports and local Games listings | Pasywny FTP do importu i przeglądania katalogów Games */
+/* Module(platform): Passive FTP for imports and additions to existing games | Pasywny FTP do importu i dogrywania plików do gier */
 #ifndef _DEFAULT_SOURCE
 #define _DEFAULT_SOURCE
 #endif
@@ -24,7 +24,7 @@
 
 #define FTP_LINE_MAX 1024u
 #define FTP_COMMAND_MAX 131072u
-#define FTP_REL_MAX (LAN_FS_NAME_MAX+LAN_FS_REL_MAX+1u)
+#define FTP_REL_MAX LAN_FS_TREE_MAX
 #define FTP_PATH_MAX (FTP_REL_MAX+40u)
 #define FTP_BUFFER (256u*1024u)
 #define FTP_AUTH_MS 30000u
@@ -211,9 +211,6 @@ static int path_text(const FtpPath *p,char out[FTP_PATH_MAX]){
     int n=snprintf(out,FTP_PATH_MAX,"/%s%s%s%s%s",volumes[p->slot],p->tree?"/":"",tree_name(p->tree),p->rel[0]?"/":"",p->rel);
     return n<0||(unsigned)n>=FTP_PATH_MAX?-1:0;
 }
-static int visible_games_name(const char *p,size_t n){
-    return n<256u&&p[0]!='.'&&storage_name_component_check(p,n)==STORAGE_NAME_OK;
-}
 /* Client paths are parsed in the virtual namespace, then used only as checked components. */
 static int parse_path(FtpSession *s,const char *arg,int directory,FtpPath *out){
     char path[FTP_PATH_MAX];*out=(FtpPath){0};
@@ -235,18 +232,7 @@ static int parse_path(FtpSession *s,const char *arg,int directory,FtpPath *out){
     else return -1;
     if(!next)return 0;
     size_t len=strlen(next);if(!len||len>=sizeof(out->rel))return -1;
-    if(out->tree==FTP_IMPORT){
-        const char *slash=strchr(next,'/');size_t n=slash?(size_t)(slash-next):len;
-        if(!lan_fs_name_check(next,n)||(slash&&!lan_fs_path_check(slash+1)))return -1;
-    }else {
-        if(len>=LAN_FS_REL_MAX)return -1;
-        unsigned depth=0;
-        for(const char *p=next;;){
-            const char *slash=strchr(p,'/');size_t n=slash?(size_t)(slash-p):strlen(p);
-            if(++depth>LAN_FS_DEPTH_MAX||!visible_games_name(p,n))return -1;
-            if(!slash)break;p=slash+1;
-        }
-    }
+    if(!lan_fs_tree_path(out->tree==FTP_GAMES,next))return -1;
     memcpy(out->rel,next,len+1);return 0;
 }
 static void file_close(FtpFile *p){lan_fs_close(p->dir);lan_fs_close(p->root);lan_fs_close(p->mount);}
@@ -259,10 +245,7 @@ static int open_mount(LanFtp *f,unsigned slot,FtpFile *p,int write_access){
 static int open_root(LanFtp *f,FtpFile *p,unsigned tree,int create){
     StorageTarget *t=&p->target;
     if(tree==FTP_GAMES){
-        if(t->kind==STORAGE_KIND_INTERNAL){
-            p->root=lan_fs_absolute_dir(&f->stop,f->local_dir,NULL);LanFsNode node;
-            if(p->root>=0&&(lan_fs_identify(p->root,&node)||node.dev!=t->dev)){errno=EXDEV;return -1;}
-        }else {char best[256];p->root=lan_fs_games_root(&f->stop,p->mount,t->dev,best);}
+        p->root=lan_fs_library(&f->stop,t,p->mount,f->local_dir);
         return p->root<0?-1:0;
     }
     int base=lan_fs_import_base(&f->stop,t,p->mount,f->internal_parent);if(base<0)return -1;
@@ -292,11 +275,7 @@ static int resolve(LanFtp *f,const FtpPath *path,FtpFile *p,int leaf,int write_a
     return 0;
 }
 static int file_meta(const FtpFile *p,const char *name,struct stat *st){
-    if(lan_fs_statat(p->dir,name,st))return -1;
-    if((uint64_t)st->st_dev!=p->target.dev||!(S_ISDIR(st->st_mode)||(S_ISREG(st->st_mode)&&st->st_nlink==1&&st->st_size>=0))){
-        errno=ESTALE;return -1;
-    }
-    return 0;
+    return lan_fs_entry(p->dir,p->target.dev,name,st);
 }
 static int same_dir(int a,int b){
     LanFsNode first,second;return !lan_fs_identify(a,&first)&&!lan_fs_identify(b,&second)&&lan_fs_same(first,second);
@@ -381,8 +360,8 @@ static int list_directory(FtpSession *s,const FtpPath *path,const FtpFile *p,int
         struct dirent *entry=lan_fs_next_entry(&s->ftp->stop,d,&budget);
         if(!entry){rc=errno?-1:0;break;}
         const char *name=entry->d_name;size_t n=strlen(name);struct stat st;
-        int valid=path->tree==FTP_IMPORT?lan_fs_name_check(name,n):visible_games_name(name,n);
-        if(valid&&!file_meta(p,name,&st)&&list_line(s,kind,name,&st,path->tree==FTP_IMPORT&&p->target.status==STORAGE_STATUS_READY)){rc=-1;break;}
+        int valid=lan_fs_visible_name(path->tree==FTP_GAMES,name,n);
+        if(valid&&!file_meta(p,name,&st)&&list_line(s,kind,name,&st,(path->tree==FTP_IMPORT||S_ISDIR(st.st_mode))&&p->target.status==STORAGE_STATUS_READY)){rc=-1;break;}
     }
     closedir(d);return rc;
 }
@@ -425,13 +404,13 @@ static void metadata(FtpSession *s,const char *arg,int size){
     if(size)(void)reply(s,"213 %llu\r\n",(unsigned long long)st.st_size);
     else {char stamp[15];if(timestamp(st.st_mtime,stamp))path_error(s);else (void)reply(s,"213 %s\r\n",stamp);}
 }
-static int temp_open(LanFtp *f,const FtpFile *p,char name[FTP_TEMP_LEN]){
+static int temp_open(LanFtp *f,int stage,char name[FTP_TEMP_LEN]){
     unsigned char bytes[16];
     if(np_random(bytes,sizeof(bytes))){errno=EIO;return -1;}
     char hex[33];static const char digits[]="0123456789abcdef";
     for(unsigned i=0;i<sizeof(bytes);++i){hex[2*i]=digits[bytes[i]>>4];hex[2*i+1]=digits[bytes[i]&15u];}
     hex[32]=0;snprintf(name,FTP_TEMP_LEN,"%s%s%s",LAN_FS_RECOVER_PREFIX,hex,LAN_FS_PART);
-    return lan_web_ftp_temp(f->web,p->root,name);
+    return lan_web_ftp_temp(f->web,stage,name);
 }
 static int storage_error(void){
     if(errno==ENOSPC||errno==EDQUOT)return FTP_XFER_SPACE;
@@ -495,7 +474,8 @@ static int stream_upload(FtpSession *s,const FtpFile *p,int fd,struct stat *st){
 static int receive_file(FtpSession *s,const FtpPath *path){
     LanFtp *f=s->ftp;FtpWorker *w=s->worker;
     if(lock_mutation(s))return FTP_XFER_BUSY;
-    FtpFile p;int rc=FTP_XFER_PATH,fd=-1,owns_temp=0,prepared=0;
+    FtpFile p;int rc=FTP_XFER_PATH,fd=-1,owns_temp=0,prepared=0,stage=-1;
+    int direct=path->tree==FTP_GAMES;
     char temp[FTP_TEMP_LEN];struct stat st,published;LanFsNode parent,node={0};void *entry=NULL;
     if(resolve(f,path,&p,1,1,!strchr(path->rel,'/'))){
         if(errno==ENOSPC||errno==EDQUOT||errno==E2BIG)rc=storage_error();
@@ -507,11 +487,18 @@ static int receive_file(FtpSession *s,const FtpPath *path){
         if(other->writing&&lan_fs_same(other->parent,parent)&&!strcasecmp(other->leaf,p.leaf)){rc=FTP_XFER_BUSY;goto done;}
     }
     if(space_credit(s,&p,p.dir,0)){rc=storage_error();goto done;}
-    if(lan_web_ftp_reserve(f->web,&p.target,p.root,path->rel,&entry)){
+    /* Direct additions have no import manifest. Keep their temporary files
+     * out of Games so startup recovery also handles interrupted transfers. */
+    if(direct){
+        FtpFile staging={.target=p.target,.mount=p.mount,.root=-1};
+        if(open_root(f,&staging,FTP_IMPORT,1)){rc=storage_error();goto done;}
+        stage=staging.root;
+    }else stage=p.root;
+    if(!direct&&lan_web_ftp_reserve(f->web,&p.target,p.root,path->rel,&entry)){
         if(errno!=EPERM&&errno!=ESTALE)rc=storage_error();goto done;
     }
     prepared=1;
-    fd=temp_open(f,&p,temp);if(fd<0){rc=storage_error();goto done;}
+    fd=temp_open(f,stage,temp);if(fd<0){rc=storage_error();goto done;}
     rc=FTP_XFER_FAILED;
     if(fstat(fd,&st))goto done;
     node=lan_fs_node(&st);owns_temp=1;
@@ -521,20 +508,27 @@ static int receive_file(FtpSession *s,const FtpPath *path){
     lan_fs_end_write();
     rc=stream_upload(s,&p,fd,&st);fd=-1;
     lan_fs_begin_write();
-    if(!rc&&(monitor_transfer(s)||still_named(f,path,&p)||!lan_fs_same_staged(&p.target,p.root,temp,&st)))rc=FTP_XFER_FAILED;
+    if(!rc&&(monitor_transfer(s)||still_named(f,path,&p)||!lan_fs_same_staged(&p.target,stage,temp,&st)))rc=FTP_XFER_FAILED;
     if(!rc&&(space_credit(s,&p,p.dir,0)||
-       lan_fs_publish_file(&f->stop,&p.target,p.root,temp,p.dir,p.leaf,&st,&published,&owns_temp)))rc=storage_error();
-    if(!rc){(void)fsync(p.dir);(void)fsync(p.root);}
+       lan_fs_publish_file(&f->stop,&p.target,stage,temp,p.dir,p.leaf,&st,&published,&owns_temp)))rc=storage_error();
+    if(!rc){(void)fsync(p.dir);(void)fsync(stage);}
 done:
     lan_fs_close(fd);
-    if(owns_temp&&lan_fs_same_file(p.root,temp,node))(void)lan_fs_unlinkat(p.root,temp,0);
+    if(owns_temp&&lan_fs_same_file(stage,temp,node))(void)lan_fs_unlinkat(stage,temp,0);
+    if(direct)lan_fs_close(stage);
     if(prepared)lan_web_ftp_stored(f->web,entry,path->rel,rc?NULL:&published);
     if(w->writing){w->writing=0;atomic_store(&w->space_credit,0);atomic_fetch_sub(f->writers,1);}
     file_close(&p);lan_fs_end_write();return rc;
 }
+/* Only STOR and MKD may add a new leaf inside an existing game.
+ * Keep deletes, renames, downloads and top-level creation import-only. */
+static int write_leaf(FtpSession *s,const char *arg,FtpPath *p){
+    if(!*arg||parse_path(s,arg,0,p)||!p->rel[0])return 0;
+    return p->tree==FTP_IMPORT||(p->tree==FTP_GAMES&&lan_fs_game_destination(p->rel));
+}
 static void transfer_file(FtpSession *s,const char *arg,int receiving){
     FtpPath path;
-    if(!import_leaf(s,arg,&path)){path_error(s);return;}
+    if(receiving?!write_leaf(s,arg,&path):!import_leaf(s,arg,&path)){path_error(s);return;}
     if(s->passive<0||np_milliseconds()>=s->pasv_until){transfer_reply(s,FTP_XFER_NO_DATA);return;}
     if(receiving){transfer_reply(s,receive_file(s,&path));return;}
     FtpFile p;struct stat entry,opened;int rc=FTP_XFER_PATH,fd=-1;
@@ -551,7 +545,7 @@ static void transfer_file(FtpSession *s,const char *arg,int receiving){
 enum {FTP_MKD,FTP_RMD,FTP_DELE,FTP_RNFR,FTP_RNTO};
 static void mutate(FtpSession *s,const char *arg,int cmd,int had_source){
     FtpPath path;LanFtp *f=s->ftp;
-    if(!import_leaf(s,arg,&path)){path_error(s);return;}
+    if(cmd==FTP_MKD?!write_leaf(s,arg,&path):!import_leaf(s,arg,&path)){path_error(s);return;}
     if(cmd==FTP_RNTO&&!had_source){(void)reply(s,"503 Send RNFR first.\r\n");return;}
     if(cmd==FTP_RNTO&&path.slot!=s->rename_path.slot){path_error(s);return;}
     if(lock_mutation(s)){(void)reply(s,"450 Import is busy.\r\n");return;}
@@ -563,7 +557,7 @@ static void mutate(FtpSession *s,const char *arg,int cmd,int had_source){
     if(!resolve(f,&path,&p,1,1,cmd==FTP_MKD&&top)&&!still_named(f,&path,&p)&&!stopped(f)){
         if(cmd==FTP_MKD){
             if(top&&!lan_fs_folder_ok(p.leaf))errno=EINVAL;
-            else rc=lan_web_ftp_mkdir(f->web,&p.target,p.dir,p.leaf,path.rel);
+            else rc=lan_web_ftp_mkdir(f->web,&p.target,p.dir,p.leaf,path.tree==FTP_GAMES?NULL:path.rel);
         }else if(cmd==FTP_RNTO){
             if(!resolve(f,&s->rename_path,&source,1,1,0)&&same_dir(source.root,p.root)&&!still_named(f,&s->rename_path,&source)&&
                !file_meta(&source,source.leaf,&from)&&lan_fs_same(s->rename_node,lan_fs_node(&from))){
@@ -677,7 +671,7 @@ static int ftp_thread(pthread_t *thread,void *(*fn)(void *),void *arg){
 }
 static void *run(void *arg){
     LanFtp *f=arg;
-    storage_targets_presence(&f->targets);
+    storage_targets_locations(&f->targets);
     while(!atomic_load(f->ready)&&!stopped(f))usleep(FTP_POLL_US);
     while(!stopped(f)){
         uint32_t peer=0;int fd=np_accept_timeout(f->listener,20,&peer,&f->stop);

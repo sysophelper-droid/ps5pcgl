@@ -41,8 +41,8 @@ int main(void){
         if(!strcmp(line,"config")){char b[32],a[32];unsigned r,i,k,p;unsigned long long s;
             if(sscanf(arg,"%31s %31s %u %u %u %u %llu",b,a,&r,&i,&k,&p,&s)!=7){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             lan_web_test_config(b,strcmp(a,"-")?a:NULL,r,i,k,p,s);printf("{\"rc\":0}\n");}
-        else if(!strcmp(line,"roots")){static char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
-            storage_targets_set_roots_for_test(a,b,0);printf("{\"rc\":0}\n");}
+        else if(!strcmp(line,"roots")||!strcmp(line,"mounts")){static char a[1024],b[1024];if(sscanf(arg,"%1023s %1023s",a,b)!=2){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
+            storage_targets_set_roots_for_test(a,b,!strcmp(line,"mounts"));printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"probe")){
             StorageTargetList targets={0};atomic_int stop=atoi(arg);
             storage_targets_presence(&targets);
@@ -62,6 +62,7 @@ int main(void){
             LanWebConfig c={internal_parent,local_dir,!strcmp(arg,"pl")?I18N_LANG_PL:I18N_LANG_EN,games,rescan,NULL};
             char url[LAN_WEB_URL_MAX],code[LAN_WEB_CODE_DIGITS+1];errno=0;w=lan_web_start(&c,url,sizeof(url),code,sizeof(code));
             printf("{\"rc\":%d,\"errno\":%d",w?0:-1,w?0:errno);jstr("url",w?url:"");jstr("code",w?code:"");printf("}\n");}
+        else if(!strcmp(line,"theme")){lan_web_set_theme(w,(unsigned)atoi(arg));printf("{\"rc\":0}\n");}
         else if(!strcmp(line,"ftp-timeouts")){unsigned rate,idle,data;
             if(sscanf(arg,"%u %u %u",&rate,&idle,&data)!=3){printf("{\"rc\":-1}\n");fflush(stdout);continue;}
             lan_ftp_test_timeouts(rate,idle,data);printf("{\"rc\":0}\n");}

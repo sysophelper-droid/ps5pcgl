@@ -1258,11 +1258,12 @@ static int net_lan_web_set(void *context, int on)
     diag_emit(DIAG_LOCAL_SCAN, 41, 0);   /* 41: lan_web started (no address, no code) */
     return 0;
 }
-static void net_lan_web_status(void *context, UiLanWeb *out)
+static void net_lan_web_status(void *context, unsigned theme, UiLanWeb *out)
 {
     NetOps *o = context; LanWebStats st; net_lan_web_poll(o, &st);
     out->state = o->lan_web ? (st.stopping ? UI_LAN_WEB_STOPPING : UI_LAN_WEB_ON) : o->lan_web_failed ? UI_LAN_WEB_FAILED : UI_LAN_WEB_OFF;
     if (out->state != UI_LAN_WEB_ON) return;
+    lan_web_set_theme(o->lan_web, theme);
     memcpy(out->url, o->lan_web_url, sizeof(out->url) < sizeof(o->lan_web_url) ? sizeof(out->url) : sizeof(o->lan_web_url)); out->url[sizeof(out->url) - 1] = 0;
     memcpy(out->code, o->lan_web_code, sizeof(o->lan_web_code)); out->qr = o->lan_web_qr;
     lan_web_ftp_address(o->lan_web, out->ftp_url, sizeof(out->ftp_url));
