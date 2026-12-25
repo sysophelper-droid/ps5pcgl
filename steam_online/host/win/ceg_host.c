@@ -218,6 +218,9 @@ static void Fail(const char* reason) {
 
 /* The session Playden hands over, and the one a launcher's host leaves to the program the launcher starts: the same
  * steps as host.c (core/shc.h ShcSessionAfterRead). */
+#define HOST_CEG 1
+#include "slots.h"
+
 #define kHandoffPath L"C:\\ps5pcgl\\online-session.txt"
 #define kNextPath L"C:\\ps5pcgl\\online-session.next.txt"
 #define kAlivePath L"C:\\ps5pcgl\\online-session.next.alive"
@@ -337,7 +340,7 @@ static int ReadSession(void) {
 }
 
 /* Verifies path against expected SHA-256 and returns the FILE_SHARE_READ-only handle in *keep_open so the file
- * cannot be opened for write while LoadLibraryW maps it. Caller closes *keep_open after LoadLibraryW. */
+ * cannot be opened for write while LoadLibraryW maps it. The original handles stay open through sign-in. */
 static int FileMatchesSha256(const WCHAR* path, const char* expected, HANDLE* keep_open) {
   static uint8_t buffer[16384];
   ShcSha256 sha;
@@ -573,7 +576,7 @@ static void Pump(void) {
 
 static int WaitLoggedOn(void* user, uint64_t deadline) {
   typedef uint8_t (__thiscall* LoggedOnFn)(void*);
-  LoggedOnFn fn = (LoggedOnFn)Slot(user, kUserLoggedOn);
+  LoggedOnFn fn = (LoggedOnFn)Slot(user, g_slots.index[kUserLoggedOn]);
   while (GetTickCount64() < deadline) {
     Pump();
     if (fn(user)) return 1;
@@ -613,7 +616,7 @@ void WINAPI Entry(void) {
 
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll) || !Join(service_path, 600, g_dir, L"\\" kServiceDll))
     Fail("02");
-  if (!ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
+  if (!ReadSlots() || !ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
       !FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
       !FileMatchesSha256(service_path, g_session.service_sha256, &service_hold)) {
     if (client_hold != INVALID_HANDLE) CloseHandle(client_hold);
@@ -628,7 +631,6 @@ void WINAPI Entry(void) {
 
   /* Start Valve's 32-bit SteamService.dll in-process so RequestCustomBinaries can run its collector. */
   svc = LoadLibraryW(service_path);
-  CloseHandle(service_hold);
   if (!svc) {
     CloseHandle(client_hold);
     LogValue("service: cannot load SteamService.dll, error=", GetLastError());
@@ -650,7 +652,6 @@ void WINAPI Entry(void) {
   }
 
   client = LoadLibraryW(client_path);
-  CloseHandle(client_hold);
   if (!client) {
     LogValue("client: cannot load steamclient.dll, error=", GetLastError());
     Fail("04");
@@ -667,12 +668,12 @@ void WINAPI Entry(void) {
       ShcWipeSession(&g_session);
       Fail("05");
     }
-    user_handle = ((CreateGlobalFn)Slot(engine, kEngineCreateGlobalUser))(engine, &g_pipe);
+    user_handle = ((CreateGlobalFn)Slot(engine, g_slots.index[kEngineCreateGlobalUser]))(engine, &g_pipe);
     if (!user_handle || !g_pipe) {
       ShcWipeSession(&g_session);
       Fail("06");
     }
-    user = ((GetIfaceFn)Slot(engine, kEngineGetUser))(engine, user_handle, g_pipe);
+    user = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetUser]))(engine, user_handle, g_pipe);
     if (!user) {
       ShcWipeSession(&g_session);
       Fail("07");
@@ -686,13 +687,18 @@ void WINAPI Entry(void) {
     typedef void (__thiscall* SetTokenFn)(void*, const char*, const char*);
     typedef void (__thiscall* LogOnFn)(void*, uint64_t);
     typedef void (__thiscall* LogOffFn)(void*);
-    ((SetTokenFn)Slot(user, kUserSetLoginToken))(user, g_session.token, g_session.account);
+    HANDLE check = INVALID_HANDLE;
+    if (!SlotsValid() || !ReadSlots() || !FileMatchesSha256(client_path, g_session.client_sha256, &check)) Fail("03");
+    CloseHandle(check);
+    if (!FileMatchesSha256(service_path, g_session.service_sha256, &check)) Fail("03");
+    CloseHandle(check);
+    ((SetTokenFn)Slot(user, g_slots.index[kUserSetLoginToken]))(user, g_session.token, g_session.account);
     Step("Steam: signing in");
-    ((LogOnFn)Slot(user, kUserLogOn))(user, g_session.steam_id);
+    ((LogOnFn)Slot(user, g_slots.index[kUserLogOn]))(user, g_session.steam_id);
     logged_on = WaitLoggedOn(user, started + 30000u < overall ? started + 30000u : overall);
     memset(g_session.token, 0, sizeof g_session.token);
     if (!logged_on) {
-      ((LogOffFn)Slot(user, kUserLogOff))(user);
+      ((LogOffFn)Slot(user, g_slots.index[kUserLogOff]))(user);
       Fail("08");
     }
   }
@@ -704,7 +710,7 @@ void WINAPI Entry(void) {
     /* Complete any stripped CEG binaries via Valve's DRMS before the game starts. */
     {
       typedef int (__thiscall* ReqFn)(void*, uint32_t, uint8_t, uint8_t, uint32_t*);
-      ReqFn request = (ReqFn)Slot(user, kUserRequestCustomBinaries);
+      ReqFn request = (ReqFn)Slot(user, g_slots.index[kUserRequestCustomBinaries]);
       const uint64_t now = GetTickCount64();
       const uint64_t retry_dl = now + 10000u < overall ? now + 10000u : overall;
       uint32_t jobs = 0;

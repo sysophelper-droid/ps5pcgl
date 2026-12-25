@@ -240,13 +240,20 @@ static int replay(int d,const char *root,uint64_t owner)
     }
     memory_free(ids);return rc;
 }
-static int clear_client(int d)
+static int clear_client_dir(int d,const char *name)
 {
-    int client=so_dir(d,"client",0);if(client<0)return errno==ENOENT?0:SO_IO;
+    int client=so_dir(d,name,0);if(client<0)return errno==ENOENT?0:SO_IO;
     const char *names[]={"logs","userdata","config"};int rc=0;
     for(unsigned i=0;i<3;++i)if(so_tree(client,names[i],32))rc=SO_IO;
     if(fsync(client))rc=SO_IO;
     close(client);return rc;
+}
+static int clear_client(int d)
+{
+    int rc=clear_client_dir(d,"client");
+    if(clear_client_dir(d,".client-prior"))rc=SO_IO;
+    if(clear_client_dir(d,".client-trash"))rc=SO_IO;
+    return rc;
 }
 static int different_account(int d,uint64_t owner)
 {
@@ -305,6 +312,8 @@ int online_logout(void){return sweep(0,0,1,1);}
 void online_startup(void)
 {
     if(app_paths_root_kind()!=APP_ROOT_DATA)return;
+    char root[SO_PATH];
+    if(!online_parent(root,sizeof(root),0))so_client_recover(root);
     char token[STEAM_STORED_TOKEN_MAX+1]={0};uint64_t owner=0;
     int rc=steam_session_store_load(app_paths_private_root(),token);
     if(!rc&&steam_native_token_identity(token,&owner))owner=0;

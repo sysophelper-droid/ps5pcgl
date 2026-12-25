@@ -2,6 +2,9 @@
 #ifndef PS5PCGL_ONLINE_INTERNAL_H
 #define PS5PCGL_ONLINE_INTERNAL_H
 #include "online.h"
+#include "host/core/client_build.h"
+int so_pe_read(const unsigned char *,size_t,unsigned,ShcSlots *);
+int so_resolve(int,int,ShcSlots *,atomic_int *);
 #include "game_id.h"
 #include "memory_budget.h"
 #include "steam_native_internal.h"

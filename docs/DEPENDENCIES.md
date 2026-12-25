@@ -2,7 +2,7 @@
 
 [English version](en/DEPENDENCIES.md)
 
-Launcher korzysta z istniejących modułów Steam CM, HTTPS, ZIP i PE. LLVM 18 buduje lokalnie `steam.exe` i `steam-ceg.exe`. Przy uruchomieniu gry instalator klienta sprawdza przypięte archiwum 1792618285 i oba pomocniki. Pomocniki korzystają z prywatnych interfejsów klienta. Suma potwierdza zawartość pliku, a aktualizacja klienta wymaga również sprawdzenia zgodności. Zobacz [pełny wykaz licencji](../THIRD_PARTY.md).
+Launcher korzysta z istniejących modułów Steam CM, HTTPS, ZIP i PE. LLVM 18 buduje lokalnie `steam.exe` i `steam-ceg.exe`. Instalator sprawdza najnowszy pakiet Windows według sumy SHA-256 z manifestu Valve pobranego przez HTTPS oraz weryfikuje obu pomocników. Pomocniki korzystają z prywatnych interfejsów klienta. Suma potwierdza zawartość pliku, a aktualizacja klienta wymaga również sprawdzenia zgodności. Zobacz [pełny wykaz licencji](../THIRD_PARTY.md).
 
 [Źródła pomocników i testy rdzenia](../steam_online/host) to adaptacja `tools/steam-host` oraz `tests/steam_host_core_test.cpp` z projektu [Playden](https://github.com/leolobato/playden-ps5/tree/885008491202515f8c22ab4e5b3f8e2f7a8fa2ae) autorstwa Leonardo Lobato, GPL-3.0-or-later. Zmiany obejmują dwujęzyczne komunikaty, kontrolę czasu przekazania i potwierdzanie gotowości. Usunięto trwały dziennik pomocnika i testowe pomijanie logowania.
 

@@ -2,6 +2,10 @@
 /* Module(install): Settings jobs on one worker: runtime download/repair and the app self-update with rollback | Zadania Ustawień w jednym wątku: pobieranie/naprawa runtime'u i samoaktualizacja aplikacji z wycofaniem */
 #include "system_update.h"
 #include "app_update.h"
+#if PS5PCGL_STEAM_ONLINE
+#include "steam_online_app.h"
+#include "app_paths.h"
+#endif
 #include "app_version.h"
 #include "diagnostics.h"
 #include "runtime_fetch.h"
@@ -50,6 +54,9 @@ static void ready_locked(void)
     if(state_ready)return;
     const RuntimeFetchPin *p=runtime_fetch_pin();
     state.feature=UI_FEATURE_READY;
+#if PS5PCGL_STEAM_ONLINE
+    state.valve.enabled=1;
+#endif
     if(p)snprintf(state.rt_version,sizeof(state.rt_version),"%s",p->version?p->version:"");
     runtime_fetch_needed(&state.rt_zip,&state.rt_unpacked);
     state_ready=1;
@@ -62,7 +69,7 @@ static void needed_locked(void)
 }
 static int writes_locked(void)
 {
-    return state.job==UI_SYS_CMD_RUNTIME_AUTO||state.job==UI_SYS_CMD_RUNTIME||state.job==UI_SYS_CMD_REPAIR||state.job==UI_SYS_CMD_INSTALL||state.job==UI_SYS_CMD_ROLLBACK;
+    return state.job>=UI_SYS_CMD_VALVE_AUTO||state.job==UI_SYS_CMD_RUNTIME_AUTO||state.job==UI_SYS_CMD_RUNTIME||state.job==UI_SYS_CMD_REPAIR||state.job==UI_SYS_CMD_INSTALL||state.job==UI_SYS_CMD_ROLLBACK;
 }
 static void restart_locked(unsigned reason)
 {
@@ -287,11 +294,65 @@ static void app_rollback(uint8_t before)
     state.up_done=state.up_total=0;restart_locked(UI_RESTART_APP);
     pthread_mutex_unlock(&lock);
 }
+#if PS5PCGL_STEAM_ONLINE
+static SoOffer valve_offer;
+static uint64_t valve_manual;
+static void valve_progress(void *ctx,uint64_t done,uint64_t total)
+{
+    (void)ctx;
+    pthread_mutex_lock(&lock);state.valve.done=done;state.valve.size=total;pthread_mutex_unlock(&lock);
+}
+static void valve_job(int cmd)
+{
+    char root[1024],base[1024],hosts[1100];
+    int rc=online_parent(root,sizeof(root),cmd!=UI_SYS_CMD_VALVE_AUTO&&cmd!=UI_SYS_CMD_VALVE_LOCAL);
+    SoOffer o=valve_offer;unsigned notice=0;
+    int silent=cmd==UI_SYS_CMD_VALVE_AUTO||cmd==UI_SYS_CMD_VALVE_LOCAL;
+    if(rc)o=(SoOffer){0};
+    else if(cmd==UI_SYS_CMD_VALVE_INSTALL){
+        SoClient client;
+        if(app_paths_app0(base,sizeof(base))||snprintf(hosts,sizeof(hosts),"%s/steam-online",base)>=(int)sizeof(hosts))rc=SO_IO;
+        else if(game_online_exclusive(1))rc=SO_CONFLICT;
+        else{
+            rc=so_client_apply(root,hosts,&o,&cancel_flag,valve_progress,NULL,commit_point,&client);
+            game_online_exclusive(0);
+        }
+        o.available=0;valve_manual=0;
+        if(!rc){strcpy(o.installed,client.version);notice=UI_NOTICE_VALVE_DONE;}
+        else if(rc==SO_FALLBACK)rc=so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel_flag);
+    }else{
+        int action=cmd==UI_SYS_CMD_VALVE_AUTO?SO_QUERY_START:cmd==UI_SYS_CMD_VALVE_LOCAL?SO_QUERY_LOCAL:
+                   cmd==UI_SYS_CMD_VALVE_CHECK?SO_QUERY_MANUAL:cmd==UI_SYS_CMD_VALVE_TOGGLE?SO_TOGGLE:
+                   cmd==UI_SYS_CMD_VALVE_FALLBACK?SO_QUERY_FALLBACK:SO_SKIP;
+        uint64_t now=now_ms();
+        if(action!=SO_QUERY_MANUAL||!valve_manual||now-valve_manual>=SYSTEM_UPDATE_RECHECK_MS){
+            rc=so_client_query(root,action,&o,&cancel_flag);
+            valve_manual=action==SO_QUERY_MANUAL&&!rc?now:0;
+        }
+        if(!rc&&action==SO_QUERY_MANUAL&&!o.available)notice=UI_NOTICE_VALVE_CURRENT;
+    }
+    if(rc&&!silent)notice=rc==SO_UNSUPPORTED?UI_NOTICE_VALVE_UNSUPPORTED:
+        rc==SO_CANCEL?UI_NOTICE_CANCELLED:rc==SO_CONFLICT?UI_NOTICE_BUSY:UI_NOTICE_VALVE_FAILED;
+    valve_offer=o;
+    pthread_mutex_lock(&lock);
+    UiValveUpdate *v=&state.valve;
+    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;
+    copy_text(v->installed,sizeof(v->installed),o.installed);
+    copy_text(v->version,sizeof(v->version),o.package.version);
+    v->size=o.package.size;v->done=0;
+    if(v->available)v->seq=v->seq%0xffffffu+1;
+    if(notice){v->notice=notice;v->end_seq++;}
+    pthread_mutex_unlock(&lock);
+}
+#endif
 static void *worker(void *arg)
 {
     (void)arg;
     int command=(int)(job&0xffu),channel=(int)(job>>8&0xffu);
-    sdiag(DIAG_RUNTIME_STAGE,DIAG_JOB+command,channel);
+#if PS5PCGL_STEAM_ONLINE
+    if(command>=UI_SYS_CMD_VALVE_AUTO)valve_job(command);
+#endif
+    if(command<UI_SYS_CMD_VALVE_AUTO)sdiag(DIAG_RUNTIME_STAGE,DIAG_JOB+command,channel);
     switch(command){
     /* O11: the Wine base layer of the active runtime is prepared in the background after the start-up check (a new runtime is
      * selected only by a restart) and after every runtime/template job that ended well; it never holds this job (no "busy"). */
@@ -321,6 +382,13 @@ static int start(uint32_t value,int command)
     if(command==UI_SYS_CMD_ROLLBACK&&!state.up_prev[0]){pthread_mutex_unlock(&lock);errno=ENOENT;return -1;}
     if(command==UI_SYS_CMD_RUNTIME_AUTO&&(state.rt_end_seq||state.restart_pending||state.rt_auto_error||
        (state.rt_state!=UI_RTF_MISSING&&state.rt_state!=UI_RTF_CORRUPT))){pthread_mutex_unlock(&lock);errno=EPERM;return -1;}
+    if(command==UI_SYS_CMD_VALVE_INSTALL||command==UI_SYS_CMD_VALVE_SKIP){
+        if(!state.valve.available||state.valve.seq!=(value>>8)||state.restart_pending||
+           (command==UI_SYS_CMD_VALVE_SKIP&&state.valve.fallback)){
+            pthread_mutex_unlock(&lock);errno=ESTALE;return -1;
+        }
+        state.valve.available=0;state.valve.done=0;
+    }
     job_before=state.up_state;
     switch(command){
     case UI_SYS_CMD_STARTUP:state.rt_state=UI_RTF_CHECKING;state.up_state=UI_UPD_CHECKING;break;
@@ -350,7 +418,12 @@ static int start(uint32_t value,int command)
 int system_update_command(uint32_t value)
 {
     int command=(int)(value&0xffu),channel=(int)(value>>8&0xffu);
-    if(command<UI_SYS_CMD_STARTUP||command>=UI_SYS_CMD_COUNT||channel>APP_UPDATE_CHANNEL_TEST||(value>>16)||command==UI_SYS_CMD_INSTALL){errno=EINVAL;return -1;}
+    if(command<UI_SYS_CMD_STARTUP||command>=UI_SYS_CMD_COUNT||command==UI_SYS_CMD_INSTALL||
+       (command<UI_SYS_CMD_VALVE_AUTO?(channel>APP_UPDATE_CHANNEL_TEST||(value>>16)):
+        (command<UI_SYS_CMD_VALVE_INSTALL&&(value>>8)))){errno=EINVAL;return -1;}
+#if !PS5PCGL_STEAM_ONLINE
+    if(command>=UI_SYS_CMD_VALVE_AUTO){errno=ENOSYS;return -1;}
+#endif
     if(atomic_load(&restart_flag)){errno=EBUSY;return -1;}   /* the teardown comes next: nothing new starts */
     if(command==UI_SYS_CMD_CANCEL){
         /* Checked and asked under the lock of the commit point: the job cannot pass its commit between the check and the flag. */
@@ -430,6 +503,9 @@ void system_update_reset_for_test(void)
 {
     if(started){atomic_store(&cancel_flag,1);pthread_join(thread,NULL);started=0;}
     pthread_mutex_lock(&lock);memset(&state,0,sizeof(state));memset(&found,0,sizeof(found));found_valid=state_ready=committing=in_recovery=0;pthread_mutex_unlock(&lock);
+#if PS5PCGL_STEAM_ONLINE
+    valve_manual=0;valve_offer=(SoOffer){0};
+#endif
     atomic_store(&cancel_flag,0);atomic_store(&running,0);atomic_store(&restart_flag,0);atomic_store(&quiet,0);last_forced=0;
 }
 void system_update_set_clock_for_test(uint64_t ms){test_clock=ms;}

@@ -39,7 +39,7 @@ const char *ui_notice_text(int notice)
         I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED,
         I18N_APP_UPDATE_NOTICE_AVAILABLE, I18N_RUNTIME_FETCH_NOTICE_INSTALLED, I18N_RUNTIME_FETCH_NOTICE_FAILED, I18N_APP_UPDATE_NOTICE_FAILED,
         I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED, I18N_RUNTIME_FETCH_NOTICE_READY,
-        I18N_NOTICE_CLOUD_PREFS_UNREADABLE};
+        I18N_NOTICE_CLOUD_PREFS_UNREADABLE, I18N_VALVE_DONE, I18N_ONLINE_UNSUPPORTED, I18N_VALVE_FAILED, I18N_VALVE_CURRENT};
     _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
     return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
 }
@@ -1468,11 +1468,25 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
     const AppShell *s = in->shell;
     const UiSysUpdate *y = &in->model->system;
     int kind = s->confirm_kind, install = kind == APP_CONFIRM_UPDATE_INSTALL;
-    float w = install ? 1240 : 980, h = install ? 640 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y0 = install ? 180 : 260;
+    int valve = kind == APP_CONFIRM_VALVE || kind == APP_CONFIRM_VALVE_FALLBACK, work = kind == APP_CONFIRM_VALVE_WORK;
+    float w = valve ? 1300 : install ? 1240 : 980, h = valve ? 480 : install ? 640 : 400, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y0 = install ? 180 : 260;
     ui_panel(c, dl_make_rect(x, y0, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     char heading[160] = "", line[200] = "", body[400] = "", size[32], unpacked[32];
     unsigned yes = I18N_RUNTIME_FETCH_CONFIRM_BUTTON, no = I18N_UI_NO;
-    if (kind == APP_CONFIRM_RUNTIME_AUTO) {
+    if (valve) {
+        const UiValveUpdate *v = &y->valve;
+        app_shell_size_text(v->size, size);
+        I18N_FORMAT(heading, sizeof(heading), I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
+        I18N_FORMAT(line, sizeof(line), I18N_VALVE_SIZE, I18N_ARG_STR("current", *v->installed ? v->installed : i18n_text(I18N_VALVE_NONE)), I18N_ARG_STR("size", size));
+        snprintf(body, sizeof(body), "%s", i18n_text(v->fallback ? I18N_ONLINE_FALLBACK : I18N_VALVE_BODY));
+        no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER; yes = I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
+    } else if (work) {
+        snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_VALVE_PROGRESS));
+        app_shell_size_text(y->valve.done, size); app_shell_size_text(y->valve.size, unpacked);
+        snprintf(line, sizeof(line), "%s / %s", size, unpacked);
+        if (y->valve.done == y->valve.size) snprintf(body, sizeof(body), "%s", i18n_text(I18N_VALVE_VERIFYING));
+        no = I18N_VALVE_HIDE; yes = I18N_VALVE_CANCEL;
+    } else if (kind == APP_CONFIRM_RUNTIME_AUTO) {
         snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_RUNTIME_FETCH_AUTO_TITLE));
         app_shell_size_text(y->rt_zip, size);
         I18N_FORMAT(body, sizeof(body), I18N_RUNTIME_FETCH_AUTO_BODY, I18N_ARG_STR("version", y->rt_version), I18N_ARG_STR("size", size));
@@ -1522,9 +1536,12 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
             p = e ? e + 1 : p + n;
         }
     } else (void)ui_text_wrap(c, UI_FONT_SMALL, body, x + 48, y0 + (kind == APP_CONFIRM_RUNTIME_AUTO ? 158 : 206), w - 96, 3, 38, c->colors->muted);
-    float bw = 420;
-    ui_button(c, dl_make_rect(x + w - 2 * bw - 72, y0 + h - 100, bw, 64), i18n_text(no), NULL, in->nav->exit_choice == 0, 1);
-    ui_button(c, dl_make_rect(x + w - bw - 48, y0 + h - 100, bw, 64), i18n_text(yes), NULL, in->nav->exit_choice == 1, 1);
+    unsigned labels[] = {no, yes, I18N_VALVE_SKIP};
+    unsigned choices = app_shell_confirm_choices(kind);
+    float bw = choices == 3 ? 380 : 420;
+    for (unsigned i = 0; i < choices; ++i)
+        ui_button(c, dl_make_rect(x + w - 48 - bw - (choices - i - 1) * (bw + 24), y0 + h - 100, bw, 64),
+                  i18n_text(labels[i]), NULL, in->nav->exit_choice == i, !work || i != 1 || y->can_cancel);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
     finish(c, in, hints, 2);
 }

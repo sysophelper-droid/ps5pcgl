@@ -1339,6 +1339,7 @@ enum {
     I18N_ONLINE_DISABLE,   /* online.disable */
     I18N_ONLINE_EMPTY,   /* online.empty */
     I18N_ONLINE_ENABLE,   /* online.enable */
+    I18N_ONLINE_FALLBACK,   /* online.fallback */
     I18N_ONLINE_FRIEND,   /* online.friend */
     I18N_ONLINE_FRIENDS,   /* online.friends */
     I18N_ONLINE_HOST_ERROR,   /* online.host_error */
@@ -1383,6 +1384,7 @@ enum {
     I18N_ONLINE_SYNC,   /* online.sync */
     I18N_ONLINE_TITLE,   /* online.title */
     I18N_ONLINE_TRUST,   /* online.trust */
+    I18N_ONLINE_UNSUPPORTED,   /* online.unsupported */
     I18N_ONLINE_VALVE,   /* online.valve */
     I18N_ONLINE_VERIFY_ERROR,   /* online.verify_error */
     I18N_ONLINE_VISIBLE,   /* online.visible */
@@ -2720,6 +2722,23 @@ enum {
     I18N_URL_CODE,   /* url.code */
     I18N_URL_SCAN,   /* url.scan */
     I18N_URL_TITLE,   /* url.title */
+    I18N_VALVE_AUTO,   /* valve.auto */
+    I18N_VALVE_BODY,   /* valve.body */
+    I18N_VALVE_CANCEL,   /* valve.cancel */
+    I18N_VALVE_CHECK,   /* valve.check */
+    I18N_VALVE_CURRENT,   /* valve.current */
+    I18N_VALVE_DONE,   /* valve.done */
+    I18N_VALVE_FAILED,   /* valve.failed */
+    I18N_VALVE_HELP,   /* valve.help */
+    I18N_VALVE_HIDE,   /* valve.hide */
+    I18N_VALVE_NONE,   /* valve.none */
+    I18N_VALVE_OFFER,   /* valve.offer */
+    I18N_VALVE_PROGRESS,   /* valve.progress */
+    I18N_VALVE_REFUSED,   /* valve.refused */
+    I18N_VALVE_ROW,   /* valve.row */
+    I18N_VALVE_SIZE,   /* valve.size */
+    I18N_VALVE_SKIP,   /* valve.skip */
+    I18N_VALVE_VERIFYING,   /* valve.verifying */
     I18N_KEY_COUNT
 };
 #endif

@@ -541,7 +541,8 @@ int main() {
   assert(ShcClientAccepted(SHC_CLIENT32, SHC_SERVICE, 1));
   assert(!ShcClientAccepted(SHC_CLIENT32, nullptr, 0));
   assert(!ShcClientAccepted(SHC_CLIENT32, SHC_CLIENT64, 1));
-  assert(!ShcClientAccepted("86733271337f4da121be79dbf1112373ffe1dc96484e4f5d8882f4bdafe0a8b1", nullptr, 0));
+  assert(ShcClientAccepted(SHC_NEXT64, nullptr, 0));
+  assert(ShcClientAccepted(SHC_NEXT32, SHC_NEXT_SERVICE, 1));
   assert(!ShcClientAccepted("60af67757a081fd4d63d62f17640abe9c50dca307580768f442df75ce4f12fc8", SHC_SERVICE, 1));
   TestSha256();
   TestSession();

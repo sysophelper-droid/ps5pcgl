@@ -76,7 +76,7 @@ int online_install(OnlineLaunch *x,SoProgress progress,void *context)
     if(online_parent(x->parent,sizeof(x->parent),1)||app_paths_app0(app0,sizeof(app0))||
        snprintf(hosts,sizeof(hosts),"%s/steam-online",app0)>=(int)sizeof(hosts))return SO_IO;
     x->launch.parent=x->parent;x->launch.cancel=x->cancel;
-    return x->tile?so_client_verify(x->parent,&client,SO_OFF,x->cancel):so_client_install(x->parent,hosts,x->cancel,progress,context,&client);
+    return x->tile?so_client_verify(x->parent,&client,SO_OFF,x->cancel):so_client_ensure(x->parent,hosts,x->launch.options.mode,x->cancel,progress,context,&client);
 }
 static int prepare(void *context,SteamNative *s)
 {

@@ -2445,6 +2445,21 @@ static int theme_frames(void)
         f=frame(5000+i*500);
         if(check(&f,"online")||shell.item_count!=2||shell.items[0].item!=APP_ITEM_ONLINE_ROW)return 7;
     }
+    nav_back(&nav);
+    model.system.feature=UI_FEATURE_READY;
+    model.system.valve=(UiValveUpdate){.enabled=1,.installed="1792618285",.version="1797911173",.size=70000000,.done=21000000};
+    shell.settings_group=APP_GROUP_APP;nav_open(&nav,NAV_SETTINGS_GROUP);
+    for(unsigned i=0;i<2*UI_THEME_COUNT;i++){
+        (void)i18n_set_language(i<UI_THEME_COUNT?"pl":"en");
+        model.prefs.ext_flags=(i%UI_THEME_COUNT)<<UI_EXT_THEME_SHIFT;
+        Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
+        f=frame(10000+i*2000);if(check(&f,"Valve settings"))return 11;
+        for(int k=0;k<3;k++){
+            shell.confirm_kind=APP_CONFIRM_VALVE+k;nav_open(&nav,NAV_CONFIRM);nav_focus(&nav,k?1:2);
+            f=frame(10500+i*2000+k*500);if(check(&f,"Valve client"))return 12;
+            nav_back(&nav);
+        }
+    }
     puts("{\"themes\":true}");
     return 0;
 }

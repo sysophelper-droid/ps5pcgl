@@ -8,12 +8,20 @@
 
 1. Sign in to Steam and install a game. Open **Steam Online (experimental)** in the game details. The option requires a runtime that supports child processes and the Steam helper, planned for [version .45](RUNTIME_45.md).
 2. Change **Steam features** and read the risk prompt. The default answer declines. If asked to sign in again, sign out and scan a new QR code. An older session may lack the login name.
-3. The launcher restores original files and checks whether the game needs CEG. You can cancel the check. At first launch it downloads the required client files from Valve and verifies their checksums. The game waits for the client to confirm readiness. Both the game directory and its Windows environment must be writable.
+3. The launcher restores original files and checks whether the game needs CEG. You can cancel the check. On the first Online launch it downloads the latest Windows client package listed by Valve and checks its contents and compatibility. The game waits for the client to confirm readiness. Both the game directory and its Windows environment must be writable.
 4. To return to emulation, choose **Offline emulation**. Saves stay in the same Windows environment. Offline achievements do not transfer to Steam. If Steam Cloud reports a conflict, check the dates and sizes of both copies before choosing.
 
 If the check covers only part of the game, the launcher keeps every confirmed CEG match. With no matches it displays a hint and starts in standard Online mode. A partial check cannot rule out CEG. A read error or cancellation stops the launch.
 
-CEG uses all five environment entries. Custom profile entries are skipped for that launch only. If Valve withdraws the required client version, check for a launcher update or choose offline play.
+CEG uses all five environment entries. Custom profile entries are skipped for that launch only.
+
+## Valve client updates
+
+**Settings → Application** shows the installed version. **Check for a new Valve client at startup** is on by default. It checks only an installed client, in the background, and skips tile launches and returns from games. A failed background check stays quiet. Turning it off leaves the installed version in place. **Check the Valve client now** works independently and includes versions you skipped.
+
+The window shows both versions and the download size. **Install** downloads the update. You can cancel until the final switch. **Later** closes the window. **Skip this version** suppresses automatic reminders for that release. Starting a game uses the installed client without updating it. If Steam refuses sign-in, use the check on the results screen. An older client is one possible cause.
+
+If the new client is unsupported, the launcher keeps the working one. It can try again when Valve or the launcher changes version. On a first installation you can choose the previously verified version **1792618285** if Valve still provides it. Standard Online and CEG need separate compatibility checks. After updating, start each game once from the library to renew a saved tile sign-in.
 
 ## Signing in from PS5 Home
 

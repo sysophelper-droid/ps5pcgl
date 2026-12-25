@@ -41,3 +41,5 @@ online.network_error = Could not reach Steam. Try again.
 online.package_gone = Valve no longer offers the required Steam files. Update the launcher or play offline.
 online.scan_hint = The CEG check was incomplete. Starting in standard Online mode.
 online.ceg_env = CEG needs all five environment entries. Custom entries are skipped for this launch.
+online.unsupported = The new Valve client is not supported yet.
+online.fallback = The new Valve client is not supported yet. You can install the last verified version.

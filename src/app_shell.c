@@ -234,6 +234,13 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
     case APP_GROUP_APP:
         push(s,APP_ITEM_SET_VERSION,1);         /* information only: cross and left/right do nothing */
         if(m->system.feature==UI_FEATURE_READY){push(s,APP_ITEM_SET_UPDATE,1);push_update_items(s,m);}
+        if(m->system.valve.enabled){
+            const UiSysUpdate *y=&m->system;
+            push(s,APP_ITEM_VALVE_ROW,1);
+            push(s,APP_ITEM_VALVE_AUTO,!y->busy);
+            if(y->job==UI_SYS_CMD_VALVE_INSTALL)push(s,APP_ITEM_VALVE_CANCEL,y->can_cancel);
+            else push(s,APP_ITEM_VALVE_CHECK,!y->busy&&!y->restart_pending);
+        }
         break;
     default:break;
     }
@@ -378,6 +385,8 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         }else if(st==UI_LAUNCH_RESULT||st==UI_LAUNCH_IDLE){
             /* 1.4.5: the memory fix question first (Yes, No: not asked again), then Close (no answer: asked after the next such session) */
             if(st==UI_LAUNCH_RESULT&&m->launch.memory_fix==UI_MEMFIX_ASK){push(s,APP_ITEM_MEMFIX_YES,1);push(s,APP_ITEM_MEMFIX_NO,1);}
+            if(st==UI_LAUNCH_RESULT&&m->launch.online_failure==9&&m->system.valve.enabled&&m->launch.memory_fix!=UI_MEMFIX_ASK)
+                push(s,APP_ITEM_VALVE_CHECK,!m->system.busy&&!m->system.restart_pending);
             if(st==UI_LAUNCH_RESULT&&m->launch.relaunch_changes)
                 push(s,APP_ITEM_LAUNCH_RETRY,m->launch_feature==UI_FEATURE_READY&&m->launch.memory_fix!=UI_MEMFIX_SAVING&&
                      !ui_launch_upload_pending(&m->launch));
@@ -460,7 +469,8 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_OFFLINE_TITLE,I18N_OFFLINE_SCAN,NO_TEXT,NO_TEXT,
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
-        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME,I18N_ONLINE_TITLE,I18N_ONLINE_WORKING};
+        I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME,I18N_ONLINE_TITLE,I18N_ONLINE_WORKING,
+        I18N_VALVE_ROW,I18N_VALVE_AUTO,I18N_VALVE_CHECK,I18N_VALVE_CANCEL};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_ONLINE_ROW){
@@ -629,6 +639,14 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_VERSION,I18N_ARG_STR("version",PS5PCGL_VERSION),I18N_ARG_STR("build",PS5PCGL_BUILD_ID));
         else if(it->item==APP_ITEM_SET_RUNTIME&&m)app_shell_runtime_text(m,value,capacity);
         else if(it->item==APP_ITEM_PLAY&&m&&play_runtime(s,m,value,capacity)){}   /* 1.4.3: the runtime job a start waits for */
+        else if(it->item==APP_ITEM_VALVE_AUTO&&m)put(value,capacity,m->system.valve.off?I18N_SHELL_VALUE_OFF:I18N_SHELL_VALUE_ON);
+        else if(it->item==APP_ITEM_VALVE_ROW&&m){
+            const UiValveUpdate *v=&m->system.valve;
+            if(m->system.job==UI_SYS_CMD_VALVE_INSTALL&&v->size)snprintf(value,capacity,"%u%%",(unsigned)(v->done*100/v->size));
+            else if(*v->installed)snprintf(value,capacity,"%s",v->installed);
+            else put(value,capacity,I18N_VALVE_NONE);
+        }
+        else if(it->item==APP_ITEM_VALVE_CHECK&&m&&m->system.job==UI_SYS_CMD_VALVE_CHECK)put(value,capacity,I18N_APP_UPDATE_VALUE_CHECKING);
         else if(it->item==APP_ITEM_SET_UPDATE&&m)app_shell_update_text(m,value,capacity);
         else if((it->item==APP_ITEM_RT_DOWNLOAD||it->item==APP_ITEM_LAUNCH_RUNTIME)&&m&&m->system.rt_zip){
             char size[32];app_shell_size_text(m->system.rt_zip,size);snprintf(value,capacity,"%s",size);}
@@ -705,7 +723,7 @@ void app_shell_refresh_ui(AppShell *s,Navigation *n,const UiModel *m)
     if(old.item&&!(n->view==NAV_GAME&&s->desc_open))
         for(unsigned i=0;i<s->item_count;++i)if(s->items[i].item==old.item&&s->items[i].index==old.index){nav_focus(n,i);break;}
 }
-unsigned app_shell_confirm_choices(int kind){return kind==APP_CONFIRM_UNINSTALL||kind==APP_CONFIRM_LOCAL_DELETE?APP_CONFIRM_REMOVE_CHOICES:2u;}
+unsigned app_shell_confirm_choices(int kind){return kind==APP_CONFIRM_VALVE?3u:kind==APP_CONFIRM_UNINSTALL||kind==APP_CONFIRM_LOCAL_DELETE?APP_CONFIRM_REMOVE_CHOICES:2u;}
 /* "2,4 GB" / "512 MB" (i18n_bytes: 1024-based, rounded, decimal separator of the language; app_shell links no widgets). */
 void app_shell_size_text(uint64_t bytes,char out[32]){(void)i18n_bytes(bytes,out,32);}
 /* ---- 2026-12-13: "Runtime" / "Aktualizacja aplikacji" (UiModel.system, system_update.c) ---- */
@@ -1553,6 +1571,7 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_RT_DOWNLOAD:case APP_ITEM_RT_REPAIR:   /* the same question as before a game (size, then "Pobierz" / "Napraw") */
         s->confirm_kind=APP_CONFIRM_RUNTIME;s->confirm_repair=item==APP_ITEM_RT_REPAIR;s->confirm_appid=0;nav_open(n,NAV_CONFIRM);break;
     case APP_ITEM_RT_CANCEL:case APP_ITEM_UPD_CANCEL:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CANCEL,0));break;
+    case APP_ITEM_VALVE_CHECK:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_VALVE_CHECK);break;
     case APP_ITEM_UPD_CHECK:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_CHECK,0));break;
     case APP_ITEM_UPD_INSTALL:   /* the question is bound to the update it shows (its token goes with the command) */
         if(m)install_question(s,n,&m->system);break;
@@ -1571,6 +1590,9 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     int step=dir<0?-1:1;
     switch(item){
     case APP_ITEM_OFFLINE:if(!dir)open_offline(s,n,a);break;
+    case APP_ITEM_VALVE_AUTO:add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_VALVE_TOGGLE);break;
+    case APP_ITEM_VALVE_CHECK:if(!dir)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_VALVE_CHECK);break;
+    case APP_ITEM_VALVE_CANCEL:if(!dir)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_CANCEL);break;
     case APP_ITEM_SET_START:a->settings_tile=step;break;
     case APP_ITEM_SET_TARGET:{
         /* Automatycznie, then every drive that is ready, in list order. */
@@ -2102,6 +2124,13 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 s->runtime_for=s->confirm_appid;   /* 1.4.3: asked by a game's start (0: from Ustawienia) - its screens follow the job */
                 s->runtime_seq=m?m->system.rt_end_seq:0;   /* ends counted before this one are not its own */
             }
+            else if(s->confirm_kind==APP_CONFIRM_VALVE||s->confirm_kind==APP_CONFIRM_VALVE_FALLBACK){
+                int install=b->exit_choice==1;
+                add_intent(a,UI_INTENT_SYSTEM,0,UI_VALVE_DECISION(install?UI_SYS_CMD_VALVE_INSTALL:UI_SYS_CMD_VALVE_SKIP,s->valve_seen));
+                s->valve_work=install;
+            }else if(s->confirm_kind==APP_CONFIRM_VALVE_WORK){
+                if(m->system.job==UI_SYS_CMD_VALVE_INSTALL&&m->system.can_cancel)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD_CANCEL);
+            }
             else if(s->confirm_kind==APP_CONFIRM_UPDATE_INSTALL){   /* exactly what the question showed (the bridge refuses a change) */
                 a->text_field=UI_PTEXT_UPDATE_INSTALL;a->text_appid=0;snprintf(a->text,sizeof(a->text),"%s %s",s->confirm_version,s->confirm_sha256);}
             else if(s->confirm_kind==APP_CONFIRM_UPDATE_ROLLBACK)add_intent(a,UI_INTENT_SYSTEM,0,UI_SYS_CMD(UI_SYS_CMD_ROLLBACK,0));
@@ -2284,6 +2313,20 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     if(y->restart_pending&&y->restart_seq!=s->update_seen&&!y->restart_requested&&(may_interrupt(n->view)||system_menu)){
         nav_open(n,NAV_CONFIRM);
         if(n->view==NAV_CONFIRM){s->confirm_kind=APP_CONFIRM_UPDATE_RESTART;s->confirm_appid=0;s->update_seen=y->restart_seq;}
+    }
+    if(n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_VALVE_WORK&&y->job!=UI_SYS_CMD_VALVE_INSTALL){
+        nav_back(n);s->confirm_kind=APP_CONFIRM_NONE;
+    }
+    if(s->valve_work&&y->job==UI_SYS_CMD_VALVE_INSTALL&&may_interrupt(n->view)){
+        nav_open(n,NAV_CONFIRM);s->confirm_kind=APP_CONFIRM_VALVE_WORK;s->confirm_appid=0;s->valve_work=0;
+    }else if(!a->intent_count&&y->job!=UI_SYS_CMD_VALVE_INSTALL)s->valve_work=0;
+    if(y->valve.available&&y->valve.seq!=s->valve_seen&&!y->busy&&!y->restart_pending&&!m->steam_panel.busy&&
+       (m->launch.state==UI_LAUNCH_IDLE||m->launch.state>=UI_LAUNCH_FAILED)&&may_interrupt(n->view)&&!a->intent_count){
+        nav_open(n,NAV_CONFIRM);
+        if(n->view==NAV_CONFIRM){
+            s->confirm_kind=y->valve.fallback?APP_CONFIRM_VALVE_FALLBACK:APP_CONFIRM_VALVE;
+            s->confirm_appid=0;s->valve_seen=y->valve.seq;
+        }
     }
     if(m->system_stale!=s->stale_seen){
         s->stale_seen=m->system_stale;

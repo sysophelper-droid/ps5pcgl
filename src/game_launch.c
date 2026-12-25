@@ -3965,6 +3965,12 @@ int game_online_originals(uint32_t app,const char *game)
     if(!rc&&steamworks_restore(game,NULL,&sr))rc=SO_CONFLICT;
     return rc;
 }
+/* A cancelled preflight or Workshop task may still be unwinding after the
+ * screen closed. Do not start a client swap until it has actually finished. */
+int game_online_exclusive(int acquire)
+{
+    return acquire?pthread_mutex_trylock(&game_lock):pthread_mutex_unlock(&game_lock);
+}
 void game_online_menu(OnlineTask *t,void *context,OnlineCall call)
 {
     pthread_mutex_lock(&game_lock);

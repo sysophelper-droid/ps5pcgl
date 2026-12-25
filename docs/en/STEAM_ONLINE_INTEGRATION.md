@@ -4,7 +4,7 @@
 
 [Player guide](STEAM_ONLINE.md) · [Runtime .45](RUNTIME_45.md) · [Code origins](DEPENDENCIES.md)
 
-- `scripts/native_app.py` compiles [steam_online](../../steam_online) and the shared helper core. LLVM 18 builds both PE files from source. Before packaging, compare their SHA-256 hashes with `host_sha` in `client.c`. Valve client 1792618285 is fetched at game launch and stays outside the app package.
+- `scripts/native_app.py` compiles [steam_online](../../steam_online) and the shared helper core. LLVM 18 builds both PE files from source. Before packaging, compare their SHA-256 hashes with `host_sha` in `client.c`. Valve files stay outside the app package.
 - Installation checks the complete archive inventory. Later launches verify DLL and EXE hashes while allowing changes to client data. Unexpected executables and libraries in the client root or `bin` are rejected. The session worker rechecks only the selected host and the libraries it loads. Hashing supports cancellation.
 - The CEG scan skips installation metadata, redistributables and programs without PE signatures. Search limits set `SoCeg.incomplete`. Confirmed matches still count. A partial scan with no matches starts standard Online with a hint. CEG reserves all five entries for required variables, leaving saved settings intact.
 - Only recognized partial downloads are eligible for removal. The installer preserves the current archive. Workshop prunes after a complete sync and on item removal. Incomplete lists never authorize pruning.
@@ -13,3 +13,13 @@
 - Workshop runs as a single operation between sessions. Refresh the ACF after changes and `mods.json` after installing the emulation layer. Presets never transfer consent.
 
 Run `python3 -m unittest tests.test_steam_online tests.test_runtime45` and `python3 steam_online/tests/run.py --toolchain .toolchain` on the host. The `--fork` option also accepts a tree with 0165 applied and then tests the integrated title code.
+
+## Client selection and compatibility
+
+The first Online install and the settings worker use a verified HTTPS GET of `steam_client_win64` with a generic user agent and no account data. Only the complete first `win64` object is parsed. The player’s decision refers to the same `bins_win64` descriptor shown in the window. The worker serializes installs with app and runtime jobs. The game lock excludes launches and Workshop operations. The private parent stores the inventory digest separately from the client directory. Staging is verified before moving the old tree aside. Recovery restores it if the second rename did not finish.
+
+`resolver.c` reads file-backed PE sections as data. It follows MSVC RTTI to each map’s primary vtable and checks method labels referenced by RIP-relative loads or immediate pushes. Ownership uses public SteamApps009. Its private counterpart is a test of drift (181 to 182), never called. For CEG the service has a named export, `SteamService_StartThread`.
+
+`CLIENTENGINE_INTERFACE_VERSION005` alone cannot identify unnamed methods. The concrete `CSteamClient` table grew from 81 to 84 entries across the two reviews. Slots 8, 13 and 69 return different fields of a user record (24, 32, 280 bytes on x64 and 20, 24, 148 on x86). Slot 14 indexes a pipe record. Slot 2 has a distinct creation path. These patterns are checks on reviewed code, insufficient proof for a new DLL. Both helpers require an exact reviewed engine hash and matching resolved table before loading and again before passing a token. Review new DLLs independently before extending `client_build.h`. An unsupported release is remembered by mode and app version. The built-in 1792618285 descriptor is offered only for a first install.
+
+Run `steam_online/tests/run.py` with `--valve VDF ZIP --second VDF ZIP` for the two reviewed builds, mutation tests and an upgrade. Never execute or commit the inputs.

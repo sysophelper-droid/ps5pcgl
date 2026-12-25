@@ -55,7 +55,7 @@ def helper(fork, tools):
         run(tmp/'helper')
 
 def fixture_client():
-    # Build an isolated client.o with test-only pins. No test switch in the product.
+    # Build an isolated client.o with synthetic ABI identities. No test switch in the product.
     tree=BUILD/'synthetic'
     (tree/'host/core').mkdir(exist_ok=True,parents=True)
     entries = {'bin\\shaders/':b'', 'bin/SteamService.dll':b'service', 'steamclient.dll':b'x86',
@@ -73,6 +73,20 @@ def fixture_client():
     (tree/'host/core/client_build.h').write_text(hdr)
     client=re.sub(r'^#define FILES_SHA .*$', '#define FILES_SHA "'+sha(files.encode())+'"',
                   (SO/'client.c').read_text(),flags=re.M)
+    (tree/'manifest.vdf').write_text('"win64" { "version" "1792618285" "bins_win64" { "file" "bins_win64.zip.1f91da2609327de9658146b01307e89a13cc1ef8" "size" "'+str(len(data))+'" "sha2" "'+sha(data)+'" } }')
+    # Only the power-cut fixture lacks real PE files. Use the same table checker.
+    client='#include "host/core/client_build.h"\n'+client.replace('so_resolve(d,i,&t,flag)','fake_resolve(i,&t)')
+    client=client.replace('static int seal_files(', """
+extern int unsupported;
+static int fake_resolve(int ceg,ShcSlots *t)
+{
+    if(unsupported&(1<<ceg))return SO_UNSUPPORTED;
+    *t=(ShcSlots){.index={2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,181}};
+    strcpy(t->client,ceg?SHC_CLIENT32:SHC_CLIENT64);
+    if(ceg)strcpy(t->service,SHC_SERVICE);
+    return 0;
+}
+static int seal_files(""")
     (tree/'client.c').write_text(client)
     return tree/'client.c'
 
@@ -96,7 +110,9 @@ def hosts():
     for filename in ('host.c','ceg_host.c'):
         code=(SO/'host/win'/filename).read_text()
         assert code.index('ShcClientAccepted(')<code.index(' = LoadLibraryW(')<code.index('kUserSetLoginToken')
+        assert code.index('!ReadSlots()')<code.index(' = LoadLibraryW(')
         assert 'ShcSessionAccepted(' in code
+        assert code.count('!CheckBeforeLogin(client_path)')==2 if filename=='host.c' else '!SlotsValid() || !ReadSlots()' in code
         assert all(re.fullmatch(r'"(0[1-9]|1[0-3])"',arg) for arg in re.findall(r'\bFail\((.*?)\);',code))
     assert b'STEAMAPPS_INTERFACE_VERSION009' in first[0]
     assert b'SteamClient023' in first[0]
@@ -166,7 +182,7 @@ def fixtures(d):
     (d/'prefix/drive_c').mkdir(parents=True)
     (d/'online').mkdir()
 
-def suite(tracked, pair, reject):
+def suite(tracked, pair, upgrade):
     with tempfile.TemporaryDirectory(prefix='') as tmp:
         d=Path(tmp).resolve()
         fixtures(d)
@@ -175,14 +191,14 @@ def suite(tracked, pair, reject):
             manifest,package=[p.resolve() for p in pair]
             assert hashlib.sha256(package.read_bytes()).hexdigest() in manifest.read_text()
         run(BUILD/('online_test' if pair else 'synthetic_test'),d,BUILD,
-            'tracked' if tracked else 'native',package,'reject' if reject else 'valve' if pair else 'synthetic',
-            manifest if pair else '-',cwd=d)
+            'tracked' if tracked else 'native',package,'valve' if pair else 'synthetic',
+            manifest if pair else BUILD/'synthetic/manifest.vdf', *([p.resolve() for p in upgrade] if upgrade else []),cwd=d)
 
 if __name__ == '__main__':
     args = argparse.ArgumentParser()
     args.add_argument('--toolchain', type=Path, default=ROOT/'.toolchain')
     args.add_argument('--valve', nargs=2, type=Path, metavar=('VDF','ZIP'))
-    args.add_argument('--reject', nargs=2, type=Path, metavar=('VDF','ZIP'))
+    args.add_argument('--second', nargs=2, type=Path, metavar=('VDF','ZIP'))
     args.add_argument('--wine', type=Path, help='pristine Wine tree patched through 1306')
     args.add_argument('--fork', type=Path, help='optional assembled PS5PCGL fork with the native helper parser')
     a = args.parse_args()
@@ -205,7 +221,7 @@ if __name__ == '__main__':
         tasks=[pool.submit(run,BUILD/'core')]
         for tracked in (False,True):
             tasks.append(pool.submit(suite,tracked,None,False))
-            if a.valve:tasks.append(pool.submit(suite,tracked,a.valve,False))
-            if a.reject:tasks.append(pool.submit(suite,tracked,a.reject,True))
+            if a.valve:tasks.append(pool.submit(suite,tracked,a.valve,a.second))
+            if a.second:tasks.append(pool.submit(suite,tracked,a.second,False))
         for t in tasks:t.result()
     print('Steam Online tests passed')

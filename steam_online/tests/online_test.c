@@ -20,6 +20,10 @@
 #define APP 440
 #define SLICE(a) (SteamSlice){(const unsigned char *)(a),sizeof(a)-1}
 #define MSG(w) (SteamSlice){(w).data,(w).size}
+int unsupported;
+static SoPackage parsed;
+static const char *manifest;
+static unsigned manifest_calls;
 static const char *package,*depot_file="depot";
 static int synthetic,space_error,chunk_reads,interrupted,deny_depot;
 static uint64_t first_range=UINT64_MAX;
@@ -53,7 +57,12 @@ int steam_http_get_persistent(const char *host,const char *path,const char *acce
                               unsigned char **out,size_t *size,int *status)
 {
     (void)accept;assert(c==&cancel);int ugc=!strcmp(host,"cdn.steamusercontent.com");
-    assert(ugc||(!strcmp(host,"client-update.akamai.steamstatic.com")&&!strcmp(path,"/" SHC_ARCHIVE)));
+    assert(ugc||!strcmp(host,"client-update.akamai.steamstatic.com"));
+    if(!strcmp(path,"/steam_client_win64")){
+        ++manifest_calls;assert(!strcmp(accept,"text/plain")&&!strcmp(headers,"User-Agent: Launcher/1\r\n")&&max==(1u<<20));
+        *status=200;return file(manifest,0,max,out,size);
+    }
+    assert(ugc||(path[0]=='/'&&!strcmp(path+1,parsed.file)));
     uint64_t lo,hi;assert(sscanf(headers,"Range: bytes=%" SCNu64 "-%" SCNu64,&lo,&hi)==2&&hi-lo+1==max);
     assert(max<=256*1024);
     if(http_status){*status=http_status;return 0;}
@@ -316,7 +325,11 @@ static unsigned sweep(enum Operation op,const char *parent,const char *hosts,SoW
 {
     SoClient client;SoReport report;
     for(unsigned step=1;step<300;step++){
-        if(op==REPLACE)put("online/client/.ps5pcgl-client","old");
+        SoOffer offer={.available=1,.required=3,.package=parsed};
+        if(op==REPLACE){
+            assert(!so_client_check(parent,&client));strcpy(offer.installed,client.version);
+            snprintf(offer.package.version,24,"%u",1800000000u+step);
+        }
         if(op==ADD||op==FAILED_TRANSFER)assert(!so_workshop_remove(job,1));
         if(op==UPDATE||op==REMOVE||op==EXPORT){
             assert(!so_workshop_sync(job,&session,l,&report));
@@ -325,7 +338,7 @@ static unsigned sweep(enum Operation op,const char *parent,const char *hosts,SoW
         pid_t child=fork();assert(child>=0);
         if(!child){
             cut_after=step;
-            if(op==REPLACE)assert(!so_client_install(parent,hosts,&cancel,NULL,NULL,&client));
+            if(op==REPLACE)assert(!so_client_apply(parent,hosts,&offer,&cancel,NULL,NULL,NULL,&client));
             else if(op==REMOVE)assert(!so_workshop_remove(job,1));
             else if(op==EXPORT)assert(!so_workshop_export(job,NULL));
             else{
@@ -337,6 +350,8 @@ static unsigned sweep(enum Operation op,const char *parent,const char *hosts,SoW
         int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status));
         assert(WEXITSTATUS(status)==0||WEXITSTATUS(status)==77);
         if(op==REPLACE){
+            assert(!so_client_check(parent,&client));
+            assert(!strcmp(client.version,offer.installed)||!strcmp(client.version,offer.package.version));
             assert(!so_client_install(parent,hosts,&cancel,NULL,NULL,&client));
             assert(!so_client_check(parent,&client));
             assert(access("online/.client-prior",F_OK)&&access("online/.client-trash",F_OK)&&access("online/.client-stage",F_OK));
@@ -460,25 +475,120 @@ static void check_workshop(const char *base)
     assert(so_workshop_list(&job,entries,4,&count)==SO_CONFLICT&&!access(ITEM SO_WS_STAGE "/manual",F_OK));
 }
 
+static void malformed(void)
+{
+    SoPackage p;
+    const char *invalid[]={"0","01","-1","1/2","4294967296","18446744073709551616","1\" \"version\" \"2"};
+    char buf[500];
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++){
+        snprintf(buf,sizeof(buf),"\"win64\" {\"version\" \"%s\" \"bins_win64\" {\"file\" \"" SHC_ARCHIVE
+                 "\" \"size\" \"1\" \"sha2\" \"" SHC_ARCHIVE_SHA "\"}}",invalid[i]);
+        assert(so_package_parse((SteamSlice){(unsigned char *)buf,strlen(buf)},&p)==SO_FORMAT);
+    }
+    const char *fields[]={"\"size\" \"0\"","\"size\" \"536870913\"","\"size\" \"1\" \"size\" \"2\"",
+        "\"size\" \"1\" \"file\" \"bad\"","\"size\" \"1\" \"sha2\" \"dead\"","\"size\" \"1\"} \"bins_win64\" {"};
+    for(unsigned i=0;i<sizeof(fields)/sizeof(*fields);i++){
+        snprintf(buf,sizeof(buf),"\"win64\" {\"version\" \"1\" \"bins_win64\" {\"file\" \"" SHC_ARCHIVE
+                 "\" \"sha2\" \"" SHC_ARCHIVE_SHA "\" %s}}",fields[i]);
+        assert(so_package_parse((SteamSlice){(unsigned char *)buf,strlen(buf)},&p)==SO_FORMAT);
+    }
+    snprintf(buf,sizeof(buf),"\"win64\" {\"version\" \"1\" \"bins_win64\" {\"file\" \"../" SHC_ARCHIVE
+             "\" \"size\" \"1\" \"sha2\" \"" SHC_ARCHIVE_SHA "\"}}");
+    assert(so_package_parse((SteamSlice){(unsigned char *)buf,strlen(buf)},&p)==SO_FORMAT);
+}
+static void pe_tests(const SoClient *c,const char *parent)
+{
+    static const char *paths[]={"online/client/steamclient64.dll","online/client/steamclient.dll","online/client/bin/SteamService.dll"};
+    for(unsigned i=0;i<3;i++){
+        unsigned char *p;size_t n;file(paths[i],0,64u<<20,&p,&n);
+        ShcSlots t={0};assert(!so_pe_read(p,n,i,&t));
+        if(i<2){
+            unsigned char known[]={2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,181};
+            if(!strcmp(c->version,"1797911173"))known[kOwnershipProbe]=182;
+            assert(sizeof(known)==sizeof(t.index)&&!memcmp(t.index,known,sizeof(known)));
+            strcpy(t.client,i?c->dll32:c->dll64);if(i)strcpy(t.service,c->service);
+            for(unsigned j=0;j<sizeof(t);j++){
+                ShcSlots other=t;((unsigned char *)&other)[j]^=1;
+                assert(!ShcTableValid(&other,t.client,t.service,i));
+            }
+        }
+        for(unsigned j=0;j<25&&(1u<<j)<n/2;j++)assert(so_pe_read(p,1u<<j,i,&t)==SO_UNSUPPORTED);
+        unsigned pe=steam_le32(p+60),first=pe+24+p[pe+20]+256u*p[pe+21];
+        unsigned offsets[]={0,60,pe,pe+4,pe+20,pe+24,first+8,first+12,first+16,first+20};
+        for(unsigned j=0;j<sizeof(offsets)/sizeof(*offsets);j++){
+            unsigned char old[4];memcpy(old,p+offsets[j],4);memset(p+offsets[j],255,4);
+            assert(so_pe_read(p,n,i,&t)==SO_UNSUPPORTED);memcpy(p+offsets[j],old,4);
+        }
+        const char *tags[]={"CLIENTENGINE_INTERFACE_VERSION005",".?AVIClientUserMap@@","SetLoginToken","SteamService_StartThread"};
+        for(unsigned j=i==2?3:0;j<(i==2?4:3);j++){
+            size_t len=strlen(tags[j])+1,pos[256];unsigned count=0;
+            for(size_t a=0;a+len<=n;a++)if(p[a]==tags[j][0]&&!memcmp(p+a,tags[j],len)){
+                assert(count<256);pos[count++]=a;p[a]^=1;
+            }
+            assert(count&&so_pe_read(p,n,i,&t)==SO_UNSUPPORTED);
+            while(count)p[pos[--count]]^=1;
+        }
+        /* A readable PE with every method intact but a different digest
+         * still has no reviewed identity. The other host remains eligible. */
+        int root=so_root(parent),dir=so_dir(root,"client",0);assert(dir>=0);
+        FILE *f=fopen(paths[i],"ab");assert(f&&fputc(1,f)!=EOF&&!fclose(f));
+        assert(so_resolve(dir,i!=0,&t,&cancel)==SO_UNSUPPORTED);
+        assert(!so_resolve(dir,i==0,&t,&cancel));
+        assert(!truncate(paths[i],(off_t)n));test_close(dir);test_close(root);
+        memory_free(p);
+    }
+}
+/* A synthetic future release. Never substitute the fallback silently, never
+ * fetch a rejected archive twice, allow a different mode to pass separately. */
+static void unsupported_tests(const char *base,const char *hosts)
+{
+    char root[320];snprintf(root,sizeof(root),"%s/empty",base);assert(!mkdir(root,0700));
+    const char *saved=manifest;
+    unsigned char *data;size_t n;file(manifest,0,4096,&data,&n);
+    char *v=strstr((char *)data,SHC_BUILD);assert(v);memcpy(v,"1899999999",10);
+    manifest="future.vdf";put(manifest,(char *)data);
+    SoClient c;SoOffer o;
+    unsupported=1;
+    assert(so_client_install(root,hosts,&cancel,NULL,NULL,&c)==SO_FALLBACK);
+    assert(access("empty/client",F_OK));
+    first_range=UINT64_MAX;
+    assert(!so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel)&&o.fallback&&o.available&&!strcmp(o.package.version,SHC_BUILD));
+    assert(so_client_install(root,hosts,&cancel,NULL,NULL,&c)==SO_UNSUPPORTED&&first_range==UINT64_MAX);
+    assert(!so_client_ensure(root,hosts,SO_CEG,&cancel,NULL,NULL,&c));
+    assert(!so_client_verify(root,&c,SO_CEG,NULL)&&so_client_verify(root,&c,SO_ONLINE,NULL)==SO_UNSUPPORTED);
+    snprintf(root,sizeof(root),"%s/fallback",base);assert(!mkdir(root,0700));
+    assert(so_client_install(root,hosts,&cancel,NULL,NULL,&c)==SO_FALLBACK);
+    assert(!so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel)&&o.fallback);
+    unsupported=0;
+    assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c)&&!strcmp(c.version,SHC_BUILD));
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available);
+    assert(so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)==SO_UNSUPPORTED&&!o.available);
+    /* A new launcher may know this ABI. */
+    FILE *f=fopen("fallback/.client-policy","r+b");assert(f&&fputc('X',f)!=EOF&&!fclose(f));
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&o.available);
+    assert(!so_client_query(root,SO_SKIP,&o,&cancel)&&!o.available);
+    f=fopen("fallback/.client-policy","r+b");assert(f&&fputc('X',f)!=EOF&&!fclose(f));
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available);
+    memcpy(v,"1900000000",10);put(manifest,(char *)data);
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.available);
+    memory_free(data);manifest=saved;first_range=UINT64_MAX;
+}
 int main(int argc,char **argv)
 {
-    assert(argc==7);tracked=!strcmp(argv[3],"tracked");package=argv[4];synthetic=!strcmp(argv[5],"synthetic");session.cancelled=&cancel;
+    assert(argc==7||argc==9);manifest=argv[6];tracked=!strcmp(argv[3],"tracked");package=argv[4];synthetic=!strcmp(argv[5],"synthetic");session.cancelled=&cancel;
     session.steamid=OWNER;session.cm=(SteamCM *)&session;session.status.state=3;
     unsigned char *token;size_t len;file("token",0,8192,&token,&len);strcpy(session.token,(char *)token);memory_free(token);
     char parent[256];snprintf(parent,sizeof(parent),"%s/online",argv[1]);
     SoClient client;
-    if(!synthetic){
-        unsigned char *vdf;size_t bytes;SoPackage parsed;
-        file(argv[6],0,1u<<20,&vdf,&bytes);
-        assert(!so_package_parse((SteamSlice){vdf,bytes},&parsed));memory_free(vdf);
-        int match=!strcmp(parsed.version,SHC_BUILD)&&!strcmp(parsed.file,SHC_ARCHIVE)&&
-            !strcmp(parsed.sha,SHC_ARCHIVE_SHA)&&parsed.size==SHC_ARCHIVE_SIZE;
-        assert(match==!!strcmp(argv[5],"reject"));
-    }
-    if(!strcmp(argv[5],"reject")){
-        assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_VERIFY);
-        assert(access("online/client",F_OK));return 0;
-    }
+    unsigned char *vdf;size_t bytes;
+    file(manifest,0,1u<<20,&vdf,&bytes);
+    assert(!so_package_parse((SteamSlice){vdf,bytes},&parsed));memory_free(vdf);
+    malformed();if(synthetic)unsupported_tests(argv[1],argv[2]);
+    SoOffer offer={0};
+    unsigned initial=manifest_calls;
+    assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&manifest_calls==initial&&!offer.off);
+    assert(!so_client_query(parent,SO_TOGGLE,&offer,&cancel)&&offer.off);
+    assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&manifest_calls==initial);
     int dir=so_root(parent);assert(dir>=0);
     put("online/file","x");assert(!link("online/file","online/hard"));
     assert(so_file(dir,"file")<0&&so_atomic(dir,"file","z",1)==SO_CONFLICT);
@@ -511,7 +621,43 @@ int main(int argc,char **argv)
     assert(first_range==256*1024);
     if(rc)fprintf(stderr,"install returned %d\n",rc);assert(!rc);
     assert(!so_client_check(parent,&client));
-    assert(!strcmp(client.version,SHC_BUILD));
+    assert(!strcmp(client.version,parsed.version));
+    if(!synthetic&&!tracked)pe_tests(&client,parent);
+    unsigned before=manifest_calls;
+    if(synthetic){
+        assert(!unlink("online/.receipt-" SHC_BUILD)&&!unlink("online/client/.slots64"));
+        put("online/client/steam.exe","old host");
+        assert(!so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)&&manifest_calls==before);
+    }
+    assert(!rename("online/client/.slots64","online/table"));
+    put("online/client/.slots64","bad");
+    assert(so_client_check(parent,&client)==SO_VERIFY&&!so_client_verify(parent,&client,SO_CEG,NULL));
+    assert(!rename("online/table","online/client/.slots64")&&!so_client_check(parent,&client));
+    assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&manifest_calls==before);
+    assert(!so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)&&manifest_calls==before);
+    assert(!so_client_query(parent,SO_TOGGLE,&offer,&cancel)&&!offer.off);
+    assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&!offer.available&&manifest_calls==before+1);
+    assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&manifest_calls==before+1);
+    if(argc==9){
+        manifest=argv[7];package=argv[8];first_range=UINT64_MAX;
+        assert(!so_client_query(parent,SO_QUERY_MANUAL,&offer,&cancel)&&offer.available&&first_range==UINT64_MAX);
+        assert(!strcmp(offer.installed,SHC_BUILD)&&!strcmp(offer.package.version,"1797911173"));
+        assert(!so_client_query(parent,SO_SKIP,&offer,&cancel)&&!offer.available);
+        assert(!so_client_query(parent,SO_QUERY_MANUAL,&offer,&cancel)&&offer.available&&first_range==UINT64_MAX);
+        parsed=offer.package;
+        assert(!so_client_apply(parent,argv[2],&offer,&cancel,NULL,NULL,NULL,&client));
+        assert(!strcmp(client.version,parsed.version)&&!so_client_check(parent,&client));
+        assert(so_client_apply(parent,argv[2],&offer,&cancel,NULL,NULL,NULL,&client)==SO_CONFLICT);
+        assert(!so_client_check(parent,&client));
+    }
+    if(synthetic){
+        offer=(SoOffer){.available=1,.required=3,.package=parsed};
+        strcpy(offer.installed,client.version);strcpy(offer.package.version,"1899999999");
+        unsupported=2;
+        assert(so_client_apply(parent,argv[2],&offer,&cancel,NULL,NULL,NULL,&client)==SO_UNSUPPORTED);
+        assert(!so_client_check(parent,&client)&&!strcmp(client.version,SHC_BUILD));
+        unsupported=0;
+    }
     if(!synthetic){
         assert(ShcClientAccepted(client.dll64,NULL,0)&&ShcClientAccepted(client.dll32,client.service,1));
     }
@@ -543,13 +689,15 @@ int main(int argc,char **argv)
     assert(so_client_verify(parent,&client,SO_CEG,&cancel)==SO_VERIFY);
     assert(so_client_check(parent,&client)==SO_VERIFY);
     assert(!rename("online/client32","online/client/steamclient.dll"));
-    /* The other ABI must fail even when the on-disk marker agrees with it. */
+    /* A rewritten marker cannot override the independently protected inventory. */
+    assert(!rename("online/client/.ps5pcgl-client","online/saved"));
     SoClient other={0};strcpy(other.version,"1797911173");
     strcpy(other.dll64,"86733271337f4da121be79dbf1112373ffe1dc96484e4f5d8882f4bdafe0a8b1");
     FILE *marker=fopen("online/client/.ps5pcgl-client","wb");
     assert(marker&&fwrite(&other,1,sizeof(other),marker)==sizeof(other)&&!fclose(marker));
     assert(so_client_check(parent,&client)==SO_VERIFY);
-    assert(!so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)&&!so_client_check(parent,&client));
+    assert(so_client_install(parent,argv[2],&cancel,NULL,NULL,&client)==SO_VERIFY);
+    assert(!rename("online/saved","online/client/.ps5pcgl-client")&&!so_client_check(parent,&client));
     /* Corrupt a DLL while leaving the trusted list intact. */
     assert(!rename("online/client/steamclient64.dll","online/original"));
     put("online/client/steamclient64.dll","damaged");

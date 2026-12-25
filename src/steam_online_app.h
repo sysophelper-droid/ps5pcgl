@@ -52,6 +52,7 @@ typedef struct {
     int debug_registers;
 } OnlineTask;
 int game_online_originals(uint32_t,const char *);
+int game_online_exclusive(int acquire);
 void game_online_menu(OnlineTask *,void *,OnlineCall);
 void online_menu(OnlineTask *,void *,OnlineCall);
 #endif

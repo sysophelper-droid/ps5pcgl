@@ -629,6 +629,9 @@ int game_launch_languages(const GameLaunchOps *o, uint32_t appid, int network, G
 int download_game_language_changed(DownloadManager *d, uint32_t appid) { (void)d; ++lang_changed_calls; lang_changed_appid = appid; return 0; }
 int download_app_languages(DownloadManager *d, uint32_t appid, uint32_t *mask, atomic_int *cancel) { (void)d; (void)appid; (void)cancel; *mask = 0; return -1; }
 
+static unsigned valve_sent;
+static int valve_cmd(uint32_t value){valve_sent=value;return 0;}
+static void valve_status(UiSysUpdate *s){*s=(UiSysUpdate){.feature=UI_FEATURE_READY,.valve={.enabled=1}};}
 int main(void)
 {
     make_app0(1);
@@ -1374,6 +1377,18 @@ int main(void)
         CHECK(lan_fake_starts == 2 && lan_fake_ftp_starts == 2 && lan_fake_stops == 2); lan_fake_on = 0; ui_bridge_net_set_local(NULL);
     }
     ui_bridge_net_set_epic(NULL);
+    const UiSystemService valve={.status=valve_status,.command=valve_cmd};
+    ui_bridge_net_set_system(&valve);
+    for(int which=0;which<3;which++){
+        ui_bridge_net_set_launch(which==1?GAME:0,which==1);
+        ui_bridge_net_set_return(which==2,"return",0,0);
+        b=ui_bridge_net_create(&network_object,NULL,NULL);CHECK(b);
+        UiIntent request={UI_INTENT_SYSTEM,0,UI_SYS_CMD_VALVE_AUTO};
+        CHECK(!ui_bridge_intent(b,&request,2000));
+        CHECK(valve_sent==(which?UI_SYS_CMD_VALVE_LOCAL:UI_SYS_CMD_VALVE_AUTO));
+        ui_bridge_destroy(b);
+    }
+    ui_bridge_net_set_system(NULL);ui_bridge_net_set_return(0,NULL,0,0);
     CHECK(!ui_bridge_net_create(NULL, NULL, NULL) && errno == EINVAL);
     memory_stats(&ms);
     CHECK(ms.current == 0);

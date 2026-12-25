@@ -2585,6 +2585,21 @@ static int system_jobs(void)
     CHECK(sys_count == 3, 5027);
     sys_rc = 0;
     ui_bridge_destroy(b);
+    memset(&sys_fake,0,sizeof(sys_fake));sys_fake.feature=UI_FEATURE_READY;sys_fake.valve.enabled=1;sys_count=0;
+    b=ui_bridge_create(&o);m=settle(b,0,12,0);
+    for(int i=0;i<100&&sys_count<2;i++)m=frame_sync(b,0,12,0,0);
+    CHECK(sys_count==2&&sys_commands[0]==UI_SYS_CMD_VALVE_LOCAL&&sys_fake.busy,5050);
+    sys_fake.busy=0;sys_fake.up_state=UI_UPD_CURRENT;
+    for(int i=0;i<100;i++)m=frame_sync(b,0,12,0,0);
+    CHECK(sys_count==3&&sys_commands[2]==UI_SYS_CMD_VALVE_AUTO,5051);
+    UiIntent apply={UI_INTENT_SYSTEM,0,UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,5)};
+    ((UiModel *)m)->steam_panel.busy=1;
+    CHECK(ui_bridge_intent(b,&apply,clock_ms)==1&&sys_count==3,5052);
+    ((UiModel *)m)->steam_panel.busy=0;((UiModel *)m)->launch.state=UI_LAUNCH_PREFLIGHT;
+    CHECK(ui_bridge_intent(b,&apply,clock_ms)==1&&sys_count==3,5053);
+    ((UiModel *)m)->launch.state=UI_LAUNCH_IDLE;
+    CHECK(!ui_bridge_intent(b,&apply,clock_ms)&&sys_commands[3]==apply.value,5054);
+    ui_bridge_destroy(b);
     printf("{\"system\":true}\n");
     return 0;
 }

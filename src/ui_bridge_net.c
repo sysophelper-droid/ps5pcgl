@@ -1802,7 +1802,12 @@ static int system_blocks(NetOps *o)
     o->system->status(&y);
     return ui_system_blocks_launch(&y);
 }
-static int net_system_command(void *context, uint32_t value) { NetOps *o = context; return o->system->command(value); }
+static int net_system_command(void *context, uint32_t value)
+{
+    NetOps *o=context;
+    if(value==UI_SYS_CMD_VALVE_AUTO&&(return_set||launch_request_appid))value=UI_SYS_CMD_VALVE_LOCAL;
+    return o->system->command(value);
+}
 static int net_system_install(void *context, const char *version, const char *sha256)
 { NetOps *o = context; if (!o->system->install) { errno = ENOSYS; return -1; } return o->system->install(version, sha256); }
 

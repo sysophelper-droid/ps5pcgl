@@ -369,7 +369,7 @@ class OnlineLaunch(unittest.TestCase):
             path = self.root / 'client' / folder / str(OWNER)
             path.mkdir(parents=True)
             (path / 'info').write_text('sensitive')
-        (self.root / 'client/steamclient.dll').write_bytes(b'pinned')
+        (self.root / 'client/steamclient.dll').write_bytes(b'installed')
         self.assertEqual(self.g.h('online-logout')['rc'], 0)
         self.assertFalse((self.root / 'online.account').exists())
         self.assertFalse(other.exists())
@@ -377,7 +377,7 @@ class OnlineLaunch(unittest.TestCase):
         self.assertEqual(self.option_file(OWNER+1,330).read_bytes()[3], 0)
         for name in ('logs','userdata','config'):
             self.assertFalse((self.root / 'client' / name).exists())
-        self.assertEqual((self.root / 'client/steamclient.dll').read_bytes(), b'pinned')
+        self.assertEqual((self.root / 'client/steamclient.dll').read_bytes(), b'installed')
         self.assertTrue((self.root / 'client/steamapps').is_dir())
         self.assertEqual(self.launch()['prepare']['rc'], 0)
         self.assertIn('keep=0', self.token.read_text())

@@ -8,12 +8,20 @@
 
 1. Zaloguj się do Steam i zainstaluj grę. W szczegółach wybierz **Steam Online (eksperymentalne)**. Opcja wymaga zgodnego runtime’u z obsługą procesów potomnych i pomocnika Steam, przewidzianego w [wersji .45](RUNTIME_45.md).
 2. Zmień **Funkcje Steam** i przeczytaj pytanie o ryzyko. Domyślna odpowiedź odmawia zgody. Jeśli launcher prosi o ponowne logowanie, wyloguj się i użyj kodu QR. Starsza sesja może nie zawierać nazwy logowania.
-3. Launcher przywróci oryginalne pliki i sprawdzi, czy gra wymaga CEG. Możesz anulować sprawdzanie. Przy pierwszym starcie pobiera potrzebne pliki klienta od Valve i sprawdza ich sumy. Gra ruszy dopiero po potwierdzeniu gotowości klienta. Gra i środowisko Windows muszą pozwalać na zapis.
+3. Launcher przywróci oryginalne pliki i sprawdzi, czy gra wymaga CEG. Możesz anulować sprawdzanie. Przy pierwszym starcie online pobiera najnowszy pakiet klienta Windows wskazany przez Valve i sprawdza jego zawartość oraz zgodność. Gra ruszy dopiero po potwierdzeniu gotowości klienta. Gra i środowisko Windows muszą pozwalać na zapis.
 4. Aby wrócić do emulacji, wybierz **Emulacja offline**. Zapisy pozostają w tym samym środowisku gry. Osiągnięcia zdobyte offline nie przechodzą do Steam. W razie konfliktu Steam Cloud sprawdź daty i rozmiary obu kopii przed wyborem.
 
 Jeśli sprawdzanie objęło tylko część plików, launcher zachowuje każde potwierdzone wykrycie CEG. Gdy niczego nie wykryje, wyświetli wskazówkę i uruchomi zwykły tryb online. Niepełny wynik nie wyklucza CEG. Błąd odczytu lub anulowanie przerywa start.
 
-CEG zajmuje wszystkie pięć wpisów środowiska. Własne wpisy z profilu są pomijane tylko przy takim uruchomieniu. Jeśli Valve wycofa wymaganą wersję klienta, sprawdź aktualizacje aplikacji lub wybierz tryb offline.
+CEG zajmuje wszystkie pięć wpisów środowiska. Własne wpisy z profilu są pomijane tylko przy takim uruchomieniu.
+
+## Aktualizacje klienta Valve
+
+W **Ustawieniach → Aplikacja** zobaczysz zainstalowaną wersję. Opcja **Sprawdź aktualizacje klienta Valve przy starcie** jest domyślnie włączona. Działa w tle tylko po instalacji klienta. Pomija start z kafelka i powrót z gry. Błąd połączenia w tle nie wywołuje komunikatu. Po wyłączeniu opcji zainstalowana wersja pozostaje bez zmian. **Sprawdź teraz klienta Valve** działa niezależnie i uwzględnia pominięte wersje.
+
+Okno pokazuje obie wersje i rozmiar pobierania. **Zainstaluj** rozpoczyna pobieranie aktualizacji. Możesz je anulować do chwili przełączenia wersji. **Później** zamyka okno. **Pomiń tę wersję** wyłącza automatyczne przypomnienia o tym wydaniu. Start gry używa zainstalowanego klienta bez aktualizacji. Jeśli Steam odrzuca logowanie, sprawdź aktualizacje na ekranie wyniku sesji. Jedną z przyczyn może być zbyt stara wersja klienta.
+
+Jeśli nowy klient nie jest obsługiwany, launcher zachowuje działającą wersję. Ponowi próbę po zmianie wersji klienta lub aplikacji. Przy pierwszej instalacji możesz wybrać sprawdzoną wersję **1792618285**, o ile Valve nadal ją udostępnia. Zwykły tryb online i CEG wymagają osobnych kontroli zgodności. Po aktualizacji uruchom każdą grę raz z biblioteki, aby odnowić logowanie z kafelka.
 
 ## Logowanie z kafelka PS5
 

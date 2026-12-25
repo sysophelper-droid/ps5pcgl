@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 187.
+Modules: 188.
 
 ## Platform and core
 
@@ -81,10 +81,11 @@ Modules: 187.
 | [`src/steam_vdf.c`](../../src/steam_vdf.c) | Steam VDF/KeyValues parser (app names, oslist) | `steam_vdf.h` | — | `test_cover_choice`, `test_download_manager`, `test_epic_account`, `test_epic_only_stack` (+16 more) |
 | [`src/steam_wire.c`](../../src/steam_wire.c) | Minimal protobuf writer and reader | `steam_wire.h` | — | `test_steam_wire`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+40 more) |
 | [`steam_online/ceg.c`](../../steam_online/ceg.c) | CEG detection in PE imports | — | internal, pe_image | `test_steam_online` |
-| [`steam_online/client.c`](../../steam_online/client.c) | Verify and stage Valve client files | — | internal, release_fetch | `test_steam_online_privacy` |
+| [`steam_online/client.c`](../../steam_online/client.c) | Verify and stage Valve client files | — | app_version, internal, release_fetch | `test_steam_online_privacy` |
 | [`steam_online/friends.c`](../../steam_online/friends.c) | Friends, presence and lobby requests | — | internal | `test_steam_online` |
 | [`steam_online/host/core/shc.c`](../../steam_online/host/core/shc.c) | Steam host protocol and validation | `shc.h` | — | `test_steam_online` |
 | [`steam_online/menu.c`](../../steam_online/menu.c) | Per-game controls and invitation selection | `menu.h` | game_id | `test_steam_online` |
+| [`steam_online/resolver.c`](../../steam_online/resolver.c) | Read Valve interface tables from PE data | — | internal | — |
 | [`steam_online/session.c`](../../steam_online/session.c) | Per-game online play and private handoff | — | internal, steam_depot, steamworks_layer | `test_steam_online` |
 | [`steam_online/storage.c`](../../steam_online/storage.c) | Online files in a private directory | — | internal | `test_steam_online` |
 | [`steam_online/subscriptions.c`](../../steam_online/subscriptions.c) | Workshop subscriptions on the active CM | — | steam_depot, workshop_internal | — |
@@ -166,7 +167,7 @@ Modules: 187.
 | [`src/offline_install.c`](../../src/offline_install.c) | Discover and stage USB offline installers | `offline_install.h` | app_paths, gog_rules, memory_budget | `test_offline_install`, `test_download_manager` |
 | [`src/release_fetch.c`](../../src/release_fetch.c) | GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | `release_fetch.h` | app_paths, memory_budget, net_platform, runtime_prospero, steam_transport | `test_runtime_fetch` |
 | [`src/storage_targets.c`](../../src/storage_targets.c) | Install targets: /data, USB exFAT drives and PS5 extended storage (M.2, /mnt/ext*) with free space | `storage_targets.h` | app_paths, diagnostics, i18n | `test_storage_targets`, `test_download_manager`, `test_epic_manifest`, `test_epic_only_stack` (+17 more) |
-| [`src/system_update.c`](../../src/system_update.c) | Settings jobs on one worker: runtime download/repair and the app self-update with rollback | `system_update.h` | app_update, app_version, diagnostics, runtime_fetch, runtime_prospero | `test_system_update`, `test_runtime_progress`, `test_ui_bridge` |
+| [`src/system_update.c`](../../src/system_update.c) | Settings jobs on one worker: runtime download/repair and the app self-update with rollback | `system_update.h` | app_paths, app_update, app_version, diagnostics, runtime_fetch, runtime_prospero, steam_online_app | `test_system_update`, `test_runtime_progress`, `test_ui_bridge` |
 
 ## Game launch and runtime
 
@@ -269,5 +270,5 @@ Modules: 187.
 |---|---|---|---|---|
 | [`pe_helpers/cef/cef_proxy.c`](../../pe_helpers/cef/cef_proxy.c) | libcef.dll proxy: CEF exports forwarded, in-process Chromium switches (x86, x64) | — | cef_rule | `test_cef_proxy`, `test_epic_only_stack`, `test_game_launch` |
 | [`pe_helpers/steam2/steam2.c`](../../pe_helpers/steam2/steam2.c) | Steam2 steam.dll stand-in for pre-2008 Steam games (x86) | — | — | `test_pe_helpers` |
-| [`steam_online/host/win/ceg_host.c`](../../steam_online/host/win/ceg_host.c) | Steam CEG host (x86) | — | client_build, shc | — |
-| [`steam_online/host/win/host.c`](../../steam_online/host/win/host.c) | Steam Online host (x64) | — | client_build, shc | — |
+| [`steam_online/host/win/ceg_host.c`](../../steam_online/host/win/ceg_host.c) | Steam CEG host (x86) | — | client_build, shc, slots | — |
+| [`steam_online/host/win/host.c`](../../steam_online/host/win/host.c) | Steam Online host (x64) | — | client_build, shc, slots | — |

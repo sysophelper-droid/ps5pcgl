@@ -245,6 +245,7 @@ struct UiBridge {
     unsigned names_generation;                  /* i18n_generation() of model.language_names (docs/I18N.md: re-made on a change) */
     /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*): the start-up check (once, then retried while the
      * network is not up), the last state seen (notices on job ends), a check the player asked for (no "update available" notice) */
+    uint32_t valve_seen; int valve_loaded,valve_started,valve_pending,returned;
     uint64_t system_first, system_retry_at; unsigned system_tries, system_start_fails; int system_started, system_user_check;
     uint8_t system_up_seen; uint32_t system_cancelled_seen, system_restart_seen;
     uint32_t system_rt_end_seen;                /* 1.4.3 review: UiSysUpdate.rt_end_seq already consumed */
@@ -1567,7 +1568,20 @@ static void system_poll(UiBridge *b)
     b->system_up_seen = y->up_state;
     const uint32_t channel = 0;   /* 1.4.8: one channel - every version is a release (docs/VERSIONING.md §4) */
     /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
-    int idle = !y->busy && !launch_running(m) && !y->restart_requested;
+    if(y->valve.end_seq!=b->valve_seen){
+        b->valve_seen=y->valve.end_seq;notice(b,y->valve.notice);
+    }
+    int idle = !y->busy && !launch_running(m) && !m->steam_panel.busy && !y->restart_requested;
+    /* Populate Settings without waiting for the app's network check. A
+     * recovered session never schedules the automatic manifest request. */
+    if(y->valve.enabled&&idle&&b->recovered&&!y->restart_pending){
+        unsigned cmd=b->valve_pending?(unsigned)b->valve_pending:!b->valve_loaded?UI_SYS_CMD_VALVE_LOCAL:
+            !b->returned&&!b->valve_started&&b->system_started?UI_SYS_CMD_VALVE_AUTO:0;
+        if(cmd&&!b->ops.system_command(b->ops.context,cmd)){
+            if(cmd!=UI_SYS_CMD_VALVE_LOCAL)b->valve_started=1;
+            b->valve_loaded=1;b->valve_pending=0;b->ops.system_status(b->ops.context,y);idle=0;
+        }
+    }
     if (!b->system_started && m->prefs.state != UI_PREFS_LOADING && b->now - b->system_first >= UI_SYSTEM_START_MS && idle) {
         if (!b->ops.system_command(b->ops.context, UI_SYS_CMD(UI_SYS_CMD_STARTUP, channel))) {
             b->system_started = 1; b->system_tries = 1; b->system_user_check = 0; b->ops.system_status(b->ops.context, y);
@@ -2493,6 +2507,8 @@ static void launch_fail_job(UiBridge *b, int error)
     p.reason[sizeof(p.reason) - 1] = 0;
     memcpy(l->reason, p.reason, sizeof(l->reason));
     l->reason_code = p.reason_code;
+    if(i18n_code_key(&p.reason_code)==I18N_ONLINE_FALLBACK)b->valve_pending=UI_SYS_CMD_VALVE_FALLBACK;
+    else if(b->valve_started&&!*b->model.system.valve.installed)b->valve_pending=UI_SYS_CMD_VALVE_LOCAL;
 }
 static void launch_runtime(UiBridge *b)
 {
@@ -2683,7 +2699,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
-        l->online_failure=report.online_failure;
+        b->returned=1;l->online_failure=report.online_failure;
         int early_handoff = l->outcome == UI_OUTCOME_CLEAN && report.launcher_exit && (!report.content || short_session);
         int saved_without_outcome = (l->outcome == UI_OUTCOME_NO_LOG || l->outcome == UI_OUTCOME_UNKNOWN) &&
                                     (report.session_changes & SESSION_CHANGE_EXECUTABLE);
@@ -3397,6 +3413,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
             notice(b, errno == EBUSY || errno == EPERM ? UI_NOTICE_BUSY : errno == ENOENT || errno == EINVAL ? UI_NOTICE_UNAVAILABLE : UI_NOTICE_FAILED); return 1;
         }
         if (command == UI_SYS_CMD_CHECK) b->system_user_check = 1;
+        if(command>=UI_SYS_CMD_VALVE_AUTO)b->valve_loaded=b->valve_started=1;
         b->ops.system_status(b->ops.context, &m->system);   /* the row shows the job at once; its end is seen by system_poll */
         b->system_up_seen = m->system.up_state;
         /* 1.4.3 review: a new runtime job - the last one's end leaves the top bar (its own end comes by rt_end_seq, even a fast one) */

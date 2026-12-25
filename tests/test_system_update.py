@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-FLAGS = ['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread', '-DSYSTEM_UPDATE_TEST', '-I', str(ROOT / 'src')]
+FLAGS = ['/usr/bin/clang', '-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread', '-DSYSTEM_UPDATE_TEST', '-DPS5PCGL_STEAM_ONLINE=1', '-I', str(ROOT / 'src')]
 SOURCES = [str(ROOT / 'tests/system_update_harness.c'), str(ROOT / 'src/system_update.c')]
 
 

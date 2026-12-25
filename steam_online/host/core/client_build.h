@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef PS5PCGL_CLIENT_BUILD_H
 #define PS5PCGL_CLIENT_BUILD_H
-/* One reviewed ABI. Adding another build requires verifying every private slot
- * and selecting the entire table by the measured hashes before LoadLibrary. */
+/* Only the explicitly offered fallback uses this package descriptor. */
 #define SHC_BUILD "1792618285"
 #define SHC_ARCHIVE "bins_win64.zip.1f91da2609327de9658146b01307e89a13cc1ef8"
 #define SHC_ARCHIVE_SIZE 64309479u
@@ -11,25 +10,69 @@
 #define SHC_CLIENT32 "a9b8b9905889888787f9da18aa91550814cc36708129b3956af66e5dc037dc3f"
 #define SHC_SERVICE "599f368a0ac1c1cfdf1ee9bf21a1eeceae0f5d67d2361804bc2c2f2f301acfc4"
 
-/* CLIENTENGINE_INTERFACE_VERSION005. Indices count pointers on both architectures. */
+#define SHC_NEXT64 "86733271337f4da121be79dbf1112373ffe1dc96484e4f5d8882f4bdafe0a8b1"
+#define SHC_NEXT32 "60af67757a081fd4d63d62f17640abe9c50dca307580768f442df75ce4f12fc8"
+#define SHC_NEXT_SERVICE "823f54585357554321bf5308d02b3413f68c9488b8fb6c4a5e6f542d26394e34"
+
+/* Byte-only wire record. A changed engine requires independent review even
+ * when every named method still resolves. Never trust a disk index alone. */
 enum {
-    kEngineCreateGlobalUser=2, kEngineGetUser=8, kEngineGetFriends=13, kEngineGetUtils=14,
-    kEngineGetSharedConnection=69, kSharedAllocate=0, kSharedSendMessage=2,
-    kUtilsSetAppIDForCurrentPipe=18, kUtilsGetAppID=19,
-    kUserLogOn=1, kUserLogOff=3, kUserLoggedOn=4, kUserSetLanguage=44,
-    kUserHasCachedCredentials=49, kUserSetAccountNameForCachedCredentialLogin=50,
-    kUserSetLoginToken=56, kUserRequestCustomBinaries=71,
-    kFriendsSetPersonaState=5, kFriendsNotifyLobbyJoinRequested=194
+    kEngineCreateGlobalUser,
+    kEngineGetUser,
+    kEngineGetFriends,
+    kEngineGetUtils,
+    kEngineGetSharedConnection,
+    kSharedAllocate,
+    kSharedSendMessage,
+    kUtilsSetAppIDForCurrentPipe,
+    kUtilsGetAppID,
+    kUserLogOn,
+    kUserLogOff,
+    kUserLoggedOn,
+    kUserSetLanguage,
+    kUserHasCachedCredentials,
+    kUserSetAccountNameForCachedCredentialLogin,
+    kUserSetLoginToken,
+    kUserRequestCustomBinaries,
+    kFriendsSetPersonaState,
+    kFriendsNotifyLobbyJoinRequested,
+    kOwnershipProbe, kSlotCount
 };
+typedef struct { char client[65],service[65]; unsigned char index[kSlotCount]; } ShcSlots;
 static inline int ShcSameHash(const char *actual,const char *pin)
 {
     if(!actual)return 0;
     for(unsigned i=0;i<64;i++)if(!actual[i]||actual[i]!=pin[i])return 0;
     return !actual[64];
 }
+static inline int ShcAbi(const char *client,const char *service,int ceg)
+{
+    if(ceg){
+        if(ShcSameHash(client,SHC_CLIENT32)&&ShcSameHash(service,SHC_SERVICE))return 1;
+        if(ShcSameHash(client,SHC_NEXT32)&&ShcSameHash(service,SHC_NEXT_SERVICE))return 2;
+    }else{
+        if(ShcSameHash(client,SHC_CLIENT64))return 1;
+        if(ShcSameHash(client,SHC_NEXT64))return 2;
+    }
+    return 0;
+}
 static inline int ShcClientAccepted(const char *client,const char *service,int ceg)
 {
-    return ceg ? ShcSameHash(client,SHC_CLIENT32)&&ShcSameHash(service,SHC_SERVICE)
-               : ShcSameHash(client,SHC_CLIENT64);
+    return ShcAbi(client,service,ceg)!=0;
+}
+static inline int ShcTableValid(const ShcSlots *t,const char *client,const char *service,int ceg)
+{
+    /* Explicit complete records, including the diagnostic ownership slot.
+     * The public SteamApps interface performs the actual ownership check. */
+    static const unsigned char expected[][kSlotCount]={
+        {2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,181},
+        {2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,182}
+    };
+    int abi=ShcAbi(client,service,ceg);
+    if(!abi||(unsigned)abi>sizeof(expected)/sizeof(*expected)||!ShcSameHash(t->client,client))return 0;
+    if(ceg){if(!ShcSameHash(t->service,service))return 0;}
+    else for(unsigned i=0;i<65;i++)if(t->service[i])return 0;
+    for(unsigned i=0;i<kSlotCount;i++)if(t->index[i]!=expected[abi-1][i])return 0;
+    return 1;
 }
 #endif

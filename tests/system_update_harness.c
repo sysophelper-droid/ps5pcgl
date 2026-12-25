@@ -3,6 +3,8 @@
  * by the scenario; the real worker thread runs. Exit 0 = every check passed. */
 #include "system_update.h"
 #include "app_update.h"
+#include "steam_online_app.h"
+#include "app_paths.h"
 #include "diagnostics.h"
 #include "runtime_fetch.h"
 #include <errno.h>
@@ -16,6 +18,27 @@
 #define CHECK(cond, code) do { if (!(cond)) { fprintf(stderr, "check failed line %d: %s\n", __LINE__, #cond); return code; } } while (0)
 
 /* ---- fakes ---- */
+static atomic_int valve_gate,valve_calls,valve_error,valve_busy;
+int game_online_exclusive(int acquire){return atomic_exchange(&valve_busy,acquire);}
+int online_parent(char *path,size_t cap,int create){(void)create;snprintf(path,cap,"private");return 0;}
+int app_paths_app0(char *out,size_t cap){snprintf(out,cap,"pkg");return 0;}
+int so_client_query(const char *root,int action,SoOffer *o,atomic_int *stop)
+{
+    (void)root;(void)stop;atomic_fetch_add(&valve_calls,1);
+    *o=(SoOffer){.installed="1",.package={.version="2",.size=100},.available=action==SO_QUERY_MANUAL||action==SO_QUERY_START};
+    return atomic_load(&valve_error);
+}
+int so_client_apply(const char *root,const char *hosts,const SoOffer *o,atomic_int *stop,SoProgress cb,void *ctx,
+                    void (*commit)(void),SoClient *result)
+{
+    if(strcmp(root,"private")||strcmp(hosts,"pkg/steam-online")||strcmp(o->package.version,"2"))return SO_IO;
+    cb(ctx,50,100);
+    while(atomic_load(&valve_gate)==1&&!atomic_load(stop))usleep(1000);
+    commit();if(atomic_load(stop))return SO_CANCEL;
+    cb(ctx,100,100);
+    while(atomic_load(&valve_gate)==2)usleep(1000);
+    strcpy(result->version,o->package.version);return atomic_load(&valve_error);
+}
 static const RuntimeFetchPin pin = {"0.2.0-ps5steam.36", "z.zip", "", "", "", "", 374019138ull, 1098088376ull, 2487u, 2475u,
                                    "t.zip", "", "1f0c53d3aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 136936308ull, 382372968ull, 1933u, 1932u, NULL};
 const RuntimeFetchPin *runtime_fetch_pin(void) { return &pin; }
@@ -408,6 +431,34 @@ int main(void)
     s = wait_idle(); atomic_store(&gate, 0); CHECK(s.rt_end_state == UI_RTF_CANCELLED && s.rt_end_seq == 1, 125);
     status_rc = RUNTIME_FETCH_STATE_MISSING; CHECK(!system_update_command(UI_SYS_CMD_RUNTIME_STATUS), 126);
     s = wait_idle(); CHECK(s.rt_state == UI_RTF_MISSING && system_update_command(UI_SYS_CMD_RUNTIME_AUTO) == -1, 127);
+    system_update_reset_for_test();
+    atomic_store(&valve_error,SO_NET);
+    CHECK(!system_update_command(UI_SYS_CMD_VALVE_AUTO),130);
+    s=wait_idle();CHECK(!s.valve.notice&&!s.valve.available&&s.valve.enabled,131);
+    atomic_store(&valve_error,0);
+    CHECK(!system_update_command(UI_SYS_CMD_VALVE_CHECK),132);s=wait_idle();
+    CHECK(s.valve.available&&s.valve.seq==1&&!strcmp(s.valve.version,"2"),133);
+    CHECK(!system_update_command(UI_SYS_CMD_VALVE_CHECK),134);s=wait_idle();
+    CHECK(s.valve.seq==2&&atomic_load(&valve_calls)==2,135);
+    CHECK(system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,1))<0&&errno==ESTALE,136);
+    atomic_store(&valve_gate,1);
+    CHECK(!system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,2)),137);
+    do{usleep(1000);system_update_status(&s);}while(s.busy&&s.valve.done!=50);
+    CHECK(s.can_cancel&&s.valve.size==100&&ui_system_blocks_launch(&s),138);
+    CHECK(system_update_command(UI_SYS_CMD_RUNTIME)<0&&errno==EBUSY,139);
+    CHECK(!system_update_command(UI_SYS_CMD_CANCEL),140);
+    s=wait_idle();CHECK(s.valve.notice==UI_NOTICE_CANCELLED&&!strcmp(s.valve.installed,"1"),141);
+    CHECK(!system_update_command(UI_SYS_CMD_VALVE_CHECK),142);s=wait_idle();
+    atomic_store(&valve_gate,2);
+    CHECK(!system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,s.valve.seq)),143);
+    do{usleep(1000);system_update_status(&s);}while(s.busy&&s.valve.done!=100);
+    CHECK(!s.can_cancel&&system_update_command(UI_SYS_CMD_CANCEL)<0&&errno==EPERM,144);
+    atomic_store(&valve_gate,0);s=wait_idle();
+    CHECK(s.valve.notice==UI_NOTICE_VALVE_DONE&&!strcmp(s.valve.installed,"2"),145);
+    CHECK(!system_update_command(UI_SYS_CMD_VALVE_CHECK),146);s=wait_idle();
+    atomic_store(&valve_busy,1);
+    CHECK(!system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,s.valve.seq)),147);
+    s=wait_idle();CHECK(s.valve.notice==UI_NOTICE_BUSY,148);
     system_update_reset_for_test();
     printf("{\"system_update\":true}\n");
     return 0;

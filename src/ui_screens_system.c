@@ -988,6 +988,8 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         I18N_FORMAT(help, sizeof(help), I18N_RUNTIME_FETCH_HELP, I18N_ARG_STR("size", size), I18N_ARG_STR("unpacked", unpacked));
         text = help;
         extra = i18n_text(m->system.rt_state == UI_RTF_OTHER ? I18N_RUNTIME_FETCH_EXTRA_OTHER : I18N_RUNTIME_FETCH_EXTRA_REPAIR);
+    } else if (item >= APP_ITEM_VALVE_ROW && item <= APP_ITEM_VALVE_CANCEL) {
+        text = i18n_text(I18N_VALVE_HELP);
     } else if (item == APP_ITEM_SET_UPDATE || (item >= APP_ITEM_UPD_CHECK && item <= APP_ITEM_UPD_RESTART)) {
         text = i18n_text(I18N_APP_UPDATE_HELP);
     }
@@ -1041,7 +1043,7 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
         ui_scr_finish(c, in, act, 3);
         return;
     }
-    if (item == APP_ITEM_SET_VERSION || item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE) {   /* information only (docs/VERSIONING.md) */
+    if (item == APP_ITEM_VALVE_ROW || item == APP_ITEM_SET_VERSION || item == APP_ITEM_SET_RUNTIME || item == APP_ITEM_SET_UPDATE) {   /* information only (docs/VERSIONING.md) */
         UiHint info[] = {{{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_MENU)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
         ui_scr_finish(c, in, info, 2);
         return;
@@ -2027,7 +2029,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
         const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
         if(l->online_failure){
             unsigned stage=l->online_failure-1;
-            outcome=i18n_text(stage==1||stage==8||stage==9?I18N_ONLINE_ACCOUNT_ERROR:stage==2?I18N_ONLINE_STORAGE_ERROR:
+            outcome=i18n_text(stage==8?I18N_VALVE_REFUSED:stage==1||stage==9?I18N_ONLINE_ACCOUNT_ERROR:stage==2?I18N_ONLINE_STORAGE_ERROR:
                               stage==3?I18N_ONLINE_VERIFY_ERROR:stage==10?I18N_ONLINE_NETWORK_ERROR:
                               stage>=11?I18N_ONLINE_CEG_ERROR:I18N_ONLINE_HOST_ERROR);
         }

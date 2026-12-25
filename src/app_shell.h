@@ -106,6 +106,7 @@ enum {
     APP_ITEM_SET_LAN_WEB,   /* 1.4.5: "Dostęp przez sieć" of Biblioteka i pobieranie (docs/LAN_ACCESS.md; this run only) */
     APP_ITEM_SET_THEME,
     APP_ITEM_ONLINE, APP_ITEM_ONLINE_ROW,
+    APP_ITEM_VALVE_ROW, APP_ITEM_VALVE_AUTO, APP_ITEM_VALVE_CHECK, APP_ITEM_VALVE_CANCEL,
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */
@@ -187,8 +188,9 @@ enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_
        APP_CONFIRM_PRESET_DELETE /* Moje presety -> "Usuń preset…" (AppShell.preset_index; docs/GAME_PRESETS.md) */,
        /* 2026-12-13: download the runtime (a game started without it, or "Pobierz runtime"), install the update found (with its
         * notes), roll back to the backup, restart after an install / rollback (opens by itself once per AppShell.update_seen) */
-       APP_CONFIRM_RUNTIME, APP_CONFIRM_RUNTIME_AUTO, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART };
-#define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_UPDATE_RESTART)
+       APP_CONFIRM_RUNTIME, APP_CONFIRM_RUNTIME_AUTO, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART,
+       APP_CONFIRM_VALVE, APP_CONFIRM_VALVE_FALLBACK, APP_CONFIRM_VALVE_WORK };
+#define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_VALVE_WORK)
 /* A game cannot start without a runtime the app can download (UiModel.system): the start asks to download it instead. */
 int app_shell_runtime_needed(const UiModel *model);
 /* "Runtime" / "Aktualizacja aplikacji" values (app language, UI thread): state, progress or the reason of a failure. */
@@ -276,6 +278,7 @@ typedef struct {
     unsigned preset_index;    /* UiPresets entry of APP_MENU_PRESET, its rename keyboard and its delete question */
     int preset_export;        /* APP_MENU_PRESET_EXPORT writes: 0 the game's settings, 1 the preset of preset_index */
     /* ---- 2026-12-13: app update ---- */
+    uint32_t valve_seen; int valve_work;
     uint32_t update_seen;     /* UiSysUpdate.restart_seq whose restart question was shown */
     unsigned cdn_provider;    /* selected provider in Download servers */
     uint32_t stale_seen;      /* UiModel.system_stale handled (the install question asked again) */

@@ -2,23 +2,23 @@
 /* Module(steam): Verify and stage Valve client files | Sprawdzanie i instalacja klienta Valve */
 #include "internal.h"
 #include "release_fetch.h"
-#include "host/core/client_build.h"
+#include "app_version.h"
+#include <time.h>
 #define CLIENT_CDN "client-update.akamai.steamstatic.com"
 #define LIMIT (512u<<20)
-#define PART "." SHC_ARCHIVE ".part"
 #define WORK_ZIP ".client-work.zip"
 #define TRASH ".client-trash"
 #define FILES ".ps5pcgl-files"
-/* SHA-256 of the installed Valve file list in archive order, excluding omit[]. */
+/* Only for migrating the previous release locally, before receipts existed. */
 #define FILES_SHA "c364a934cee54a1b69183a0aabf418f0c3b33811dc72d8412fb3bb20d5aedc92"
-static const SoPackage pinned={SHC_BUILD,SHC_ARCHIVE,SHC_ARCHIVE_SHA,SHC_ARCHIVE_SIZE};
+static const SoPackage fallback={SHC_BUILD,SHC_ARCHIVE,SHC_ARCHIVE_SHA,SHC_ARCHIVE_SIZE};
 #define STAGE ".client-stage"
 #define BACKUP ".client-prior"
 #define MARK ".ps5pcgl-client"
 static const char *const host_name[]={"steam.exe","steam-ceg.exe"};
 static const char *const host_sha[]={
-    "dfcf405dfbddc2e8de5202713129f9ea2d54d3fc5a4a209cb6a45258c1759990",
-    "347075b2aff13ae857b493ae32349dc7f5a7071e8de5c46fe40bf2935e7008d0"
+    "fa6f7cb7953e6f635f9e5be51345a457d93a2b38e8a3ca982333021c80adf813",
+    "dbd11dfd3cf941de475a369736c16d32dade3903fd071126ddb03a5e7506eddb"
 };
 static const char *const omit[]={"crashhandler.dll","crashhandler64.dll","steamerrorreporter.exe","steamerrorreporter64.exe"};
 
@@ -26,15 +26,27 @@ static int lower_hex(const char *s,size_t n)
 {
     return strlen(s)==n&&strspn(s,"0123456789abcdef")==n;
 }
+static int version(const char *v)
+{
+    uint64_t id;
+    return v[0]!='0'&&strlen(v)<=10&&!so_number(v,&id)&&id&&id<=UINT32_MAX;
+}
+typedef struct {SoPackage *p;int bins;} Manifest;
 static int field(void *ctx,int event,const SteamVdfNode *n)
 {
-    SoPackage *p=ctx;
+    Manifest *m=ctx;SoPackage *p=m->p;
+    if(n->depth==1&&!strcmp(n->key,"bins_win64")&&event!=STEAM_VDF_CLOSE){
+        if(event!=STEAM_VDF_OPEN||m->bins)return -1;
+        m->bins=1;
+    }
+    if(event==STEAM_VDF_OPEN&&((n->depth==1&&!strcmp(n->key,"version"))||
+       (n->depth==2&&!strcmp(n->path[1],"bins_win64")&&
+        (!strcmp(n->key,"file")||!strcmp(n->key,"size")||!strcmp(n->key,"sha2")))))return -1;
     if(!n->depth)return strcmp(n->key,"win64")!=0;
     if(event!=STEAM_VDF_VALUE)return 0;
     const char *v=n->value;
     if(n->depth==1&&!strcmp(n->key,"version")){
-        uint64_t id;
-        if(n->truncated||*p->version||strlen(v)>=sizeof(p->version)||so_number(v,&id)||!id)return -1;
+        if(n->truncated||*p->version||!version(v))return -1;
         strcpy(p->version,v);
     }
     if(n->depth!=2||strcmp(n->path[1],"bins_win64"))return 0;
@@ -42,7 +54,7 @@ static int field(void *ctx,int event,const SteamVdfNode *n)
         if(n->truncated||*p->sha||!lower_hex(v,64))return -1;
         strcpy(p->sha,v);
     }else if(!strcmp(n->key,"size")){
-        if(n->truncated||p->size||so_number(v,&p->size)||!p->size||p->size>LIMIT)return -1;
+        if(n->truncated||p->size||*v=='0'||so_number(v,&p->size)||!p->size||p->size>LIMIT)return -1;
     }else if(!strcmp(n->key,"file")){
         const char prefix[]="bins_win64.zip.";
         if(n->truncated||*p->file||strncmp(v,prefix,sizeof(prefix)-1)||!lower_hex(v+sizeof(prefix)-1,40))return -1;
@@ -52,8 +64,8 @@ static int field(void *ctx,int event,const SteamVdfNode *n)
 }
 int so_package_parse(SteamSlice in,SoPackage *p)
 {
-    if(!p||!in.data||!in.size||in.size>(1u<<20))return SO_FORMAT;
-    *p=(SoPackage){0};
+    if(!p||!in.data||!in.size||in.size>(1u<<20)||memchr(in.data,0,in.size))return SO_FORMAT;
+    *p=(SoPackage){0};Manifest m={p,0};
     /* Valve appends separate signature objects. Only accept the first, complete
      * win64 root over authenticated HTTPS. Keep braces inside strings opaque. */
     unsigned depth=0,quote=0;
@@ -63,13 +75,28 @@ int so_package_parse(SteamSlice in,SoPackage *p)
         if(c=='"')quote^=1;
         else if(!quote&&c=='{')++depth;
         else if(!quote&&c=='}'&&depth&&!--depth){
-            if(steam_vdf_walk((SteamSlice){in.data,i+1},256,field,p))return SO_FORMAT;
+            if(steam_vdf_walk((SteamSlice){in.data,i+1},256,field,&m))return SO_FORMAT;
             return *p->version&&*p->file&&*p->sha&&p->size?0:SO_FORMAT;
         }
     }
     return SO_FORMAT;
 }
 
+static int latest(SoPackage *p,atomic_int *flag)
+{
+    unsigned char *data=NULL;size_t n=0;int status=0;
+    int err=steam_http_get_persistent(CLIENT_CDN,"/steam_client_win64","text/plain",
+        "User-Agent: Launcher/1\r\n",1u<<20,flag,&data,&n,&status);
+    int rc=so_stop(flag)?SO_CANCEL:err||status!=200?SO_NET:so_package_parse((SteamSlice){data,n},p);
+    memory_free(data);return rc;
+}
+static int exact(int dir,const char *name,void *buf,size_t size)
+{
+    int f=so_file(dir,name);if(f<0)return SO_VERIFY;
+    char extra;
+    int ok=read(f,buf,size)==(ssize_t)size&&!read(f,&extra,1);
+    close(f);return ok?0:SO_VERIFY;
+}
 /* On the private, already SHA-256 verified working copy only. Convert Windows
  * separators in matching local/central names. release_fetch_unzip still checks
  * traversal, CRC, offsets, types, expansion limits and duplicate names. */
@@ -96,16 +123,19 @@ static int separators(int fd,uint64_t size)
 }
 static int copy_host(int from,int to,unsigned i)
 {
+    const char *temp=".helper.tmp";
+    if(so_remove(to,temp))return SO_IO;
     int fd=so_file(from,host_name[i]);
     if(fd<0)return SO_IO;
-    int out=openat(to,host_name[i],O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0700);
+    int out=openat(to,temp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0700);
     if(out<0){close(fd);return SO_IO;}
     unsigned char data[8192];ssize_t n;int rc=0;
     while((n=read(fd,data,sizeof(data)))>0)if((rc=so_write(out,data,(size_t)n)))break;
     if(n<0||fsync(out))rc=SO_IO;
     close(fd);close(out);
     char digest[65];
-    return rc||so_hash(to,host_name[i],digest)||strcmp(digest,host_sha[i])?SO_VERIFY:0;
+    if(rc||so_hash(to,temp,digest)||strcmp(digest,host_sha[i]))return SO_VERIFY;
+    return renameat(to,temp,to,host_name[i])||fsync(to)?SO_IO:0;
 }
 static int executable(const char *path)
 {
@@ -161,7 +191,7 @@ static int file_digest(int root,char *path,char digest[65],SoClient *client,atom
 /* Read only the normalized central directory already checked by separators()
  * and the extractor. Cache one line per installed file in the private tree.
  * Bind the entire list to the build so truncation or a rewritten list fails. */
-static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mode,atomic_int *cancel)
+static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mode,atomic_int *cancel,char seal[65])
 {
     char list[8192],digest[65];size_t used=0;int rc;
     if(zip>=0){
@@ -174,6 +204,7 @@ static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mod
             if(!n||n>=sizeof(name)||pread(zip,name,n,at+46)!=n)return SO_VERIFY;
             at+=46+n+u16(entry+30)+u16(entry+32);name[n]=0;
             if(name[n-1]=='/')continue;
+            if(strlen(name)!=n||strpbrk(name,"\r\n")||name[0]=='.'||!strcasecmp(name,"steam.exe")||!strcasecmp(name,"steam-ceg.exe"))return SO_VERIFY;
             unsigned j=0;while(j<4&&strcmp(omit[j],name))++j;
             if(j<4)continue;
             if((rc=file_digest(dir,name,digest,client,cancel)))return rc;
@@ -190,7 +221,8 @@ static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mod
     RuntimeSha256 hash;unsigned char raw[32];
     runtime_sha256_init(&hash);runtime_sha256_update(&hash,list,used);
     runtime_sha256_final(&hash,raw);runtime_sha256_hex(raw,digest);
-    if(strcmp(digest,FILES_SHA))return SO_VERIFY;
+    if(zip>=0)strcpy(seal,digest);
+    else if(memcmp(digest,seal,65))return SO_VERIFY;
     if((rc=check_directory(dir,NULL,list,used,cancel))||(rc=check_directory(dir,"bin",list,used,cancel)))return rc;
     if(zip<0)for(char *p=list;p<list+used;){
         char *end=memchr(p,'\n',(size_t)(list+used-p));
@@ -207,42 +239,7 @@ static int inventory(int dir,int zip,uint64_t size,SoClient *client,unsigned mod
         }
         p=end+1;
     }
-    if(mode!=SO_CEG&&!ShcClientAccepted(client->dll64,NULL,0))return SO_VERIFY;
-    if(mode!=SO_ONLINE&&!ShcClientAccepted(client->dll32,client->service,1))return SO_VERIFY;
     return zip<0?0:so_atomic(dir,FILES,list,used);
-}
-int so_client_check(const char *parent,SoClient *out){return so_client_verify(parent,out,SO_OFF,NULL);}
-int so_client_verify(const char *parent,SoClient *out,unsigned mode,atomic_int *cancel)
-{
-    if(!out||mode>SO_CEG)return SO_FORMAT;
-    *out=(SoClient){0};
-    int root=so_root(parent);if(root<0)return SO_IO;
-    int dir=so_dir(root,"client",0);close(root);if(dir<0)return SO_IO;
-    int m=so_file(dir,MARK);SoClient expected={0};char digest[65];int rc=SO_VERIFY;
-    if(m<0)goto done;
-    if(read(m,&expected,sizeof(expected))!=sizeof(expected)||read(m,digest,1)!=0||
-       !expected.version[0]||!memchr(expected.version,0,sizeof(expected.version)))goto done;
-    for(unsigned i=0;i<2;++i){
-        if(mode&&i!=(unsigned)(mode==SO_CEG))continue;
-        int hash=so_hash_cancel(dir,host_name[i],digest,cancel);
-        if(hash==SO_CANCEL){rc=hash;goto done;}
-        if(hash||strcmp(digest,host_sha[i]))goto done;
-    }
-    for(unsigned i=0;i<4;++i){
-        struct stat st;if(!fstatat(dir,omit[i],&st,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)goto done;
-    }
-    if(strcmp(expected.version,pinned.version))goto done;
-    rc=inventory(dir,-1,0,out,mode,cancel);
-    if(rc)goto done;
-    strcpy(out->version,expected.version);
-    if((mode!=SO_CEG&&memcmp(expected.dll64,out->dll64,sizeof(out->dll64)))||
-       (mode!=SO_ONLINE&&(memcmp(expected.dll32,out->dll32,sizeof(out->dll32))||
-                          memcmp(expected.service,out->service,sizeof(out->service)))))rc=SO_VERIFY;
-done:
-    if(m>=0)close(m);
-    close(dir);
-    if(rc)*out=(SoClient){0};
-    return rc;
 }
 static int owned(int dir,const char *name)
 {
@@ -253,37 +250,238 @@ static int owned(int dir,const char *name)
 }
 static int drop_backup(int root)
 {
-    if(renameat(root,BACKUP,root,TRASH))return SO_IO;
+    if(renameat(root,BACKUP,root,TRASH)||fsync(root))return SO_IO;
     return so_tree(root,TRASH,16);
 }
-int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoProgress progress,void *ctx,SoClient *out)
+/* The client can write its own directory. Keep the seal and supported modes
+ * separately in the app-private parent. A receipt is immutable for a version,
+ * including while another version is being staged. */
+typedef struct {SoClient files;char seal[65];unsigned char modes;} Receipt;
+static const char *const tables[]={".slots64",".slots32"};
+static int marker(int d,SoClient *c)
+{
+    return exact(d,MARK,c,sizeof(*c))||!memchr(c->version,0,sizeof(c->version))||
+        !version(c->version)||c->dll64[64]||c->dll32[64]||c->service[64]?SO_VERIFY:0;
+}
+static int receipt(int root,int d,Receipt *r)
+{
+    SoClient c;char name[64];
+    if(marker(d,&c))return SO_VERIFY;
+    snprintf(name,sizeof(name),".receipt-%s",c.version);
+    if(exact(root,name,r,sizeof(*r))||memcmp(&r->files,&c,sizeof(c))||!r->modes||r->modes>3||
+       r->seal[64]||!lower_hex(r->seal,64))return SO_VERIFY;
+    return 0;
+}
+/* The extractor syncs files. Persist directory entries bottom-up before
+ * moving the old client. Bound both the depth and the traversal. */
+static int sync_dirs(int d,unsigned depth,unsigned *left,atomic_int *flag)
+{
+    if(!depth)return SO_LIMIT;
+    int fd=openat(d,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(fd<0)return SO_IO;
+    DIR *dir=fdopendir(fd);if(!dir){close(fd);return SO_IO;}
+    int rc=0;
+    for(;;){
+        if(so_stop(flag)){rc=SO_CANCEL;break;}
+        errno=0;struct dirent *e=readdir(dir);
+        if(!e){if(errno)rc=SO_IO;break;}
+        if(!strcmp(e->d_name,".")||!strcmp(e->d_name,".."))continue;
+        if(!*left){rc=SO_LIMIT;break;}
+        --*left;
+        struct stat st;
+        if(fstatat(d,e->d_name,&st,AT_SYMLINK_NOFOLLOW)){rc=SO_IO;break;}
+        if(S_ISREG(st.st_mode))continue;
+        if(!S_ISDIR(st.st_mode)){rc=SO_VERIFY;break;}
+        int child=so_dir(d,e->d_name,0);if(child<0){rc=SO_IO;break;}
+        rc=sync_dirs(child,depth-1,left,flag);close(child);if(rc)break;
+    }
+    closedir(dir);
+    return rc?rc:fsync(d)?SO_IO:0;
+}
+static int seal_files(int root,int d,Receipt *r,unsigned need,atomic_int *flag)
+{
+    for(int i=0;i<2;i++){
+        ShcSlots t;int rc=so_resolve(d,i,&t,flag);
+        if(rc==SO_UNSUPPORTED)continue;
+        if(rc)return rc;
+        if(!ShcTableValid(&t,i?r->files.dll32:r->files.dll64,r->files.service,i))return SO_VERIFY;
+        if(so_atomic(d,tables[i],&t,sizeof(t)))return SO_IO;
+        r->modes|=1u<<i;
+    }
+    if(!r->modes||(r->modes&need)!=need)return SO_UNSUPPORTED;
+    char name[64];snprintf(name,sizeof(name),".receipt-%s",r->files.version);
+    struct stat st;Receipt existing;
+    if(!fstatat(root,name,&st,AT_SYMLINK_NOFOLLOW)){
+        if(exact(root,name,&existing,sizeof(existing))||memcmp(r,&existing,sizeof(existing)))return SO_VERIFY;
+    }else if(errno!=ENOENT||so_atomic(root,name,r,sizeof(*r)))return SO_IO;
+    return fsync(root)||so_atomic(d,MARK,&r->files,sizeof(r->files))||fsync(d)?SO_IO:0;
+}
+static int verify_dir(int root,int d,SoClient *out,unsigned mode,atomic_int *flag)
+{
+    Receipt r;int rc=receipt(root,d,&r);if(rc)return rc;
+    if(mode&&!(r.modes&mode))return SO_UNSUPPORTED;
+    for(int i=0;i<2;i++){
+        if(mode&&mode!=(1u<<i))continue;
+        char hash[65];rc=so_hash_cancel(d,host_name[i],hash,flag);
+        if(rc==SO_CANCEL)return rc;
+        if(rc||strcmp(hash,host_sha[i]))return SO_VERIFY;
+        ShcSlots t;
+        if((r.modes&(1u<<i))&&(exact(d,tables[i],&t,sizeof(t))||
+           !ShcTableValid(&t,i?r.files.dll32:r.files.dll64,r.files.service,i)))return SO_VERIFY;
+    }
+    for(unsigned i=0;i<4;i++){
+        struct stat st;if(!fstatat(d,omit[i],&st,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)return SO_VERIFY;
+    }
+    SoClient actual={0};
+    rc=inventory(d,-1,0,&actual,mode,flag,r.seal);if(rc)return rc;
+    if((mode!=SO_CEG&&strcmp(r.files.dll64,actual.dll64))||
+       (mode!=SO_ONLINE&&(strcmp(r.files.dll32,actual.dll32)||strcmp(r.files.service,actual.service))))return SO_VERIFY;
+    strcpy(actual.version,r.files.version);*out=actual;return 0;
+}
+/* STAGE is fully verified and synced before either rename. A crash in the
+ * gap restores the old directory even on a tile launch without a network. */
+static int recover(int root)
+{
+    int current=owned(root,"client"),old=owned(root,BACKUP);
+    if(current<0||old<0)return SO_CONFLICT;
+    if(!current&&old){
+        if(renameat(root,BACKUP,root,"client")||fsync(root))return SO_IO;
+        current=1;
+    }
+    return current;
+}
+int so_client_recover(const char *parent)
+{
+    int root=so_root(parent);if(root<0)return SO_IO;
+    int rc=recover(root);close(root);return rc<0?rc:0;
+}
+int so_client_verify(const char *parent,SoClient *out,unsigned mode,atomic_int *flag)
+{
+    if(!out||mode>SO_CEG)return SO_FORMAT;
+    *out=(SoClient){0};
+    int root=so_root(parent);if(root<0)return SO_IO;
+    int rc=recover(root);
+    if(rc>0){
+        int d=so_dir(root,"client",0);
+        rc=d<0?SO_IO:verify_dir(root,d,out,mode,flag);
+        if(d>=0)close(d);
+    }else if(!rc)rc=SO_IO;
+    close(root);return rc;
+}
+int so_client_check(const char *parent,SoClient *out){return so_client_verify(parent,out,SO_OFF,NULL);}
+
+/* No Steam identity here. A skip is version-specific. An unsuccessful ABI
+ * review expires with either version, independently for each host. */
+#define POLICY ".client-policy"
+typedef struct {
+    char app[32],skip[24],rejected[24];
+    unsigned char off,unsupported;
+    int64_t checked;
+} Policy;
+static int policy_load(int root,Policy *p)
+{
+    struct stat st;
+    if(fstatat(root,POLICY,&st,AT_SYMLINK_NOFOLLOW))return errno==ENOENT?0:SO_IO;
+    if(exact(root,POLICY,p,sizeof(*p))||p->app[31]||p->skip[23]||p->rejected[23]||p->off>1||p->unsupported>3)return SO_VERIFY;
+    if(strcmp(p->app,PS5PCGL_VERSION)){p->rejected[0]=0;p->unsupported=0;p->checked=0;}
+    return 0;
+}
+static int policy_save(int root,Policy *p)
+{
+    snprintf(p->app,sizeof(p->app),"%s",PS5PCGL_VERSION);
+    return so_atomic(root,POLICY,p,sizeof(*p))||fsync(root)?SO_IO:0;
+}
+static int rejected(int root,const SoPackage *pkg,unsigned modes,int first)
+{
+    Policy p={0};int rc=policy_load(root,&p);if(rc)return rc;
+    if(strcmp(p.rejected,pkg->version)){strcpy(p.rejected,pkg->version);p.unsupported=0;}
+    p.unsupported|=modes;
+    if(policy_save(root,&p))return SO_IO;
+    return first&&strcmp(pkg->version,fallback.version)?SO_FALLBACK:SO_UNSUPPORTED;
+}
+static int installed(int root,SoOffer *o)
+{
+    int d=so_dir(root,"client",0);
+    if(d<0&&errno==ENOENT)d=so_dir(root,BACKUP,0);
+    if(d<0)return errno==ENOENT?0:SO_IO;
+    SoClient c;Receipt r;
+    int rc=marker(d,&c);
+    if(!rc){
+        strcpy(o->installed,c.version);
+        o->modes=receipt(root,d,&r)?3:r.modes;
+    }
+    close(d);return rc;
+}
+int so_client_query(const char *parent,int action,SoOffer *out,atomic_int *flag)
+{
+    if(!out||action<0||action>SO_SKIP)return SO_FORMAT;
+    int root=so_root(parent);if(root<0)return SO_IO;
+    Policy p={0};SoOffer o={0};int rc=policy_load(root,&p);
+    if(rc)goto done;
+    if(action==SO_TOGGLE||action==SO_SKIP){
+        if(action==SO_SKIP){
+            if(!out->available||out->fallback||!version(out->package.version)){rc=SO_CONFLICT;goto done;}
+            strcpy(p.skip,out->package.version);
+        }else p.off=!p.off;
+        if((rc=policy_save(root,&p)))goto done;
+    }
+    o.off=p.off;
+    if((rc=installed(root,&o)))goto done;
+    if(action==SO_QUERY_FALLBACK){
+        if(!*o.installed&&p.unsupported&&strcmp(p.rejected,fallback.version)){
+            o.package=fallback;o.fallback=o.available=1;o.required=p.unsupported;
+        }
+        goto done;
+    }
+    if(action!=SO_QUERY_START&&action!=SO_QUERY_MANUAL)goto done;
+    int64_t now=time(NULL);
+    if(action==SO_QUERY_START&&(p.off||!*o.installed||(p.checked>0&&now>=p.checked&&now-p.checked<60)))goto done;
+    p.checked=now;if((rc=policy_save(root,&p)))goto done;
+    if((rc=latest(&o.package,flag)))goto done;
+    uint64_t before=0,next=0;
+    so_number(o.installed,&before);so_number(o.package.version,&next);
+    if(next<=before)goto done;
+    o.required=o.modes?o.modes:SO_ONLINE;
+    if(!strcmp(p.rejected,o.package.version)&&(p.unsupported&o.required)){
+        if(action==SO_QUERY_MANUAL){
+            if(!before&&strcmp(p.rejected,fallback.version)){o.package=fallback;o.available=o.fallback=1;}
+            else rc=SO_UNSUPPORTED;
+        }
+    }else if(action==SO_QUERY_MANUAL||strcmp(p.skip,o.package.version))o.available=1;
+done:
+    close(root);*out=o;return rc;
+}
+int so_client_apply(const char *parent,const char *hosts,const SoOffer *offer,atomic_int *flag,SoProgress progress,void *ctx,
+                    void (*commit)(void),SoClient *out)
 {
     if(!out||!flag||!parent||!hosts||strlen(parent)>420)return SO_FORMAT;
     *out=(SoClient){0};
     int root=so_root(parent);if(root<0)return SO_IO;
     int rc=SO_IO,fd=-1,stage=-1,src=-1,partial=0;
-    const SoPackage p=pinned;
+    if(!offer||!offer->available){close(root);return SO_CONFLICT;}
+    const SoPackage p=offer->package;
+    if(p.file[127]||p.sha[64]||p.version[23]||offer->installed[23]||!version(p.version)||!p.size||p.size>LIMIT||
+       !lower_hex(p.sha,64)||strncmp(p.file,"bins_win64.zip.",15)||!lower_hex(p.file+15,40)){
+        close(root);return SO_FORMAT;
+    }
+    char part[160];snprintf(part,sizeof(part),".%s.part",p.file);
+    Receipt r={0};SoOffer before={0};
     uint64_t have=0;
     char zip[SO_PATH],dest[SO_PATH],path[160],digest[65];
-    int current=owned(root,"client"),old=owned(root,BACKUP);
-    if(current<0||old<0){rc=SO_CONFLICT;goto done;}
+    int current=recover(root);
+    if(current<0){close(root);return current;}
+    if(installed(root,&before)||strcmp(before.installed,offer->installed)){close(root);return SO_CONFLICT;}
+    uint64_t previous=0,next=0;
+    so_number(before.installed,&previous);so_number(p.version,&next);
+    if(next<=previous){close(root);return SO_CONFLICT;}
     if(so_tree(root,TRASH,16)||so_tree(root,STAGE,16)||so_remove(root,WORK_ZIP))goto done;
-    if(current&&old&&drop_backup(root))goto done;
-    if(!current&&old){
-        if(renameat(root,BACKUP,root,"client"))goto done;
-        current=1;
-    }
+    if(current&&owned(root,BACKUP)>0&&drop_backup(root))goto done;
     if(so_stop(flag)){rc=SO_CANCEL;goto done;}
     static const char prefix[]=".bins_win64.zip.";
-    char keep[1][41];memcpy(keep[0],&PART[sizeof(prefix)-1],40);keep[0][40]=0;
+    char keep[1][41];memcpy(keep[0],p.file+15,40);keep[0][40]=0;
     if((rc=so_prune_parts(root,prefix,keep,1,flag)))goto done;
-    if(current){
-        rc=so_client_verify(parent,out,SO_OFF,flag);
-        if(!rc||rc==SO_CANCEL)goto done;
-    }
     rc=SO_IO;
     *out=(SoClient){0};
-    fd=so_partial(root,PART,p.size,&have);
+    fd=so_partial(root,part,p.size,&have);
     if(fd<0||release_fetch_space(parent,p.size-have+(512u<<20)))goto done;
     partial=1;
     snprintf(path,sizeof(path),"/%s",p.file);
@@ -291,10 +489,10 @@ int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoPr
     if(rc==STEAM_IO_NOT_FOUND)rc=SO_PACKAGE_GONE;
     if(rc)goto done;
     if(fsync(fd)){rc=SO_IO;goto done;}
-    if((rc=so_hash_cancel(root,PART,digest,flag)))goto done;
+    if((rc=so_hash_cancel(root,part,digest,flag)))goto done;
     if(strcmp(digest,p.sha)){rc=SO_VERIFY;goto done;}
     /* Never leave a normalized or half-normalized ZIP under the resumable name. */
-    if(renameat(root,PART,root,WORK_ZIP)){rc=SO_IO;goto done;}
+    if(renameat(root,part,root,WORK_ZIP)){rc=SO_IO;goto done;}
     partial=0;
     if((rc=separators(fd,p.size)))goto done;
     snprintf(zip,sizeof(zip),"%s/" WORK_ZIP,parent);snprintf(dest,sizeof(dest),"%s/" STAGE,parent);
@@ -305,23 +503,82 @@ int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoPr
     if(stage<0||src<0)goto done;
     for(unsigned i=0;i<4;++i)if(so_remove(stage,omit[i]))goto done;
     for(unsigned i=0;i<2;++i)if((rc=copy_host(src,stage,i)))goto done;
-    if((rc=inventory(stage,fd,p.size,out,SO_OFF,flag)))goto done;
-    strcpy(out->version,p.version);
+    if((rc=inventory(stage,fd,p.size,&r.files,SO_OFF,flag,r.seal)))goto done;
+    strcpy(r.files.version,p.version);
+    rc=seal_files(root,stage,&r,offer->required|before.modes,flag);
+    if(rc==SO_UNSUPPORTED)rc=rejected(root,&p,3u&~r.modes,!current);
+    if(rc)goto done;
+    unsigned left=4096;
+    if((rc=verify_dir(root,stage,out,SO_OFF,flag))||(rc=sync_dirs(stage,16,&left,flag)))goto done;
     rc=SO_IO;
-    if(so_atomic(stage,MARK,out,sizeof(*out))||so_stop(flag))goto done;
+    if(fsync(root))goto done;
+    if(commit)commit();
+    if(so_stop(flag)){rc=SO_CANCEL;goto done;}
     if(current&&renameat(root,"client",root,BACKUP))goto done;
-    if(renameat(root,STAGE,root,"client")){
-        if(current)renameat(root,BACKUP,root,"client");
+    if((current&&fsync(root))||renameat(root,STAGE,root,"client")){
+        if(current&&!renameat(root,BACKUP,root,"client"))(void)fsync(root);
         goto done;
     }
+    if(fsync(root))goto done;
     rc=current?drop_backup(root):0;
 done:
     if(src>=0)close(src);
     if(stage>=0)close(stage);
     if(fd>=0)close(fd);
-    if(partial&&rc!=SO_NET&&rc!=SO_CANCEL&&so_remove(root,PART))rc=SO_IO;
+    if(partial&&rc!=SO_NET&&rc!=SO_CANCEL&&so_remove(root,part))rc=SO_IO;
     if(rc!=SO_CONFLICT&&(so_remove(root,WORK_ZIP)||so_tree(root,STAGE,16)))rc=SO_IO;
     close(root);
     if(rc){*out=(SoClient){0};if(so_stop(flag))rc=SO_CANCEL;}
     return rc;
+}
+
+/* Before the first table-aware release, the trusted inventory of this one
+ * installation was compiled in. Upgrade only our two helpers, locally and
+ * restartably, after authenticating the Valve files with that original root. */
+static int migrate(int root,int d,const char *hosts,atomic_int *flag)
+{
+    SoClient c;Receipt r={0};struct stat st;
+    if(marker(d,&c)||strcmp(c.version,SHC_BUILD)||!fstatat(root,".receipt-" SHC_BUILD,&st,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)
+        return SO_VERIFY;
+    strcpy(r.seal,FILES_SHA);
+    int rc=inventory(d,-1,0,&r.files,SO_OFF,flag,r.seal);if(rc)return rc;
+    strcpy(r.files.version,c.version);
+    if(memcmp(&r.files,&c,sizeof(c)))return SO_VERIFY;
+    int src=so_root(hosts);if(src<0)return SO_IO;
+    for(unsigned i=0;i<2;i++){
+        if((rc=copy_host(src,d,i)))break;
+    }
+    close(src);return rc?rc:seal_files(root,d,&r,3,flag);
+}
+int so_client_ensure(const char *parent,const char *hosts,unsigned mode,atomic_int *flag,SoProgress progress,void *ctx,SoClient *out)
+{
+    if(!out||!flag||!hosts||!parent||mode<SO_ONLINE||mode>SO_CEG)return SO_FORMAT;
+    *out=(SoClient){0};
+    if(so_stop(flag))return SO_CANCEL;
+    int root=so_root(parent);if(root<0)return SO_IO;
+    int current=recover(root),rc=SO_IO;
+    if(current<0){close(root);return current;}
+    if(current){
+        int d=so_dir(root,"client",0);
+        if(d>=0){
+            Receipt r;
+            rc=receipt(root,d,&r);
+            if(rc)rc=migrate(root,d,hosts,flag);
+            if(!rc)rc=verify_dir(root,d,out,SO_OFF,flag);
+            if(!rc&&(receipt(root,d,&r)||!(r.modes&mode)))rc=SO_UNSUPPORTED;
+            close(d);
+        }
+        if(!rc&&(so_tree(root,TRASH,16)||so_tree(root,STAGE,16)||so_remove(root,WORK_ZIP)||
+                 (owned(root,BACKUP)>0&&drop_backup(root))))rc=SO_IO;
+        close(root);return rc;
+    }
+    Policy policy={0};rc=policy_load(root,&policy);close(root);if(rc)return rc;
+    SoOffer o={.required=mode,.available=1};
+    if((rc=latest(&o.package,flag)))return rc;
+    if(!strcmp(o.package.version,policy.rejected)&&(policy.unsupported&mode))return SO_UNSUPPORTED;
+    return so_client_apply(parent,hosts,&o,flag,progress,ctx,NULL,out);
+}
+int so_client_install(const char *parent,const char *hosts,atomic_int *flag,SoProgress progress,void *ctx,SoClient *out)
+{
+    return so_client_ensure(parent,hosts,SO_ONLINE,flag,progress,ctx,out);
 }

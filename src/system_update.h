@@ -3,12 +3,12 @@
 #define PS5PCGL_SYSTEM_UPDATE_H
 /* Ustawienia "Runtime" and "Aktualizacja aplikacji" (docs/NIGHT_PLAN_2026-12-13.md row 2): one worker thread runs the
  * runtime download / repair (runtime_fetch_run), the runtime state check (runtime_fetch_status), the app update check,
- * install and rollback (app_update_*), one job at a time. The UI thread only starts jobs and copies the state
+ * install and rollback (app_update_*), and Valve client checks and installs, one job at a time. The UI thread only starts jobs and copies the state
  * (UiSysUpdate, under a lock): never blocks, never resolves catalogue texts here (codes only, i18n on the UI thread).
  *
  * Lifecycle: the runtime is selected only at start (runtime_launch_init in main.c), so an installed or repaired runtime, an
  * installed or rolled-back app and a failed start-up resume of an update swap set UiSysUpdate.restart_pending; game starts
- * wait for it (ui_system_blocks_launch: also while any job runs). A restart (UI_SYS_CMD_RESTART) only marks the request:
+ * wait for it and for active jobs except background Valve metadata checks. A restart (UI_SYS_CMD_RESTART) only marks the request:
  * the frame loop ends, the normal teardown stops every worker (this one with system_update_stop), then main.c calls
  * app_update_restart (LoadExec) - never while another worker can still write.
  * Checks: at least SYSTEM_UPDATE_RECHECK_MS between forced requests (a forced check sooner is a plain one, which app_update
@@ -44,6 +44,8 @@ void system_update_base_start(int runtime_state,int template_state);
  * 0 started (CANCEL: asked; RESTART: requested), -1 errno: EBUSY a job runs / a restart was requested, ENOENT no backup /
  * nothing to cancel, EPERM cancel too late (commit point), EINVAL bad command, EAGAIN no thread. */
 int system_update_command(uint32_t value);
+/* Valve INSTALL/SKIP use UI_VALVE_DECISION with the exact generation from the window.
+ * AUTO only requests metadata for an installed client. LOCAL never uses the network. */
 /* UI thread: install the update the question showed - exactly this version string and SHA-256 (hex). 0 started, -1 errno:
  * ESTALE the update offered changed (ask again), ENOENT none offered, EBUSY, EINVAL, EAGAIN. */
 int system_update_install(const char *version,const char *sha256);

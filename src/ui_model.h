@@ -132,6 +132,7 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_RUNTIME_READY,
        /* 1.4.3 review: ui-perf.bin unreadable - automatic cloud sync of games on Domyślnie paused */
        UI_NOTICE_CLOUD_PREFS_UNREADABLE,
+       UI_NOTICE_VALVE_DONE, UI_NOTICE_VALVE_UNSUPPORTED, UI_NOTICE_VALVE_FAILED, UI_NOTICE_VALVE_CURRENT,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);
@@ -365,7 +366,18 @@ enum { UI_SYSERR_NONE, UI_SYSERR_NETWORK, UI_SYSERR_SPACE, UI_SYSERR_CHECKSUM, U
  * channel), "Sprawdź teraz" (value = channel), install (system_update_install with the version and SHA-256 the question showed), roll back, runtime
  * download / full repair, cancel the running job, restart into the app (after the normal teardown), runtime state again. */
 enum { UI_SYS_CMD_STARTUP = 1, UI_SYS_CMD_CHECK, UI_SYS_CMD_INSTALL, UI_SYS_CMD_ROLLBACK, UI_SYS_CMD_RUNTIME, UI_SYS_CMD_REPAIR,
-       UI_SYS_CMD_CANCEL, UI_SYS_CMD_RESTART, UI_SYS_CMD_RUNTIME_STATUS, UI_SYS_CMD_RUNTIME_AUTO, UI_SYS_CMD_COUNT };
+       UI_SYS_CMD_CANCEL, UI_SYS_CMD_RESTART, UI_SYS_CMD_RUNTIME_STATUS, UI_SYS_CMD_RUNTIME_AUTO,
+       UI_SYS_CMD_VALVE_AUTO, UI_SYS_CMD_VALVE_LOCAL, UI_SYS_CMD_VALVE_CHECK, UI_SYS_CMD_VALVE_TOGGLE,
+       UI_SYS_CMD_VALVE_FALLBACK, UI_SYS_CMD_VALVE_INSTALL, UI_SYS_CMD_VALVE_SKIP, UI_SYS_CMD_COUNT };
+/* The worker retains the whole descriptor. Decisions identify one immutable
+ * offer by its 24-bit generation, never a version typed into a URL. */
+#define UI_VALVE_DECISION(cmd,seq) ((uint32_t)(cmd)|((uint32_t)(seq)<<8))
+typedef struct {
+    uint8_t enabled,off,available,fallback;
+    uint32_t seq,end_seq,notice;
+    uint64_t size,done;
+    char installed[24],version[24];
+} UiValveUpdate;
 /* UI_PTEXT_UPDATE_INSTALL text (the confirmed install, AppActions.text): "<version> <sha256>" of the update the question showed. */
 #define UI_SYS_CMD(command, channel) ((uint32_t)(command) | (uint32_t)(channel) << 8)
 #define UI_UPD_NOTES_BYTES 1024u   /* release notes shown in the install question (plain text, cut) */
@@ -412,12 +424,13 @@ typedef struct {
     char up_current[16];     /* installed version compared against */
     char up_prev[16];        /* version a rollback leads to, "" no backup */
     uint32_t up_found_seq;   /* grows with every check that found an update */
+    UiValveUpdate valve;
     char notes[UI_UPD_NOTES_BYTES]; /* release notes of up_version (untrusted text: shown, never logged) */
 } UiSysUpdate;
 /* Game starts wait for the jobs and for a restart (a new runtime or app is used only after it; docs/NIGHT_PLAN_2026-12-13.md). */
 static inline int ui_system_blocks_launch(const UiSysUpdate *y)
 {
-    return y->feature == UI_FEATURE_READY && (y->busy || y->restart_pending || y->restart_requested);
+    return y->feature == UI_FEATURE_READY && ((y->busy && y->job != UI_SYS_CMD_VALVE_AUTO && y->job != UI_SYS_CMD_VALVE_LOCAL) || y->restart_pending || y->restart_requested);
 }
 
 /* Game profile ("Profil gry": NAV_GAME_PROFILE hub, NAV_PICK, NAV_RUNTIME, NAV_TEXT) and its
