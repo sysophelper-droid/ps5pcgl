@@ -619,7 +619,7 @@ static int take_lock(int acquire)
 {
     if(acquire){
         assert(!lock_held);entered++;
-        if(entered==blocked)return 1;
+        if(entered==blocked||(blocked<0&&entered>=2))return 1;
     }else assert(lock_held);
     lock_held=acquire;return 0;
 }
@@ -668,9 +668,9 @@ static void regression(const char *base,const char *hosts)
     assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
     o=(SoOffer){.required=1,.package=parsed,.available=1,.exclusive=take_lock};
     strcpy(o.package.version,"1900000000");strcpy(o.installed,c.version);
-    entered=0;blocked=2;
+    entered=0;blocked=-1;
     assert(so_client_apply(root,hosts,&o,&cancel,unlocked_progress,NULL,NULL,&c)==SO_CONFLICT);
-    assert(entered==2&&!lock_held&&!so_client_check(root,&c));
+    assert(entered==22&&!lock_held&&!so_client_check(root,&c));
     blocked=0;entered=0;
     assert(so_client_apply(root,hosts,&o,&cancel,NULL,NULL,change_install,&c)==SO_CONFLICT);
     assert(!lock_held&&!rename("repair/moved","repair/client"));
@@ -684,7 +684,10 @@ static void regression(const char *base,const char *hosts)
     put("orphan/.receipt-1900000000","orphan");
     assert(!so_client_apply(empty,hosts,&orphan,&cancel,NULL,NULL,NULL,&c));
     assert(!so_client_verify(empty,&c,SO_CEG,NULL));
-    assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
+    entered=progress_calls=0;blocked=2;
+    assert(!so_client_apply(root,hosts,&o,&cancel,unlocked_progress,NULL,NULL,&c));
+    assert(entered==3&&!lock_held&&progress_calls==2);
+    blocked=0;
     assert(!so_client_verify(root,&c,SO_CEG,NULL));
     client_result(root,&c,'A');assert(!so_client_recover(root));
     assert(!access("repair/.client-prior",F_OK)&&!so_client_check(root,&c));
@@ -714,14 +717,44 @@ static void regression(const char *base,const char *hosts)
     assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.fallback&&o.load_failed);
     assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c));
     assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c)&&!strcmp(c.version,SHC_BUILD));
-    test_build[8]='1';first_range=UINT64_MAX;
+    const char *saved=manifest;manifest="future.vdf";
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available&&*o.package.version);
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.available&&o.failed_before);
+    test_build[8]='1';
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&o.available&&!o.failed_before);
+    manifest=saved;
+
+    snprintf(root,sizeof(root),"%s/local",base);assert(!mkdir(root,0700));
+    assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c));
+    put("local/client/steam.exe","older helper");
+    assert(so_client_check(root,&c)==SO_VERIFY);
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&!o.repair&&!o.available);
+    assert(!truncate("local/.receipt-" SHC_BUILD,sizeof(SoClient)+66));
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&!o.repair&&!o.available);
+    calls=manifest_calls;
+    assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c)&&calls==manifest_calls&&!so_client_check(root,&c));
+    assert(!unlink("local/.receipt-" SHC_BUILD));
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&!o.repair&&!o.available);
+    assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c));
+    put("local/client/steamclient64.dll","rot");
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.repair&&o.available);
+    http_status=404;
+    assert(so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c)==SO_PACKAGE_GONE);
+    http_status=0;first_range=UINT64_MAX;
+    assert(so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)==SO_PACKAGE_GONE&&!o.available);
+    manifest="future.vdf";
+    assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.repair&&o.available&&
+           !strcmp(o.package.version,"1900000000")&&first_range==UINT64_MAX);
+    assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
+    assert(!so_client_check(root,&c)&&!strcmp(c.version,"1900000000"));
+    manifest=saved;first_range=UINT64_MAX;
 }
 static void trials(const char *base,const char *hosts)
 {
     /* Re-run every prefix of the success, rollback and first-rescue transactions.
      * A child _exit never executes the normal unwinding code. */
     unsigned cuts=0;
-    for(unsigned op=0;op<10;op++)for(unsigned step=1;step<220;step++){
+    for(unsigned op=0;op<11;op++)for(unsigned step=1;step<220;step++){
         char root[360],prior[420];snprintf(root,sizeof(root),"%s/trial-%u-%u",base,op,step);
         snprintf(prior,sizeof(prior),"%s/.client-prior",root);
         assert(!mkdir(root,0700));SoClient c;SoOffer o={.package=parsed,.available=1,.required=3};
@@ -739,7 +772,14 @@ static void trials(const char *base,const char *hosts)
         if(op==8)for(unsigned j=0;j<2;j++){
             client_result(root,&c,'A');assert(!so_client_recover(root)&&!access(prior,F_OK));
         }
-        static const char codes[]={'A','b','a','a','S','S','P','M','A','I'};
+        if(op==10){
+            /* Per mode. Passing the gate resets the earlier pair. */
+            for(const char *p="IIJPIJI";*p;p++){
+                client_result(root,&c,*p);
+                assert(!so_client_recover(root)&&!access(prior,F_OK));
+            }
+        }
+        static const char codes[]={'A','b','a','a','S','S','P','M','A','I','I'};
         client_result(root,&c,codes[op]);
         if(op==3){
             assert(!so_client_recover(root));
@@ -761,11 +801,15 @@ static void trials(const char *base,const char *hosts)
             client_result(root,&c,'S');assert(!so_client_recover(root));
             assert((access(prior,F_OK)!=0)==(op==4));
         }else assert(access(prior,F_OK));
-        if(op==5||op==7){
+        if(op==5||op==7||op==10){
             assert(!strcmp(c.version,SHC_BUILD));
             assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.restored);
             snprintf(prior,sizeof(prior),"%s/.incompatible-1900000000",root);
             assert(access(prior,F_OK));
+            const char *saved=manifest;manifest="future.vdf";
+            assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available&&*o.package.version);
+            assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.available&&o.failed_before);
+            manifest=saved;
         }
         if(op==8)assert(!strcmp(c.version,"1900000000"));
         if(op==0)assert(!strcmp(c.version,"1900000000"));

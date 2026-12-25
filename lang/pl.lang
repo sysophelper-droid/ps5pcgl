@@ -3717,6 +3717,7 @@ valve.check = Sprawdź teraz klienta Valve
 valve.cancel = Anuluj instalację klienta Valve
 valve.none = Brak
 valve.skip = Pomiń tę wersję
+valve.retry_offer = Wersja {version} nie ruszyła. Spróbować ponownie?
 valve.offer = Zainstalować klienta Valve {version}?
 valve.size = Zainstalowana wersja: {current} · Do pobrania: {size}
 valve.help = Przy starcie sprawdzamy tylko aktualizacje zainstalowanego klienta. Ty decydujesz o pobraniu. Ręczne sprawdzanie pokazuje także pominięte wersje.

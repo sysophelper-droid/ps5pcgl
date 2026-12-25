@@ -59,7 +59,7 @@ typedef struct {
     SoPackage package;
     char installed[24];
     unsigned modes,required;
-    int off,fallback,available,untested,restored,incompatible,repair,load_failed;
+    int off,fallback,available,untested,restored,incompatible,repair,load_failed,failed_before;
     /* Optional external game lock. The launch worker already owns it. */
     int (*exclusive)(int acquire);
 } SoOffer;

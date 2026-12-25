@@ -23,11 +23,11 @@ The window shows both versions and the download size. **Install** downloads the 
 
 The window warns you when a version has not yet been tried with this app. Keep room for the archive and both clients. The backup typically takes about 150 MB. The launcher keeps it until both previously supported modes have worked, or until three successful starts, whichever comes first.
 
-If the client cannot load or fails its compatibility check, the launcher restores the previous version. Two starts that stop before compatibility checks finish also trigger recovery. Connection and sign-in failures do not count. After a rollback, start each game with a saved PS5 tile sign-in once from the library.
+If the client cannot load or fails its compatibility check, the launcher restores the previous version. Recovery also starts after two interrupted starts or three consecutive failures to open a session in the same mode before sign-in. Connection and sign-in errors do not count. A version that failed to start won’t be suggested at startup again with the same app and helpers. A manual check lets you retry it with a reminder of the failure. After a rollback, start each game with a saved PS5 tile sign-in once from the library.
 
 If no previous version is available, or if the installed client supports only one of standard Online and CEG, you can choose the previously verified version **1792618285** if Valve still provides it. A launcher or helper update checks the missing mode again on the next Online launch.
 
-If files are missing or damaged, choose **Repair** in the prompt or use **Settings → Application → Check the Valve client now**. Repair downloads a clean copy of the installed version or the latest available package. You can cancel before the switch.
+If files are missing or damaged, choose **Repair** in the prompt or use **Settings → Application → Check the Valve client now**. The launcher refreshes its own helpers locally. Repair downloads a clean copy of the installed client. If Valve has removed that package, the launcher checks for the latest version and asks again before downloading it. You can cancel before the switch.
 
 ## Signing in from PS5 Home
 

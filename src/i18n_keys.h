@@ -2742,6 +2742,7 @@ enum {
     I18N_VALVE_REPAIR_TITLE,   /* valve.repair_title */
     I18N_VALVE_RESCUE,   /* valve.rescue */
     I18N_VALVE_RESTORED,   /* valve.restored */
+    I18N_VALVE_RETRY_OFFER,   /* valve.retry_offer */
     I18N_VALVE_ROW,   /* valve.row */
     I18N_VALVE_SIZE,   /* valve.size */
     I18N_VALVE_SKIP,   /* valve.skip */

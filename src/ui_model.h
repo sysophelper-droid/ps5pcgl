@@ -373,7 +373,7 @@ enum { UI_SYS_CMD_STARTUP = 1, UI_SYS_CMD_CHECK, UI_SYS_CMD_INSTALL, UI_SYS_CMD_
  * offer by its 24-bit generation, never a version typed into a URL. */
 #define UI_VALVE_DECISION(cmd,seq) ((uint32_t)(cmd)|((uint32_t)(seq)<<8))
 typedef struct {
-    uint8_t enabled,off,available,fallback,untested,repair;
+    uint8_t enabled,off,available,fallback,untested,repair,failed_before;
     uint32_t seq,end_seq,notice;
     uint64_t size,done;
     char installed[24],version[24];

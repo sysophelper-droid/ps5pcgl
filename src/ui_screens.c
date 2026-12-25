@@ -1485,7 +1485,8 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
     if (valve) {
         const UiValveUpdate *v = &y->valve;
         app_shell_size_text(v->size, size);
-        I18N_FORMAT(heading, sizeof(heading), v->repair ? I18N_VALVE_REPAIR_TITLE : I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
+        I18N_FORMAT(heading, sizeof(heading), v->repair ? I18N_VALVE_REPAIR_TITLE :
+                    v->failed_before ? I18N_VALVE_RETRY_OFFER : I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
         I18N_FORMAT(line, sizeof(line), I18N_VALVE_SIZE, I18N_ARG_STR("current", *v->installed ? v->installed : i18n_text(I18N_VALVE_NONE)), I18N_ARG_STR("size", size));
         unsigned message = v->repair ? I18N_VALVE_REPAIR_BODY : v->fallback ?
             (*v->installed ? I18N_VALVE_RESCUE : I18N_ONLINE_FALLBACK) : v->untested ?

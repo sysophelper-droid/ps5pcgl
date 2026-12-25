@@ -2460,6 +2460,7 @@ static int theme_frames(void)
         model.notice=0;
         for(int k=0;k<4;k++){
             model.system.valve.fallback=k==1;model.system.valve.untested=k==0;model.system.valve.repair=k==3;
+            model.system.valve.failed_before=k==0;
             shell.confirm_kind=k==3?APP_CONFIRM_VALVE_FALLBACK:APP_CONFIRM_VALVE+k;nav_open(&nav,NAV_CONFIRM);nav_focus(&nav,k?1:2);
             f=frame(10400+i*2000+k*400);if(check(&f,"Valve client"))return 12;
             nav_back(&nav);

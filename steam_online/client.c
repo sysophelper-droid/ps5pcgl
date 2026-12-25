@@ -21,10 +21,6 @@ static const char *const host_sha[]={
     "59f91691154a893d8fef8b9c7e52724f5ffaa4ea9a372d8ed6142ba293db3ce7",
     "78405d1c84291d3515cbea537776c8ce8466baf3d70bd085b024b187f8204389"
 };
-static const char *const previous_host[]={
-    "8742edce66c5eb958be3aef1f1f29cfa0680afe876f9376de88703eb0bdb5775",
-    "3ae2a1f3f7f978dc328b1904499b848cd5df2c810460d04fdbf96e5225bd64e0"
-};
 static const char *const omit[]={"crashhandler.dll","crashhandler64.dll","steamerrorreporter.exe","steamerrorreporter64.exe"};
 
 static int lower_hex(const char *s,size_t n)
@@ -297,6 +293,12 @@ static int marker(int d,SoClient *c)
     return exact(d,MARK,c,sizeof(*c))||!memchr(c->version,0,sizeof(c->version))||
         !version(c->version)||c->dll64[64]||c->dll32[64]||c->service[64]?SO_VERIFY:0;
 }
+static int legacy(int root,int d,SoClient *c)
+{
+    struct stat st;
+    return !marker(d,c)&&!strcmp(c->version,SHC_BUILD)&&
+        fstatat(root,".receipt-" SHC_BUILD,&st,AT_SYMLINK_NOFOLLOW)&&errno==ENOENT;
+}
 static int receipt(int root,int d,Receipt *r)
 {
     SoClient c;char name[64];
@@ -378,10 +380,10 @@ static int publish(int root,const Receipt *r)
 #define FEEDBACK ".client-feedback"
 #define TRIAL ".client-trial"
 typedef struct {char scope[65];unsigned char modes;} Verdict;
-static int denied(int root,const char *v,unsigned add)
+static int scoped_modes(int root,const char *prefix,const char *v,unsigned add)
 {
     if(!*v)return 0;
-    char name[64],scope[65];snprintf(name,sizeof(name),".incompatible-%s",v);
+    char name[64],scope[65];snprintf(name,sizeof(name),"%s%s",prefix,v);
     build_scope(scope);Verdict rec={0};
     if(exact(root,name,&rec,sizeof(rec))||memcmp(rec.scope,scope,sizeof(scope))||rec.modes>3){
         memcpy(rec.scope,scope,sizeof(scope));rec.modes=0;
@@ -392,17 +394,22 @@ static int denied(int root,const char *v,unsigned add)
     }
     return rec.modes;
 }
+static int denied(int root,const char *v,unsigned add){return scoped_modes(root,".incompatible-",v,add);}
+/* A failed start only suppresses prompting. Manual attempts remain possible. */
+static int failed_start(int root,const char *v,unsigned add){return scoped_modes(root,".failed-start-",v,add);}
 /* A pending action is a write-ahead record. Persist it before consuming
  * RESULT, so replay after a cut can never count a single launch twice. */
 typedef struct {
     char scope[65];
-    unsigned char confirmed,successes,early[2],failed,action,mode;
+    unsigned char confirmed,successes,early[2],failed,action,mode,retry[2];
 } Trial;
 enum { CONSUME=1, RETIRE, ROLLBACK, REJECT };
 static void trial_load(int d,Trial *t)
 {
     char scope[65];build_scope(scope);
-    if(exact(d,TRIAL,t,sizeof(*t))||memcmp(t->scope,scope,sizeof(scope))||
+    *t=(Trial){0};
+    if((exact(d,TRIAL,t,sizeof(*t))&&exact(d,TRIAL,t,offsetof(Trial,retry)))||
+       memcmp(t->scope,scope,sizeof(scope))||
        t->action>REJECT||t->failed>3||t->mode>SO_CEG){
         *t=(Trial){0};memcpy(t->scope,scope,sizeof(scope));
     }
@@ -440,10 +447,14 @@ static int finish_trial(int root,int d,int prior)
         const char *hash=i?r.files.dll32:r.files.dll64;
         if(!kind||!(r.modes&mode)||memcmp(record+1,hash,64))return discard_result(d);
         t.action=CONSUME;t.mode=(unsigned char)mode;
-        if(kind==SHC_BEGIN){
+        if(kind!=SHC_RETRY)t.retry[i]=0;
+        if(kind==SHC_RETRY){
+            if(t.retry[i]<3)++t.retry[i];
+            if(t.retry[i]>=3)t.action=ROLLBACK;
+        }else if(kind==SHC_BEGIN){
             if(t.early[i]<2)++t.early[i];
             if(t.early[i]>=2)t.action=ROLLBACK;
-        }else if(kind!=SHC_RETRY){
+        }else{
             t.early[i]=0;
             if(kind==SHC_READY){
                 t.failed&=~mode;t.confirmed|=mode;
@@ -470,6 +481,7 @@ static int finish_trial(int root,int d,int prior)
         SoClient c;
         if(marker(d,&c))return SO_VERIFY;
         if(t.action==REJECT&&denied(root,c.version,t.mode)<0)return SO_IO;
+        if(t.action==ROLLBACK&&failed_start(root,c.version,t.mode)<0)return SO_IO;
         const char *message=prior?"R":t.action==REJECT?"F":"L";
         if(so_atomic(root,FEEDBACK,message,1)||fsync(root))return SO_IO;
         if(prior){
@@ -480,18 +492,27 @@ static int finish_trial(int root,int d,int prior)
     }
     t.action=0;return trial_save(d,&t);
 }
-static int verify_files(int root,int d,SoClient *out,unsigned mode,atomic_int *flag,const Receipt *stage)
+static int verify_files(int root,int d,SoClient *out,unsigned mode,atomic_int *flag,const Receipt *stage,int allow_refresh)
 {
     Receipt r;int rc;
     if(stage)r=*stage;
-    else if((rc=receipt(root,d,&r)))return rc;
+    else if((rc=receipt(root,d,&r))){
+        SoClient c;
+        if(!allow_refresh||!legacy(root,d,&c))return rc;
+        r=(Receipt){.files=c,.seal=FILES_SHA,.modes=3};
+    }
+    char scope[65];build_scope(scope);
+    int old_receipt=allow_refresh&&memcmp(scope,r.scope,sizeof(scope));
     int bad=denied(root,r.files.version,0);if(bad<0)return bad;
     if(mode&&(!(r.modes&mode)||(bad&mode)))return SO_UNSUPPORTED;
     for(int i=0;i<2;i++){
         if(mode&&mode!=(1u<<i))continue;
         char hash[65];rc=so_hash_cancel(d,host_name[i],hash,flag);
         if(rc==SO_CANCEL)return rc;
-        if(rc||strcmp(hash,host_sha[i]))return SO_VERIFY;
+        /* A package repair cannot fix an outdated bundled helper. The
+         * launch path refreshes it locally and still verifies every byte. */
+        if(rc||(!allow_refresh&&strcmp(hash,host_sha[i])))return SO_VERIFY;
+        if(old_receipt)continue;
         ShcSlots t;
         if(r.modes&(1u<<i)){
             if(exact(d,tables[i],&t,sizeof(t))||
@@ -511,7 +532,7 @@ static int verify_files(int root,int d,SoClient *out,unsigned mode,atomic_int *f
 }
 static int verify_dir(int root,int d,SoClient *out,unsigned mode,atomic_int *flag)
 {
-    return verify_files(root,d,out,mode,flag,NULL);
+    return verify_files(root,d,out,mode,flag,NULL,0);
 }
 /* STAGE is fully verified and synced before either rename. A crash in the
  * gap restores the old directory even on a tile launch without a network. */
@@ -608,7 +629,7 @@ static int damage(int root,SoOffer *o,atomic_int *flag)
     if(!*o->installed)return o->repair;
     int d=so_dir(root,"client",0);if(d<0)return SO_IO;
     SoClient c;Receipt r;
-    int rc=verify_dir(root,d,&c,SO_OFF,flag);
+    int rc=verify_files(root,d,&c,SO_OFF,flag,NULL,1);
     if(rc==SO_VERIFY||rc==SO_IO){
         o->repair=1;rc=1;
         if(!receipt(root,d,&r)&&r.package.size&&
@@ -618,6 +639,15 @@ static int damage(int root,SoOffer *o,atomic_int *flag)
             o->package=r.package;
     }
     close(d);return rc;
+}
+/* A missing archive is identified by its version and exact CDN filename.
+ * A replacement in the same version is still eligible. */
+static int gone(int root,const SoPackage *p,int record)
+{
+    char name[64],file[128];
+    snprintf(name,sizeof(name),".gone-%s",p->version);
+    if(record)return so_atomic(root,name,p->file,sizeof(p->file))||fsync(root)?SO_IO:0;
+    return !exact(root,name,file,sizeof(file))&&!strncmp(file,p->file,sizeof(file));
 }
 int so_client_query(const char *parent,int action,SoOffer *out,atomic_int *flag)
 {
@@ -642,7 +672,7 @@ int so_client_query(const char *parent,int action,SoOffer *out,atomic_int *flag)
     if((action==SO_QUERY_MANUAL||action==SO_QUERY_FALLBACK)&&!bad){
         int check=damage(root,&o,flag);
         if(check<0){rc=check;goto done;}
-        if(check&&o.package.size){
+        if(check&&o.package.size&&!gone(root,&o.package,0)){
             o.required=o.modes?o.modes:SO_ONLINE;o.available=1;goto done;
         }
     }
@@ -675,7 +705,7 @@ int so_client_query(const char *parent,int action,SoOffer *out,atomic_int *flag)
     if((rc=latest(&o.package,flag)))goto done;
     uint64_t before=0,next=0;
     so_number(o.installed,&before);so_number(o.package.version,&next);
-    if(o.repair&&next<before){rc=SO_PACKAGE_GONE;goto done;}
+    if(o.repair&&(next<before||gone(root,&o.package,0))){rc=SO_PACKAGE_GONE;goto done;}
     if(next<=before&&!o.repair){
         if(action==SO_QUERY_MANUAL&&can_fallback){
             o.package=fallback;o.fallback=o.available=1;o.required=fault;
@@ -693,6 +723,10 @@ int so_client_query(const char *parent,int action,SoOffer *out,atomic_int *flag)
         }
     }else if(o.repair||action==SO_QUERY_MANUAL||strcmp(p.skip,o.package.version))o.available=1;
 done:
+    if(o.available&&failed_start(root,o.package.version,0)>0){
+        if(action==SO_QUERY_START)o.available=0;
+        else o.failed_before=1;
+    }
     /* The manifest is all we have before consent. Identify reviewed
      * packages by the archive digest, never by a version label alone. */
     o.untested=o.available&&(strcmp(o.package.version,fallback.version)||strcmp(o.package.sha,fallback.sha))&&
@@ -763,7 +797,8 @@ int so_client_apply(const char *parent,const char *hosts,const SoOffer *offer,at
     partial=1;
     snprintf(path,sizeof(path),"/%s",p.file);
     rc=so_range(CLIENT_CDN,path,p.size,fd,flag,progress,ctx);
-    if(rc==STEAM_IO_NOT_FOUND)rc=SO_PACKAGE_GONE;
+    if(rc==STEAM_IO_NOT_FOUND)
+        rc=offer->repair&&gone(root,&p,1)?SO_IO:SO_PACKAGE_GONE;
     if(rc)goto done;
     if(fsync(fd)){rc=SO_IO;goto done;}
     if((rc=so_hash_cancel(root,part,digest,flag)))goto done;
@@ -787,12 +822,18 @@ int so_client_apply(const char *parent,const char *hosts,const SoOffer *offer,at
     if(rc==SO_UNSUPPORTED)rc=rejected(root,&p,3u&~r.modes,!current);
     if(rc)goto done;
     unsigned left=4096;
-    if((rc=verify_files(root,stage,out,SO_OFF,flag,&r))||(rc=sync_dirs(stage,16,&left,flag)))goto done;
+    if((rc=verify_files(root,stage,out,SO_OFF,flag,&r,0))||(rc=sync_dirs(stage,16,&left,flag)))goto done;
     rc=SO_IO;
     if(fsync(root))goto done;
     if(commit)commit();
     if(so_stop(flag)){rc=SO_CANCEL;goto done;}
-    if(exclusive&&exclusive(1)){rc=SO_CONFLICT;goto done;}
+    /* The normalized archive is no longer resumable. Give short game
+     * bookkeeping operations up to two seconds to release the swap lock. */
+    for(unsigned tries=0;exclusive&&exclusive(1);tries++){
+        if(tries==20){rc=SO_CONFLICT;goto done;}
+        if(so_stop(flag)){rc=SO_CANCEL;goto done;}
+        struct timespec delay={0,100000000};nanosleep(&delay,NULL);
+    }
     SoOffer latest_install={0};struct stat now;
     int old=owned(root,BACKUP),discard=current&&(failed||repair||old>0);
     const char *aside=discard?DISPLACED:BACKUP;
@@ -828,9 +869,8 @@ done:
  * restartably, after authenticating the Valve files with that original root. */
 static int migrate(int root,int d,const char *hosts,atomic_int *flag)
 {
-    SoClient c;Receipt r={0};struct stat st;
-    if(marker(d,&c)||strcmp(c.version,SHC_BUILD)||!fstatat(root,".receipt-" SHC_BUILD,&st,AT_SYMLINK_NOFOLLOW)||errno!=ENOENT)
-        return SO_VERIFY;
+    SoClient c;Receipt r={0};
+    if(!legacy(root,d,&c))return SO_VERIFY;
     strcpy(r.seal,FILES_SHA);
     int rc=inventory(d,-1,0,&r.files,SO_OFF,flag,r.seal);if(rc)return rc;
     strcpy(r.files.version,c.version);
@@ -843,14 +883,10 @@ static int migrate(int root,int d,const char *hosts,atomic_int *flag)
     r.package=fallback;
     rc=seal_files(d,&r,3,flag);return rc?rc:save_receipt(root,&r);
 }
-/* A launcher upgrade may change its own helpers without changing the
- * Valve client. Replace only the previous packaged binaries, atomically. */
+/* Only these app-owned files can be refreshed from the verified package.
+ * The old file must be regular and private. Never load it on a mismatch. */
 static int refresh_hosts(int d,const char *hosts,atomic_int *flag)
 {
-    static const char *const previous[]={
-        "fa6f7cb7953e6f635f9e5be51345a457d93a2b38e8a3ca982333021c80adf813",
-        "dbd11dfd3cf941de475a369736c16d32dade3903fd071126ddb03a5e7506eddb"
-    };
     for(unsigned i=0;i<2;++i){
         /* The first table format had byte indices and only two known ABIs.
          * Reconstruct those records locally before installing a newer host. */
@@ -862,7 +898,7 @@ static int refresh_hosts(int d,const char *hosts,atomic_int *flag)
         }
         char hash[65];int rc=so_hash_cancel(d,host_name[i],hash,flag);
         if(rc)return rc;
-        if(strcmp(hash,previous[i])&&strcmp(hash,previous_host[i]))continue;
+        if(!strcmp(hash,host_sha[i]))continue;
         int src=so_root(hosts);if(src<0)return SO_IO;
         rc=copy_host(src,d,i);close(src);if(rc)return rc;
     }

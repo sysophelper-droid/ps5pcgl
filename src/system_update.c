@@ -321,6 +321,7 @@ static void valve_job(int cmd)
         o.available=0;valve_manual=0;
         if(!rc){strcpy(o.installed,client.version);notice=UI_NOTICE_VALVE_DONE;}
         else if(rc==SO_FALLBACK)rc=so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel_flag);
+        else if(rc==SO_PACKAGE_GONE&&o.repair)rc=so_client_query(root,SO_QUERY_MANUAL,&o,&cancel_flag);
     }else{
         int action=cmd==UI_SYS_CMD_VALVE_AUTO?SO_QUERY_START:cmd==UI_SYS_CMD_VALVE_LOCAL?SO_QUERY_LOCAL:
                    cmd==UI_SYS_CMD_VALVE_CHECK?SO_QUERY_MANUAL:cmd==UI_SYS_CMD_VALVE_TOGGLE?SO_TOGGLE:
@@ -344,7 +345,7 @@ static void valve_job(int cmd)
     valve_offer=o;
     pthread_mutex_lock(&lock);
     UiValveUpdate *v=&state.valve;
-    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;v->untested=o.untested;v->repair=o.repair;
+    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;v->untested=o.untested;v->repair=o.repair;v->failed_before=o.failed_before;
     copy_text(v->installed,sizeof(v->installed),o.installed);
     copy_text(v->version,sizeof(v->version),o.package.version);
     v->size=o.package.size;v->done=0;

@@ -18,7 +18,7 @@
 #define CHECK(cond, code) do { if (!(cond)) { fprintf(stderr, "check failed line %d: %s\n", __LINE__, #cond); return code; } } while (0)
 
 /* ---- fakes ---- */
-static atomic_int valve_gate,valve_calls,valve_error,valve_busy,valve_result;
+static atomic_int valve_gate,valve_calls,valve_error,valve_busy,valve_result,repair_gone;
 int game_online_exclusive(int acquire){return atomic_exchange(&valve_busy,acquire);}
 int online_parent(char *path,size_t cap,int create){(void)create;snprintf(path,cap,"private");return 0;}
 int app_paths_app0(char *out,size_t cap){snprintf(out,cap,"pkg");return 0;}
@@ -26,6 +26,9 @@ int so_client_query(const char *root,int action,SoOffer *o,atomic_int *stop)
 {
     (void)root;(void)stop;atomic_fetch_add(&valve_calls,1);
     *o=(SoOffer){.installed="1",.package={.version="2",.size=100},.untested=1,.available=action==SO_QUERY_MANUAL||action==SO_QUERY_START};
+    if(action==SO_QUERY_MANUAL&&atomic_load(&repair_gone)){
+        strcpy(o->package.version,"3");o->repair=o->failed_before=1;
+    }
     if(action==SO_QUERY_LOCAL){
         int result=atomic_exchange(&valve_result,0);
         o->restored=result==1;o->load_failed=result==3;
@@ -37,6 +40,7 @@ int so_client_apply(const char *root,const char *hosts,const SoOffer *o,atomic_i
                     void (*commit)(void),SoClient *result)
 {
     if(strcmp(root,"private")||strcmp(hosts,"pkg/steam-online")||strcmp(o->package.version,"2"))return SO_IO;
+    if(o->repair){atomic_store(&repair_gone,1);return SO_PACKAGE_GONE;}
     if(!o->exclusive||o->exclusive(1))return SO_CONFLICT;
     o->exclusive(0);
     cb(ctx,50,100);
@@ -479,6 +483,10 @@ int main(void)
     atomic_store(&valve_result,4);CHECK(!system_update_command(UI_SYS_CMD_VALVE_LOCAL),155);
     s=wait_idle();CHECK(s.valve.repair&&s.valve.available&&
         system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_SKIP,s.valve.seq))<0,156);
+    uint32_t previous_offer=s.valve.seq;
+    CHECK(!system_update_command(UI_VALVE_DECISION(UI_SYS_CMD_VALVE_INSTALL,previous_offer)),157);
+    s=wait_idle();CHECK(s.valve.repair&&s.valve.available&&s.valve.failed_before&&
+        s.valve.seq!=previous_offer&&!strcmp(s.valve.version,"3")&&!strcmp(s.valve.installed,"1"),158);
     system_update_reset_for_test();
     printf("{\"system_update\":true}\n");
     return 0;

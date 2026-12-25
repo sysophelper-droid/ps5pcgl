@@ -23,11 +23,11 @@ Okno pokazuje obie wersje i rozmiar pobierania. **Zainstaluj** rozpoczyna pobier
 
 Okno ostrzega, gdy danej wersji jeszcze nie sprawdzono z aplikacją. Zostaw miejsce na archiwum i obie wersje klienta. Kopia zapasowa zajmuje zwykle około 150 MB. Launcher zachowuje ją do potwierdzenia działania wszystkich wcześniej obsługiwanych trybów lub do trzeciego udanego startu, zależnie od tego, co nastąpi wcześniej.
 
-Jeśli klient się nie załaduje lub nie przejdzie kontroli zgodności, launcher przywróci poprzednią wersję. Przywracanie uruchamia się także po dwóch przerwanych startach przed zakończeniem kontroli. Błędy połączenia i logowania nie liczą się do tego limitu. Po przywróceniu wersji uruchom raz z biblioteki każdą grę z zapamiętanym logowaniem z kafelka PS5.
+Jeśli klient się nie załaduje lub nie przejdzie kontroli zgodności, launcher przywróci poprzednią wersję. Przywracanie uruchamia się też po dwóch przerwanych startach albo trzech kolejnych nieudanych próbach otwarcia sesji w jednym trybie przed logowaniem. Błędy połączenia i logowania się nie liczą. Przy starcie aplikacja nie zaproponuje ponownie wersji, która nie ruszyła, dopóki nie zmieni się aplikacja lub jej pomocniki. Ręczne sprawdzanie pozwala ponowić próbę i przypomina o nieudanym starcie. Po przywróceniu wersji uruchom raz z biblioteki każdą grę z zapamiętanym logowaniem z kafelka PS5.
 
 Jeśli nie ma poprzedniej wersji lub klient obsługuje tylko jeden z trybów (zwykły online albo CEG), możesz wybrać sprawdzoną wersję **1792618285**, o ile Valve nadal ją udostępnia. Po aktualizacji aplikacji lub pomocnika launcher ponownie sprawdzi brakujący tryb przy najbliższym starcie online.
 
-Jeśli plików brakuje lub są uszkodzone, wybierz **Napraw** w oknie albo **Ustawienia → Aplikacja → Sprawdź teraz klienta Valve**. Launcher pobierze czystą kopię zainstalowanej wersji lub najnowszy dostępny pakiet. Możesz anulować naprawę do chwili przełączenia wersji.
+Jeśli plików brakuje lub są uszkodzone, wybierz **Napraw** w oknie albo **Ustawienia → Aplikacja → Sprawdź teraz klienta Valve**. Launcher odświeża własne pomocniki lokalnie. Podczas naprawy pobierze czystą kopię zainstalowanego klienta. Jeśli Valve wycofało pakiet, launcher sprawdzi najnowszą wersję i ponownie zapyta przed jej pobraniem. Możesz anulować naprawę do chwili przełączenia wersji.
 
 ## Logowanie z kafelka PS5
 

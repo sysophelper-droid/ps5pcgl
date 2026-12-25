@@ -2896,6 +2896,7 @@ valve.check = Check the Valve client now
 valve.cancel = Cancel Valve client installation
 valve.none = Not installed
 valve.skip = Skip this version
+valve.retry_offer = Version {version} failed to start. Try again?
 valve.offer = Install Valve client {version}?
 valve.size = Installed version: {current} · Download: {size}
 valve.help = Startup checks only look for updates to an installed client. You decide when to download. A manual check also shows skipped versions.
