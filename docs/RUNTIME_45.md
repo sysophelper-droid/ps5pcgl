@@ -2,7 +2,7 @@
 
 [English version](en/RUNTIME_45.md)
 
-Zmiany względem [wersji .44](RUNTIME_44.md) dla aplikacji 1.5.0. Stan na 25 grudnia 2026 r. obejmuje źródła i testy hosta. Przypięcia wydania, budowa pakietu i próby na konsoli pozostają do wykonania.
+Zmiany względem [wersji .44](RUNTIME_44.md) dla aplikacji 1.5.0. Zbudowany 25 grudnia 2026 r., jeden przebieg bez porównania powtarzalności. Próby na konsoli pozostają do wykonania.
 
 ## 1. Umowa z aplikacją
 
@@ -30,3 +30,14 @@ Przed powrotem do .44 wyłącz zapamiętywanie i wybierz offline. Poniższe pole
 python3 scripts/runtime_deploy.py --host "$PS5_HOST" --dry-run --lock ".toolchain/runtime/package/0.2.0-ps5pcgl.44-in-title/UPSTREAM-0.2.0-ps5pcgl.44.json"
 python3 scripts/runtime_deploy.py --host "$PS5_HOST" --lock ".toolchain/runtime/package/0.2.0-ps5pcgl.44-in-title/UPSTREAM-0.2.0-ps5pcgl.44.json"
 ```
+
+## 4. Pakiet
+
+Względem .44 zmieniły się `ntdll.prx` i program tytułu. Szablon Windows ma te same pliki.
+
+| Plik | SHA-256 |
+|---|---|
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `c42946a0f262793b6527598fb8a352a6f77c100e39fbc8a2f66eb416816bbfad` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
+| `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
+| `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |

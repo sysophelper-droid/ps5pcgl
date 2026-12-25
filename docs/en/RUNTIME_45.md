@@ -2,7 +2,7 @@
 
 [Polska wersja](../RUNTIME_45.md)
 
-Changes from [version .44](RUNTIME_44.md) for app 1.5.0. The work as of 25 December 2026 covers sources and host tests. Release pins, package build and console checks remain pending.
+Changes from [version .44](RUNTIME_44.md) for app 1.5.0. Built on 25 December 2026 in one pass, without a reproducibility comparison. Console checks remain pending.
 
 ## 1. App contract
 
@@ -30,3 +30,14 @@ Before reverting to .44 disable saved sign-in and select offline. These commands
 python3 scripts/runtime_deploy.py --host "$PS5_HOST" --dry-run --lock ".toolchain/runtime/package/0.2.0-ps5pcgl.44-in-title/UPSTREAM-0.2.0-ps5pcgl.44.json"
 python3 scripts/runtime_deploy.py --host "$PS5_HOST" --lock ".toolchain/runtime/package/0.2.0-ps5pcgl.44-in-title/UPSTREAM-0.2.0-ps5pcgl.44.json"
 ```
+
+## 4. Package
+
+Compared with .44, `ntdll.prx` and the title program changed. The Windows template has the same files.
+
+| File | SHA-256 |
+|---|---|
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `c42946a0f262793b6527598fb8a352a6f77c100e39fbc8a2f66eb416816bbfad` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
+| `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
+| `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
