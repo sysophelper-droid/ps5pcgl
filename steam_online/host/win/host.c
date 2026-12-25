@@ -8,7 +8,7 @@
  * keeps the client's callbacks running. The game's own steam_api then finds a running Steam, as on a PC.
  *
  * It never starts the game, never changes Valve's files and never writes the token anywhere. Valve's client DLL is
- * used only when its SHA-256 matches both the reviewed engine identity and the handoff.
+ * used after verifying the handoff digest, reconstructing the method table and checking live interface types.
  *
  * Files, all in the game's bottle:
  *   C:\ps5pcgl\online-session.txt  read once, then deleted unless it says keep=1 (runtime/online_session.h); with
@@ -43,6 +43,7 @@ typedef uint16_t WCHAR;
 #define IMPORT __declspec(dllimport)
 
 IMPORT BOOL WINAPI CloseHandle(HANDLE);
+IMPORT BOOL WINAPI FlushFileBuffers(HANDLE);
 IMPORT HANDLE WINAPI CreateFileW(const WCHAR*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 IMPORT BOOL WINAPI DeleteFileW(const WCHAR*);
 IMPORT void WINAPI ExitProcess(unsigned);
@@ -164,6 +165,7 @@ static void LogValue(const char* text, uint64_t value) {
 static void Step(const char* text) { (void)text; }
 
 /* The file the title waits for: written once, when the game may start. */
+static void ClientResult(int ready);
 static void Ready(const char* status) {
   static int written;
   DWORD count = 0;
@@ -175,10 +177,11 @@ static void Ready(const char* status) {
     LogValue("ready: cannot write the file, error=", GetLastError());
     return;
   }
-  WriteFile(file, status, (DWORD)Length(status), &count, 0);
-  WriteFile(file, "\n", 1, &count, 0);
-  CloseHandle(file);
-  MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING);
+  DWORD n = (DWORD)Length(status);
+  int complete = WriteFile(file, status, n, &count, 0) && count == n &&
+                  WriteFile(file, "\n", 1, &count, 0) && count == 1 && FlushFileBuffers(file);
+  if (!CloseHandle(file) || !complete) return;
+  if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(1);
   {
     Line line = {{0}, 0};
     Put(&line, "ready: ");
@@ -405,7 +408,8 @@ static int ClientIsInstalled(const WCHAR* path, HANDLE* held) {
 
 static int CheckBeforeLogin(const WCHAR* path) {
   HANDLE check;
-  if (!SlotsValid() || !ReadSlots() || !ClientIsInstalled(path, &check)) return 0;
+  if (!SlotsValid() || !ReadSlots()) Incompatible();
+  if (!ClientIsInstalled(path, &check)) return 0;
   CloseHandle(check);
   return 1;
 }
@@ -514,7 +518,7 @@ enum {
   kUserAchievementStored = SHC_ACHIEVEMENT_STORED, /* 1103: an achievement saved on Steam, or its progress (shc.h) */
 };
 
-static void* Slot(void* object, int slot) { return (*(void***)object)[slot]; }
+
 #define CALL0(object, slot) ((void* (*)(void*))Slot((object), (slot)))((object))
 #define CALL1(object, slot, a) ((void* (*)(void*, void*))Slot((object), (slot)))((object), (void*)(a))
 #define CALL2(object, slot, a, b) ((void* (*)(void*, void*, void*))Slot((object), (slot)))((object), (void*)(a), (void*)(b))
@@ -581,8 +585,8 @@ typedef void* (*CreateInterface)(const char*, int*);
 static ShcLobbyWatch g_lobbies;
 static ShcLobbyCheck g_lobby_check; /* an invite that names no game (#1492) */
 static int g_game_started;     /* "ready" written: the title lets the game start */
-static void* g_engine;
-static int g_user_handle;
+
+
 static void* g_shared;              /* IClientSharedConnection */
 static uint32_t g_shared_connection; /* its handle, allocated once */
 
@@ -598,8 +602,7 @@ static void ShowOnline(const char* why) {
   uint8_t message[16];
   const size_t size = ShcChangeStatusMessage(Persona(), message, sizeof message);
   int sent = 0;
-  if (!g_shared && g_engine) {
-    g_shared = CALL2(g_engine, g_slots.index[kEngineGetSharedConnection], (intptr_t)g_user_handle, (intptr_t)g_pipe);
+  if (!g_shared_connection && g_shared) {
     if (g_shared) g_shared_connection = (uint32_t)(uintptr_t)CALL0(g_shared, g_slots.index[kSharedAllocate]);
   }
   if (g_shared && g_shared_connection && size)
@@ -1077,7 +1080,7 @@ static void HandleCallback(const CallbackMessage* message) {
 /* Valve's public interfaces on the host's own user and pipe: friends (names), matchmaking (invites) and user stats
  * (achievements' display names). Matchmaking only for a Play that asked for a join or invites, or a game whose Game
  * invites isn't Off; friends also for the online notice (notice=1); user stats for every game. */
-static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_handle) {
+static void OpenPublicInterfaces(CreateInterface create, int user_handle) {
   static const char* const kVersions[] = {"SteamClient023"};
   void* client = 0;
   void* utils;
@@ -1087,7 +1090,7 @@ static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_
   /* The host's pipe is the game's app too (not tracked as its process): the client then tells it when the account's
    * lobbies change (LobbyDataUpdate) and when the game saves an achievement (UserAchievementStored), which it doesn't
    * for a pipe without an app. */
-  utils = CALL1(engine, g_slots.index[kEngineGetUtils], (intptr_t)g_pipe);
+  utils = g_objects[SHC_UTILS];
   if (utils) {
     CALL2(utils, g_slots.index[kUtilsSetAppIDForCurrentPipe], (uintptr_t)g_session.app_id, (uintptr_t)0);
   } else {
@@ -1227,11 +1230,13 @@ void WINAPI Entry(void) {
   if (!ReadSession()) Fail("01");
   ShcLanguage(g_session.polish);
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll)) Fail("02");
-  if (!ReadSlots() || !ClientIsInstalled(client_path, &held)) {
+  if (!ReadSlots()) Incompatible();
+  if (!ClientIsInstalled(client_path, &held)) {
     ShcWipeSession(&g_session);
     Fail("03");
   }
 
+  if (!ResolveFile(client_path, 0)) Incompatible();
   SetEnvironment();
   WriteRegistry();
   SetCurrentDirectoryW(g_dir);
@@ -1246,22 +1251,19 @@ void WINAPI Entry(void) {
   g_get_callback = (BOOL (*)(int, CallbackMessage*, int*))GetProcAddress(client, "Steam_BGetCallback");
   g_free_callback = (void (*)(int))GetProcAddress(client, "Steam_FreeLastCallback");
   engine = create ? create("CLIENTENGINE_INTERFACE_VERSION005", &error) : 0;
-  if (!engine || !g_get_callback || !g_free_callback) {
+  if (!EngineOK(client, engine)) Incompatible();
+  if (!g_get_callback || !g_free_callback) {
     LogValue("client: no engine interface, error=", (uint64_t)(unsigned)error);
     ShcWipeSession(&g_session);
     Fail("05");
   }
   user_handle = (int)(intptr_t)CALL1(engine, g_slots.index[kEngineCreateGlobalUser], &g_pipe);
-  if (!user_handle || !g_pipe) {
-    ShcWipeSession(&g_session);
-    Fail("06");
-  }
-  g_user = CALL2(engine, g_slots.index[kEngineGetUser], (intptr_t)user_handle, (intptr_t)g_pipe);
-  g_friends = CALL2(engine, g_slots.index[kEngineGetFriends], (intptr_t)user_handle, (intptr_t)g_pipe);
-  if (!g_user) {
-    ShcWipeSession(&g_session);
-    Fail("07");
-  }
+  if (!user_handle || !g_pipe) Incompatible();
+  g_objects[SHC_USER] = g_user = CALL2(engine, g_slots.index[kEngineGetUser], (intptr_t)user_handle, (intptr_t)g_pipe);
+  g_objects[SHC_FRIENDS] = g_friends = CALL2(engine, g_slots.index[kEngineGetFriends], (intptr_t)user_handle, (intptr_t)g_pipe);
+  g_objects[SHC_UTILS] = CALL1(engine, g_slots.index[kEngineGetUtils], (intptr_t)g_pipe);
+  g_objects[SHC_SHARED] = g_shared = CALL2(engine, g_slots.index[kEngineGetSharedConnection], (intptr_t)user_handle, (intptr_t)g_pipe);
+  if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
   LogValue("client: global user pipe=", (uint64_t)(unsigned)g_pipe);
   Step("Steam: client loaded");
 
@@ -1271,6 +1273,7 @@ void WINAPI Entry(void) {
   if (g_session.keep && (int)(intptr_t)CALL1(g_user, g_slots.index[kUserHasCachedCredentials], g_session.account))
     cached = (int)(intptr_t)CALL2(g_user, g_slots.index[kUserSetAccountNameForCachedCredentialLogin], g_session.account, 0) != 0;
   if (!CheckBeforeLogin(client_path)) Fail("03");
+  if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
   if (!cached) CALL2(g_user, g_slots.index[kUserSetLoginToken], g_session.token, g_session.account);
   Log(cached ? "logon: with the client's saved sign-in" : "logon: with the session's token");
   Step("Steam: signing in");
@@ -1279,6 +1282,7 @@ void WINAPI Entry(void) {
   if (!logged_on && cached) {
     Log("logon: the saved sign-in did not work, trying the token");
     if (!CheckBeforeLogin(client_path)) Fail("03");
+    if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
     CALL2(g_user, g_slots.index[kUserSetLoginToken], g_session.token, g_session.account);
     CALL1(g_user, g_slots.index[kUserLogOn], (uintptr_t)g_session.steam_id);
     logged_on = WaitLoggedOn(started + SHC_LOGIN_MS);
@@ -1291,12 +1295,11 @@ void WINAPI Entry(void) {
   Log("logon: signed in");
   Step("Steam: signed in");
   if (g_friends) CALL1(g_friends, g_slots.index[kFriendsSetPersonaState], (intptr_t)Persona());
-  g_engine = engine;
-  g_user_handle = user_handle;
+
   ShowOnline("signed in");
   CALL1(g_user, g_slots.index[kUserSetLanguage], g_session.polish ? "polish" : "english");
   WriteRegistry();
-  OpenPublicInterfaces(create, engine, user_handle);
+  OpenPublicInterfaces(create, user_handle);
   if (g_session.app_id) {
     if (!g_apps) Fail("05");
     uint64_t deadline = GetTickCount64() + SHC_OWNED_MS;

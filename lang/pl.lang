@@ -3728,3 +3728,7 @@ valve.current = Klient Valve jest aktualny.
 valve.progress = Instalowanie klienta Valve
 valve.hide = Ukryj
 valve.verifying = Sprawdzanie pobranych plików…
+valve.untested = Tej wersji jeszcze nie sprawdzono z aplikacją, więc jeśli przy starcie okaże się niezgodna, przywrócimy poprzednią.
+valve.untested_first = Tej wersji jeszcze nie sprawdzono z aplikacją. Jeśli okaże się niezgodna, możesz wybrać ostatnią sprawdzoną wersję.
+valve.restored = Ten klient Valve jest niezgodny. Przywrócono poprzednią wersję.
+valve.incompatible = Ten klient Valve jest niezgodny. Sprawdź dostępne wersje w ustawieniach.

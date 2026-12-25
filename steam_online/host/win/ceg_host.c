@@ -45,6 +45,7 @@ typedef struct {
 } CRITICAL_SECTION;
 
 IMPORT BOOL WINAPI CloseHandle(HANDLE);
+IMPORT BOOL WINAPI FlushFileBuffers(HANDLE);
 IMPORT HANDLE WINAPI CreateEventW(void*, BOOL, BOOL, const WCHAR*);
 IMPORT HANDLE WINAPI CreateFileW(const WCHAR*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 IMPORT HANDLE WINAPI CreateSemaphoreW(void*, long, long, const WCHAR*);
@@ -177,6 +178,7 @@ static void LogValue(const char* s, uint64_t v) {
 
 static void Step(const char* text) { (void)text; }
 
+static void ClientResult(int ready);
 static void Ready(const char* status) {
   static int done;
   DWORD written = 0;
@@ -185,10 +187,11 @@ static void Ready(const char* status) {
   done = 1;
   file = CreateFileW(L"C:\\ps5pcgl\\steam-host.ready.tmp", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
   if (file != INVALID_HANDLE) {
-    WriteFile(file, status, (DWORD)Length(status), &written, 0);
-    WriteFile(file, "\n", 1, &written, 0);
-    CloseHandle(file);
-    MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING);
+    DWORD n = (DWORD)Length(status);
+    int complete = WriteFile(file, status, n, &written, 0) && written == n &&
+                    WriteFile(file, "\n", 1, &written, 0) && written == 1 && FlushFileBuffers(file);
+    if (!CloseHandle(file) || !complete) return;
+    if (MoveFileExW(L"C:\\ps5pcgl\\steam-host.ready.tmp", L"C:\\ps5pcgl\\steam-host.ready", MOVEFILE_REPLACE_EXISTING) && ShcTextEqual(status,"ok")) ClientResult(1);
   }
   {
     Line l = {{0}, 0};
@@ -557,7 +560,7 @@ static void (__cdecl* g_free_cb)(int);
 static int g_pipe;
 static ShcCegWait g_ceg_wait;
 
-static void* Slot(void* obj, int index) { return (*(void***)obj)[index]; }
+
 
 static void Pump(void) {
   CallbackMessage m;
@@ -616,7 +619,8 @@ void WINAPI Entry(void) {
 
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll) || !Join(service_path, 600, g_dir, L"\\" kServiceDll))
     Fail("02");
-  if (!ReadSlots() || !ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
+  if (!ReadSlots()) Incompatible();
+  if (!ShcClientAccepted(g_session.client_sha256, g_session.service_sha256, 1) ||
       !FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
       !FileMatchesSha256(service_path, g_session.service_sha256, &service_hold)) {
     if (client_hold != INVALID_HANDLE) CloseHandle(client_hold);
@@ -624,6 +628,7 @@ void WINAPI Entry(void) {
     Fail("03");
   }
 
+  if (!ResolveFile(client_path, 1) || !ResolveFile(service_path, 2)) Incompatible();
   SetEnvironment();
   WriteRegistry();
   SetCurrentDirectoryW(g_dir);
@@ -664,20 +669,19 @@ void WINAPI Entry(void) {
     g_get_cb = (BOOL (__cdecl*)(int, CallbackMessage*, int*))GetProcAddress(client, "Steam_BGetCallback");
     g_free_cb = (void (__cdecl*)(int))GetProcAddress(client, "Steam_FreeLastCallback");
     engine = create ? create("CLIENTENGINE_INTERFACE_VERSION005", &err) : 0;
-    if (!engine || !g_get_cb || !g_free_cb) {
+    if (!EngineOK(client, engine)) Incompatible();
+    if (!g_get_cb || !g_free_cb) {
       ShcWipeSession(&g_session);
       Fail("05");
     }
     user_handle = ((CreateGlobalFn)Slot(engine, g_slots.index[kEngineCreateGlobalUser]))(engine, &g_pipe);
-    if (!user_handle || !g_pipe) {
-      ShcWipeSession(&g_session);
-      Fail("06");
-    }
-    user = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetUser]))(engine, user_handle, g_pipe);
-    if (!user) {
-      ShcWipeSession(&g_session);
-      Fail("07");
-    }
+    if (!user_handle || !g_pipe) Incompatible();
+    typedef void* (__thiscall* GetUtilsFn)(void*, int);
+    g_objects[SHC_USER] = user = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetUser]))(engine, user_handle, g_pipe);
+    g_objects[SHC_FRIENDS] = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetFriends]))(engine, user_handle, g_pipe);
+    g_objects[SHC_UTILS] = ((GetUtilsFn)Slot(engine, g_slots.index[kEngineGetUtils]))(engine, g_pipe);
+    g_objects[SHC_SHARED] = ((GetIfaceFn)Slot(engine, g_slots.index[kEngineGetSharedConnection]))(engine, user_handle, g_pipe);
+    if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
   }
   LogValue("client: global user pipe=", (unsigned)g_pipe);
   Step("Steam: client loaded");
@@ -688,10 +692,12 @@ void WINAPI Entry(void) {
     typedef void (__thiscall* LogOnFn)(void*, uint64_t);
     typedef void (__thiscall* LogOffFn)(void*);
     HANDLE check = INVALID_HANDLE;
-    if (!SlotsValid() || !ReadSlots() || !FileMatchesSha256(client_path, g_session.client_sha256, &check)) Fail("03");
+    if (!SlotsValid() || !ReadSlots()) Incompatible();
+    if (!FileMatchesSha256(client_path, g_session.client_sha256, &check)) Fail("03");
     CloseHandle(check);
     if (!FileMatchesSha256(service_path, g_session.service_sha256, &check)) Fail("03");
     CloseHandle(check);
+    if (!InterfacesOK(user_handle, g_pipe)) Incompatible();
     ((SetTokenFn)Slot(user, g_slots.index[kUserSetLoginToken]))(user, g_session.token, g_session.account);
     Step("Steam: signing in");
     ((LogOnFn)Slot(user, g_slots.index[kUserLogOn]))(user, g_session.steam_id);

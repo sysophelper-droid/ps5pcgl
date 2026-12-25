@@ -132,7 +132,7 @@ enum { UI_NOTICE_NONE, UI_NOTICE_UNAVAILABLE, UI_NOTICE_FAVORITE_ADDED, UI_NOTIC
        UI_NOTICE_RUNTIME_READY,
        /* 1.4.3 review: ui-perf.bin unreadable - automatic cloud sync of games on Domyślnie paused */
        UI_NOTICE_CLOUD_PREFS_UNREADABLE,
-       UI_NOTICE_VALVE_DONE, UI_NOTICE_VALVE_UNSUPPORTED, UI_NOTICE_VALVE_FAILED, UI_NOTICE_VALVE_CURRENT,
+       UI_NOTICE_VALVE_DONE, UI_NOTICE_VALVE_UNSUPPORTED, UI_NOTICE_VALVE_RESTORED, UI_NOTICE_VALVE_INCOMPATIBLE, UI_NOTICE_VALVE_FAILED, UI_NOTICE_VALVE_CURRENT,
        UI_NOTICE_COUNT };
 /* Cloud service of a game's provider for labels ("Steam Cloud", Epic / GOG Cloud; catalogue text: UI thread only). */
 static inline const char *ui_cloud_name(uint32_t appid){unsigned p=GAME_ID_PROVIDER(appid);
@@ -373,7 +373,7 @@ enum { UI_SYS_CMD_STARTUP = 1, UI_SYS_CMD_CHECK, UI_SYS_CMD_INSTALL, UI_SYS_CMD_
  * offer by its 24-bit generation, never a version typed into a URL. */
 #define UI_VALVE_DECISION(cmd,seq) ((uint32_t)(cmd)|((uint32_t)(seq)<<8))
 typedef struct {
-    uint8_t enabled,off,available,fallback;
+    uint8_t enabled,off,available,fallback,untested;
     uint32_t seq,end_seq,notice;
     uint64_t size,done;
     char installed[24],version[24];

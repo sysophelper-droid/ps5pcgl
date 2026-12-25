@@ -253,6 +253,7 @@ static int clear_client(int d)
     int rc=clear_client_dir(d,"client");
     if(clear_client_dir(d,".client-prior"))rc=SO_IO;
     if(clear_client_dir(d,".client-trash"))rc=SO_IO;
+    if(clear_client_dir(d,".client-displaced"))rc=SO_IO;
     return rc;
 }
 static int different_account(int d,uint64_t owner)

@@ -2447,7 +2447,7 @@ static int theme_frames(void)
     }
     nav_back(&nav);
     model.system.feature=UI_FEATURE_READY;
-    model.system.valve=(UiValveUpdate){.enabled=1,.installed="1792618285",.version="1797911173",.size=70000000,.done=21000000};
+    model.system.valve=(UiValveUpdate){.enabled=1,.untested=1,.installed="1792618285",.version="1797911173",.size=70000000,.done=21000000};
     shell.settings_group=APP_GROUP_APP;nav_open(&nav,NAV_SETTINGS_GROUP);
     for(unsigned i=0;i<2*UI_THEME_COUNT;i++){
         (void)i18n_set_language(i<UI_THEME_COUNT?"pl":"en");
@@ -2455,6 +2455,7 @@ static int theme_frames(void)
         Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
         f=frame(10000+i*2000);if(check(&f,"Valve settings"))return 11;
         for(int k=0;k<3;k++){
+            model.system.valve.fallback=k==1;model.system.valve.untested=k==0;
             shell.confirm_kind=APP_CONFIRM_VALVE+k;nav_open(&nav,NAV_CONFIRM);nav_focus(&nav,k?1:2);
             f=frame(10500+i*2000+k*500);if(check(&f,"Valve client"))return 12;
             nav_back(&nav);

@@ -2029,7 +2029,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
         const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
         if(l->online_failure){
             unsigned stage=l->online_failure-1;
-            outcome=i18n_text(stage==8?I18N_VALVE_REFUSED:stage==1||stage==9?I18N_ONLINE_ACCOUNT_ERROR:stage==2?I18N_ONLINE_STORAGE_ERROR:
+            outcome=i18n_text(stage==7?I18N_VALVE_INCOMPATIBLE:stage==8?I18N_VALVE_REFUSED:stage==1||stage==9?I18N_ONLINE_ACCOUNT_ERROR:stage==2?I18N_ONLINE_STORAGE_ERROR:
                               stage==3?I18N_ONLINE_VERIFY_ERROR:stage==10?I18N_ONLINE_NETWORK_ERROR:
                               stage>=11?I18N_ONLINE_CEG_ERROR:I18N_ONLINE_HOST_ERROR);
         }

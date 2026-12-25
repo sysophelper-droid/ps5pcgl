@@ -21,7 +21,9 @@ CEG uses all five environment entries. Custom profile entries are skipped for th
 
 The window shows both versions and the download size. **Install** downloads the update. You can cancel until the final switch. **Later** closes the window. **Skip this version** suppresses automatic reminders for that release. Starting a game uses the installed client without updating it. If Steam refuses sign-in, use the check on the results screen. An older client is one possible cause.
 
-If the new client is unsupported, the launcher keeps the working one. It can try again when Valve or the launcher changes version. On a first installation you can choose the previously verified version **1792618285** if Valve still provides it. Standard Online and CEG need separate compatibility checks. After updating, start each game once from the library to renew a saved tile sign-in.
+The window warns you when a version has not yet been tried with this app. Allow enough space for both clients and the download. The launcher keeps the previous client until the new one starts successfully. If the compatibility check fails at launch, the launcher restores the previous client and remembers the rejected version for that mode. A connection or sign-in error does not trigger a rollback.
+
+On a first installation you can choose the previously verified version **1792618285** if Valve still provides it. Standard Online and CEG are checked separately. After switching versions, start each game once from the library to renew a saved tile sign-in.
 
 ## Signing in from PS5 Home
 

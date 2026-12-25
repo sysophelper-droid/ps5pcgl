@@ -39,7 +39,7 @@ const char *ui_notice_text(int notice)
         I18N_NOTICE_PRESET_IMPORTED_GAME, I18N_NOTICE_PRESET_EXISTS, I18N_NOTICE_PRESET_FULL, I18N_NOTICE_PRESET_FAILED, I18N_NOTICE_PRESET_DAMAGED,
         I18N_APP_UPDATE_NOTICE_AVAILABLE, I18N_RUNTIME_FETCH_NOTICE_INSTALLED, I18N_RUNTIME_FETCH_NOTICE_FAILED, I18N_APP_UPDATE_NOTICE_FAILED,
         I18N_APP_UPDATE_NOTICE_RESTART_REQUIRED, I18N_APP_UPDATE_NOTICE_CHANGED, I18N_RUNTIME_FETCH_NOTICE_READY,
-        I18N_NOTICE_CLOUD_PREFS_UNREADABLE, I18N_VALVE_DONE, I18N_ONLINE_UNSUPPORTED, I18N_VALVE_FAILED, I18N_VALVE_CURRENT};
+        I18N_NOTICE_CLOUD_PREFS_UNREADABLE, I18N_VALVE_DONE, I18N_ONLINE_UNSUPPORTED, I18N_VALVE_RESTORED, I18N_VALVE_INCOMPATIBLE, I18N_VALVE_FAILED, I18N_VALVE_CURRENT};
     _Static_assert(sizeof(texts) / sizeof(texts[0]) == UI_NOTICE_COUNT, "one text per notice");
     return notice > 0 && notice < UI_NOTICE_COUNT ? i18n_text(texts[notice]) : "";
 }
@@ -1478,7 +1478,9 @@ static void draw_system_confirm(UiCanvas *c, const UiFrameInput *in)
         app_shell_size_text(v->size, size);
         I18N_FORMAT(heading, sizeof(heading), I18N_VALVE_OFFER, I18N_ARG_STR("version", v->version));
         I18N_FORMAT(line, sizeof(line), I18N_VALVE_SIZE, I18N_ARG_STR("current", *v->installed ? v->installed : i18n_text(I18N_VALVE_NONE)), I18N_ARG_STR("size", size));
-        snprintf(body, sizeof(body), "%s", i18n_text(v->fallback ? I18N_ONLINE_FALLBACK : I18N_VALVE_BODY));
+        unsigned message = v->fallback ? I18N_ONLINE_FALLBACK : v->untested ?
+            (*v->installed ? I18N_VALVE_UNTESTED : I18N_VALVE_UNTESTED_FIRST) : I18N_VALVE_BODY;
+        snprintf(body, sizeof(body), "%s", i18n_text(message));
         no = I18N_APP_UPDATE_CONFIRM_RESTART_LATER; yes = I18N_APP_UPDATE_CONFIRM_INSTALL_BUTTON;
     } else if (work) {
         snprintf(heading, sizeof(heading), "%s", i18n_text(I18N_VALVE_PROGRESS));

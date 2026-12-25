@@ -51,6 +51,7 @@ int so_package_parse(SteamSlice manifest,SoPackage *);
 int so_client_install(const char *parent,const char *hosts,atomic_int *cancel,SoProgress,void *,SoClient *);
 int so_client_check(const char *parent,SoClient *);
 int so_client_recover(const char *parent);
+#define SO_LOCAL_ONLY 4u
 int so_client_ensure(const char *,const char *,unsigned,atomic_int *,SoProgress,void *,SoClient *);
 /* A check never downloads the archive. Keep the entire offer on the worker
  * until an explicit decision about that exact manifest. */
@@ -58,7 +59,7 @@ typedef struct {
     SoPackage package;
     char installed[24];
     unsigned modes,required;
-    int off,fallback,available;
+    int off,fallback,available,untested,restored,incompatible;
 } SoOffer;
 enum { SO_QUERY_LOCAL, SO_QUERY_START, SO_QUERY_MANUAL, SO_QUERY_FALLBACK, SO_TOGGLE, SO_SKIP };
 int so_client_query(const char *parent,int action,SoOffer *,atomic_int *);

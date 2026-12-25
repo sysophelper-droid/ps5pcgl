@@ -2907,3 +2907,7 @@ valve.current = The Valve client is up to date.
 valve.progress = Installing the Valve client
 valve.hide = Hide
 valve.verifying = Checking the downloaded files…
+valve.untested = This version has not been tried with this app yet, so the previous version will be restored if the compatibility check fails at launch.
+valve.untested_first = This version has not been tried with this app yet. If it is incompatible, you can choose the last verified version.
+valve.restored = This Valve client is incompatible. The previous version has been restored.
+valve.incompatible = This Valve client is incompatible. Check for another version in Settings.

@@ -32,3 +32,8 @@ EXPORTS
   VirtualProtect@16
   WaitForSingleObject@8
   WriteFile@20
+  VirtualQuery@12
+  GetFileSize@8
+  VirtualFree@12
+  ReadProcessMemory@20
+  FlushFileBuffers@4

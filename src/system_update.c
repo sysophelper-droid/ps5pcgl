@@ -331,12 +331,14 @@ static void valve_job(int cmd)
         }
         if(!rc&&action==SO_QUERY_MANUAL&&!o.available)notice=UI_NOTICE_VALVE_CURRENT;
     }
+    if(!rc&&o.restored)notice=UI_NOTICE_VALVE_RESTORED;
+    if(!rc&&o.incompatible)notice=UI_NOTICE_VALVE_INCOMPATIBLE;
     if(rc&&!silent)notice=rc==SO_UNSUPPORTED?UI_NOTICE_VALVE_UNSUPPORTED:
         rc==SO_CANCEL?UI_NOTICE_CANCELLED:rc==SO_CONFLICT?UI_NOTICE_BUSY:UI_NOTICE_VALVE_FAILED;
     valve_offer=o;
     pthread_mutex_lock(&lock);
     UiValveUpdate *v=&state.valve;
-    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;
+    v->off=o.off;v->available=!rc&&o.available;v->fallback=o.fallback;v->untested=o.untested;
     copy_text(v->installed,sizeof(v->installed),o.installed);
     copy_text(v->version,sizeof(v->version),o.package.version);
     v->size=o.package.size;v->done=0;

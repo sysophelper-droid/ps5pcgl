@@ -1570,6 +1570,7 @@ static void system_poll(UiBridge *b)
     /* Never while a game is being started (its launch jobs refuse to run beside a system job). */
     if(y->valve.end_seq!=b->valve_seen){
         b->valve_seen=y->valve.end_seq;notice(b,y->valve.notice);
+        if(y->valve.notice==UI_NOTICE_VALVE_INCOMPATIBLE||y->valve.notice==UI_NOTICE_VALVE_RESTORED)b->valve_started=1;
     }
     int idle = !y->busy && !launch_running(m) && !m->steam_panel.busy && !y->restart_requested;
     /* Populate Settings without waiting for the app's network check. A

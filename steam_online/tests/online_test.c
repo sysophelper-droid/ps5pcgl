@@ -12,6 +12,7 @@
 #include "fs_shim.h"
 #include "release_fetch.h"
 #include "host/core/client_build.h"
+#include "host/core/client_pe.h"
 #include <sys/wait.h>
 #include <time.h>
 
@@ -25,6 +26,8 @@ static SoPackage parsed;
 static const char *manifest;
 static unsigned manifest_calls;
 static const char *package,*depot_file="depot";
+static uint64_t client_space;
+static int deny_space;
 static int synthetic,space_error,chunk_reads,interrupted,deny_depot;
 static uint64_t first_range=UINT64_MAX;
 static int denied,fault,requests,changes,notifications,http_status;
@@ -50,6 +53,7 @@ int steam_native_keepalive(SteamNative *s){return steam_native_ready(s);}
 int steam_native_owns_app(SteamNative *s,uint32_t app){return !denied&&s==&session&&app==APP;}
 int fake_space(const char *path,uint64_t need)
 {
+    if(need>=(512u<<20)){client_space=need;if(deny_space)return RELEASE_FETCH_E_SPACE;}
     if(space_error&&need==544)return space_error;
     return release_fetch_space(path,need);
 }
@@ -320,6 +324,7 @@ static void item( SteamWriter *w,uint64_t id,uint64_t gid,int legacy)
 }
 /* Each child stops immediately after mutation N, without unwinding C cleanup.
  * The next call in the parent sees exactly the files left by the child. */
+static void client_result(const char *,const SoClient *,char);
 enum Operation { REPLACE, ADD, UPDATE, REMOVE, FAILED_TRANSFER, EXPORT };
 static unsigned sweep(enum Operation op,const char *parent,const char *hosts,SoWorkshop *job,SoSubscriptions *l)
 {
@@ -354,6 +359,11 @@ static unsigned sweep(enum Operation op,const char *parent,const char *hosts,SoW
             assert(!strcmp(client.version,offer.installed)||!strcmp(client.version,offer.package.version));
             assert(!so_client_install(parent,hosts,&cancel,NULL,NULL,&client));
             assert(!so_client_check(parent,&client));
+            if(!strcmp(client.version,offer.package.version)){
+                assert(!access("online/.client-prior",F_OK));
+                client_result(parent,&client,'A');
+                assert(!so_client_recover(parent));
+            }
             assert(access("online/.client-prior",F_OK)&&access("online/.client-trash",F_OK)&&access("online/.client-stage",F_OK));
         }else if(op==EXPORT){
             /* Remove immediately, without an intervening repair export. */
@@ -475,6 +485,13 @@ static void check_workshop(const char *base)
     assert(so_workshop_list(&job,entries,4,&count)==SO_CONFLICT&&!access(ITEM SO_WS_STAGE "/manual",F_OK));
 }
 
+static void client_result(const char *root,const SoClient *c,char result)
+{
+    char path[512],rec[66];
+    snprintf(path,sizeof(path),"%s/client/.client-result",root);
+    snprintf(rec,sizeof(rec),"%c%s",result,result=='a'||result=='A'?c->dll64:c->dll32);
+    put(path,rec);
+}
 static void malformed(void)
 {
     SoPackage p;
@@ -503,7 +520,13 @@ static void pe_tests(const SoClient *c,const char *parent)
         unsigned char *p;size_t n;file(paths[i],0,64u<<20,&p,&n);
         ShcSlots t={0};assert(!so_pe_read(p,n,i,&t));
         if(i<2){
-            unsigned char known[]={2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,181};
+            Image im;ShcGate gate;
+            assert(ShcResolve(&im,p,n,i,&t));
+            uint64_t v[]={im.engine,table(&im,".?AVIClientUserMap@@"),table(&im,".?AVIClientFriendsMap@@"),
+                table(&im,".?AVIClientUtilsMap@@"),table(&im,".?AVIClientSharedConnectionMap@@")};
+            for(unsigned k=0;k<SHC_OBJECTS;k++)v[k]+=im.base;
+            assert(ShcBeforeLogin(&im,&t,v,1,1,&gate));
+            uint16_t known[]={2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,181};
             if(!strcmp(c->version,"1797911173"))known[kOwnershipProbe]=182;
             assert(sizeof(known)==sizeof(t.index)&&!memcmp(t.index,known,sizeof(known)));
             strcpy(t.client,i?c->dll32:c->dll64);if(i)strcpy(t.service,c->service);
@@ -528,11 +551,10 @@ static void pe_tests(const SoClient *c,const char *parent)
             assert(count&&so_pe_read(p,n,i,&t)==SO_UNSUPPORTED);
             while(count)p[pos[--count]]^=1;
         }
-        /* A readable PE with every method intact but a different digest
-         * still has no reviewed identity. The other host remains eligible. */
+        /* New digest and unchanged ABI: eligible, pending the live object gate. */
         int root=so_root(parent),dir=so_dir(root,"client",0);assert(dir>=0);
         FILE *f=fopen(paths[i],"ab");assert(f&&fputc(1,f)!=EOF&&!fclose(f));
-        assert(so_resolve(dir,i!=0,&t,&cancel)==SO_UNSUPPORTED);
+        assert(!so_resolve(dir,i!=0,&t,&cancel));
         assert(!so_resolve(dir,i==0,&t,&cancel));
         assert(!truncate(paths[i],(off_t)n));test_close(dir);test_close(root);
         memory_free(p);
@@ -565,13 +587,91 @@ static void unsupported_tests(const char *base,const char *hosts)
     assert(so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)==SO_UNSUPPORTED&&!o.available);
     /* A new launcher may know this ABI. */
     FILE *f=fopen("fallback/.client-policy","r+b");assert(f&&fputc('X',f)!=EOF&&!fclose(f));
-    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&o.available);
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&o.available&&o.untested);
     assert(!so_client_query(root,SO_SKIP,&o,&cancel)&&!o.available);
     f=fopen("fallback/.client-policy","r+b");assert(f&&fputc('X',f)!=EOF&&!fclose(f));
     assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available);
     memcpy(v,"1900000000",10);put(manifest,(char *)data);
     assert(!so_client_query(root,SO_QUERY_MANUAL,&o,&cancel)&&o.available);
+    /* The helper can still veto a statically acceptable first install.
+     * Permit the exact fallback only and keep the other mode eligible. */
+    snprintf(root,sizeof(root),"%s/first",base);assert(!mkdir(root,0700));
+    assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c));
+    client_result(root,&c,'a');assert(!so_client_recover(root));
+    assert(so_client_verify(root,&c,SO_ONLINE,NULL)==SO_UNSUPPORTED);
+    assert(!so_client_verify(root,&c,SO_CEG,NULL));
+    assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.fallback&&o.available&&o.incompatible);
+    SoOffer fake=o;fake.package.sha[0]^=1;
+    assert(so_client_apply(root,hosts,&fake,&cancel,NULL,NULL,NULL,&c)!=0);
+    fake=o;fake.fallback=0;
+    assert(so_client_apply(root,hosts,&fake,&cancel,NULL,NULL,NULL,&c)==SO_CONFLICT);
+    assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c)&&!strcmp(c.version,SHC_BUILD));
+    assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&!o.available);
+    assert(!so_client_query(root,SO_QUERY_START,&o,&cancel)&&!o.available);
+    client_result(root,&c,'a');assert(!so_client_recover(root));
+    assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&!o.available&&o.incompatible);
     memory_free(data);manifest=saved;first_range=UINT64_MAX;
+}
+static void trials(const char *base,const char *hosts)
+{
+    /* Re-run every prefix of the success, rollback and first-rescue transactions.
+     * A child _exit never executes the normal unwinding code. */
+    unsigned cuts=0;
+    for(unsigned op=0;op<4;op++)for(unsigned step=1;step<220;step++){
+        char root[360],prior[420];snprintf(root,sizeof(root),"%s/trial-%u-%u",base,op,step);
+        snprintf(prior,sizeof(prior),"%s/.client-prior",root);
+        assert(!mkdir(root,0700));SoClient c;SoOffer o={.package=parsed,.available=1,.required=3};
+        if(op<2){
+            assert(!so_client_install(root,hosts,&cancel,NULL,NULL,&c));
+            strcpy(o.installed,c.version);
+        }
+        strcpy(o.package.version,"1900000000");
+        assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
+        if(op<2)assert(!access(prior,F_OK));
+        client_result(root,&c,op==0?'A':op==1?'b':'a');
+        if(op==3){
+            assert(!so_client_recover(root));
+            assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.fallback);
+        }
+        pid_t child=fork();assert(child>=0);
+        if(!child){
+            cut_after=step;
+            if(op==3)assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
+            else assert(!so_client_recover(root));
+            _exit(0);
+        }
+        int status;assert(waitpid(child,&status,0)==child&&WIFEXITED(status));
+        assert(WEXITSTATUS(status)==0||WEXITSTATUS(status)==77);
+        assert(!so_client_recover(root)&&!so_client_recover(root));
+        assert(!so_client_check(root,&c)&&access(prior,F_OK));
+        if(op==0)assert(!strcmp(c.version,"1900000000"));
+        if(op==1){
+            assert(!strcmp(c.version,SHC_BUILD));
+            assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.restored);
+            assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&!o.restored);
+        }
+        if(op==2)assert(!so_client_query(root,SO_QUERY_LOCAL,&o,&cancel)&&o.fallback);
+        if(op==3&&strcmp(c.version,SHC_BUILD)){
+            assert(!so_client_query(root,SO_QUERY_FALLBACK,&o,&cancel)&&o.fallback);
+            assert(!so_client_apply(root,hosts,&o,&cancel,NULL,NULL,NULL,&c));
+            assert(!strcmp(c.version,SHC_BUILD));
+        }
+        if(!WEXITSTATUS(status)){assert(step>2);cuts+=step-1;break;}
+        assert(step<219);
+    }
+    printf("Recovered %u trial mutations (%s)\n",cuts,tracked?"tracked":"native");
+    char root[360],zip[420],list[420];struct stat st;
+    snprintf(root,sizeof(root),"%s/large",base);assert(!mkdir(root,0700));
+    snprintf(zip,sizeof(zip),"%s/synthetic/large.zip",hosts);
+    snprintf(list,sizeof(list),"%s/client/.ps5pcgl-files",root);
+    SoOffer big={.package=parsed,.available=1,.required=3};SoClient c;
+    unsigned char *bytes;size_t n;file(zip,0,1u<<20,&bytes,&n);
+    unsigned char hash[32];runtime_sha256(bytes,n,hash);runtime_sha256_hex(hash,big.package.sha);
+    memory_free(bytes);big.package.size=n;
+    const char *save=package;package=zip;
+    assert(!so_client_apply(root,hosts,&big,&cancel,NULL,NULL,NULL,&c)&&!so_client_check(root,&c));
+    assert(!stat(list,&st)&&st.st_size>8192);
+    package=save;first_range=UINT64_MAX;
 }
 int main(int argc,char **argv)
 {
@@ -583,7 +683,7 @@ int main(int argc,char **argv)
     unsigned char *vdf;size_t bytes;
     file(manifest,0,1u<<20,&vdf,&bytes);
     assert(!so_package_parse((SteamSlice){vdf,bytes},&parsed));memory_free(vdf);
-    malformed();if(synthetic)unsupported_tests(argv[1],argv[2]);
+    malformed();if(synthetic){unsupported_tests(argv[1],argv[2]);trials(argv[1],argv[2]);}
     SoOffer offer={0};
     unsigned initial=manifest_calls;
     assert(!so_client_query(parent,SO_QUERY_START,&offer,&cancel)&&manifest_calls==initial&&!offer.off);
@@ -623,6 +723,9 @@ int main(int argc,char **argv)
     assert(!so_client_check(parent,&client));
     assert(!strcmp(client.version,parsed.version));
     if(!synthetic&&!tracked)pe_tests(&client,parent);
+    /* Existing receipt, byte-sized indices from the previous launcher. */
+    assert(!truncate("online/client/.slots64",130+kSlotCount));
+    assert(!so_client_ensure(parent,argv[2],SO_ONLINE|SO_LOCAL_ONLY,&cancel,NULL,NULL,&client));
     unsigned before=manifest_calls;
     if(synthetic){
         assert(!unlink("online/.receipt-" SHC_BUILD)&&!unlink("online/client/.slots64"));
@@ -641,6 +744,7 @@ int main(int argc,char **argv)
     if(argc==9){
         manifest=argv[7];package=argv[8];first_range=UINT64_MAX;
         assert(!so_client_query(parent,SO_QUERY_MANUAL,&offer,&cancel)&&offer.available&&first_range==UINT64_MAX);
+        assert(!offer.untested);
         assert(!strcmp(offer.installed,SHC_BUILD)&&!strcmp(offer.package.version,"1797911173"));
         assert(!so_client_query(parent,SO_SKIP,&offer,&cancel)&&!offer.available);
         assert(!so_client_query(parent,SO_QUERY_MANUAL,&offer,&cancel)&&offer.available&&first_range==UINT64_MAX);
@@ -653,13 +757,20 @@ int main(int argc,char **argv)
     if(synthetic){
         offer=(SoOffer){.available=1,.required=3,.package=parsed};
         strcpy(offer.installed,client.version);strcpy(offer.package.version,"1899999999");
-        unsupported=2;
+        deny_space=1;client_space=0;
+        assert(so_client_apply(parent,argv[2],&offer,&cancel,NULL,NULL,NULL,&client)==SO_IO);
+        assert(client_space>=parsed.size+(512u<<20)&&!so_client_check(parent,&client));
+        deny_space=0;unsupported=2;
         assert(so_client_apply(parent,argv[2],&offer,&cancel,NULL,NULL,NULL,&client)==SO_UNSUPPORTED);
         assert(!so_client_check(parent,&client)&&!strcmp(client.version,SHC_BUILD));
         unsupported=0;
     }
     if(!synthetic){
         assert(ShcClientAccepted(client.dll64,NULL,0)&&ShcClientAccepted(client.dll32,client.service,1));
+    }
+    if(argc==9){
+        assert(!access("online/.client-prior",F_OK));
+        client_result(parent,&client,'A');assert(!so_client_recover(parent)&&access("online/.client-prior",F_OK));
     }
     if(synthetic)power_cuts(argv[1],parent,argv[2]);
     check_launch(argv[1],parent);

@@ -63,6 +63,9 @@ def fixture_client():
     with zipfile.ZipFile(tree/'client.zip','w') as z:
         for name,value in entries.items():
             z.writestr(zipfile.ZipInfo(name),value,compress_type=zipfile.ZIP_DEFLATED if name.endswith('.dll') else zipfile.ZIP_STORED)
+    with zipfile.ZipFile(tree/'large.zip','w') as z:
+        for name,value in entries.items():z.writestr(name,value)
+        for i in range(240):z.writestr(f'bin/additional-{i}.dll',b'fixture')
     data=(tree/'client.zip').read_bytes()
     sha=lambda b:hashlib.sha256(b).hexdigest()
     files=''.join(sha(value)+' '+name+'\n' for name,value in entries.items() if value and value!=b'omit')
@@ -111,6 +114,10 @@ def hosts():
         code=(SO/'host/win'/filename).read_text()
         assert code.index('ShcClientAccepted(')<code.index(' = LoadLibraryW(')<code.index('kUserSetLoginToken')
         assert code.index('!ReadSlots()')<code.index(' = LoadLibraryW(')
+        assert code.index('ResolveFile(client_path')<code.index(' = LoadLibraryW(')<code.index('EngineOK(')<code.index('kEngineCreateGlobalUser')
+        assert code.index('kEngineGetSharedConnection')<code.index('InterfacesOK(')<code.index('kUserSetLoginToken')
+        ready=code.split('static void Ready(',1)[1].split('static void Fail(',1)[0]
+        assert ready.index('FlushFileBuffers(file)')<ready.index('MoveFileExW')<ready.index('ClientResult(1)')
         assert 'ShcSessionAccepted(' in code
         assert code.count('!CheckBeforeLogin(client_path)')==2 if filename=='host.c' else '!SlotsValid() || !ReadSlots()' in code
         assert all(re.fullmatch(r'"(0[1-9]|1[0-3])"',arg) for arg in re.findall(r'\bFail\((.*?)\);',code))
@@ -145,12 +152,14 @@ def build(tools, fork):
         extra=[]
         if src in ours or src==synthetic or src.name=='release_fetch.c':
             extra+=['-DSO_INTERPOSE','-include',SO/'tests/fs_shim.h']
+        if src.name=='client.c':extra+=['-Drelease_fetch_space=fake_space']
         if src.name=='workshop_download.c':
             extra+=['-Dsteam_cdn_create=fake_create','-Dsteam_cdn_get=fake_get',
                     '-Dsteam_cdn_destroy=fake_destroy','-Drelease_fetch_space=fake_space']
         obj=BUILD/('synthetic.o' if src==synthetic else 'test_shc.o' if src.name=='shc.c' else src.stem+'.o')
         if src.name!='client.c':objects.append(obj)
         jobs.append(['cc',*flags,'-Wno-deprecated-declarations',*extra,'-c',src,'-o',obj])
+    jobs.append(['cc',*flags,'-Wall','-Wextra','-Werror',SO/'tests/client_pe_test.c','-o',BUILD/'client_pe_test'])
     parallel(jobs)
     link=['cc','-fsanitize=address,undefined','-pthread',*objects,tls,
           '-Wl,-dead_strip' if sys.platform=='darwin' else '-Wl,--gc-sections']
@@ -218,7 +227,7 @@ if __name__ == '__main__':
         return result
     assert keys('en')==keys('pl')
     with ThreadPoolExecutor(max_workers=5) as pool:
-        tasks=[pool.submit(run,BUILD/'core')]
+        tasks=[pool.submit(run,BUILD/'core'),pool.submit(run,BUILD/'client_pe_test')]
         for tracked in (False,True):
             tasks.append(pool.submit(suite,tracked,None,False))
             if a.valve:tasks.append(pool.submit(suite,tracked,a.valve,a.second))

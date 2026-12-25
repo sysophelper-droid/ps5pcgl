@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #ifndef PS5PCGL_CLIENT_BUILD_H
 #define PS5PCGL_CLIENT_BUILD_H
+#include <stdint.h>
 /* Only the explicitly offered fallback uses this package descriptor. */
 #define SHC_BUILD "1792618285"
 #define SHC_ARCHIVE "bins_win64.zip.1f91da2609327de9658146b01307e89a13cc1ef8"
@@ -14,8 +15,8 @@
 #define SHC_NEXT32 "60af67757a081fd4d63d62f17640abe9c50dca307580768f442df75ce4f12fc8"
 #define SHC_NEXT_SERVICE "823f54585357554321bf5308d02b3413f68c9488b8fb6c4a5e6f542d26394e34"
 
-/* Byte-only wire record. A changed engine requires independent review even
- * when every named method still resolves. Never trust a disk index alone. */
+/* Little-endian wire record. The helpers independently reconstruct it from
+ * the measured DLL. Known layouts supply an additional regression check. */
 enum {
     kEngineCreateGlobalUser,
     kEngineGetUser,
@@ -38,7 +39,8 @@ enum {
     kFriendsNotifyLobbyJoinRequested,
     kOwnershipProbe, kSlotCount
 };
-typedef struct { char client[65],service[65]; unsigned char index[kSlotCount]; } ShcSlots;
+#define SHC_SLOT_LIMIT 512
+typedef struct { char client[65],service[65]; uint16_t index[kSlotCount]; } ShcSlots;
 static inline int ShcSameHash(const char *actual,const char *pin)
 {
     if(!actual)return 0;
@@ -58,7 +60,17 @@ static inline int ShcAbi(const char *client,const char *service,int ceg)
 }
 static inline int ShcClientAccepted(const char *client,const char *service,int ceg)
 {
-    return ShcAbi(client,service,ceg)!=0;
+    const char *hashes[2]={client,service};
+    for(unsigned k=0;k<=(unsigned)!!ceg;k++){
+        const char *p=hashes[k];if(!p)return 0;
+        for(unsigned j=0;j<64;j++)if(!((p[j]>='0'&&p[j]<='9')||(p[j]>='a'&&p[j]<='f')))return 0;
+        if(p[64])return 0;
+    }
+    if(ceg&&(ShcSameHash(service,SHC_CLIENT32)||ShcSameHash(service,SHC_NEXT32)||
+             ShcSameHash(service,SHC_CLIENT64)||ShcSameHash(service,SHC_NEXT64)))return 0;
+    if(ShcSameHash(client,SHC_CLIENT32)||ShcSameHash(client,SHC_NEXT32))return ceg;
+    if(ShcSameHash(client,SHC_CLIENT64)||ShcSameHash(client,SHC_NEXT64))return !ceg;
+    return 1;
 }
 static inline int ShcTableValid(const ShcSlots *t,const char *client,const char *service,int ceg)
 {
@@ -69,10 +81,20 @@ static inline int ShcTableValid(const ShcSlots *t,const char *client,const char 
         {2,8,13,14,69,0,2,18,19,1,3,4,44,49,50,56,71,5,194,182}
     };
     int abi=ShcAbi(client,service,ceg);
-    if(!abi||(unsigned)abi>sizeof(expected)/sizeof(*expected)||!ShcSameHash(t->client,client))return 0;
+    if(!ShcClientAccepted(client,service,ceg)||!ShcSameHash(t->client,client))return 0;
+    /* A service-only update cannot waive a known client layout. */
+    if(ceg&&!abi)abi=ShcSameHash(client,SHC_CLIENT32)?1:ShcSameHash(client,SHC_NEXT32)?2:0;
     if(ceg){if(!ShcSameHash(t->service,service))return 0;}
     else for(unsigned i=0;i<65;i++)if(t->service[i])return 0;
-    for(unsigned i=0;i<kSlotCount;i++)if(t->index[i]!=expected[abi-1][i])return 0;
+    if((unsigned)abi>sizeof(expected)/sizeof(*expected))return 0;
+    for(unsigned i=0;i<kSlotCount;i++){
+        if(t->index[i]>=SHC_SLOT_LIMIT)return 0;
+        if((abi||i<kSharedAllocate)&&t->index[i]!=expected[abi?abi-1:0][i])return 0;
+        unsigned start=i<kSharedAllocate?0:i<kUtilsSetAppIDForCurrentPipe?kSharedAllocate:
+                       i<kUserLogOn?kUtilsSetAppIDForCurrentPipe:i<kFriendsSetPersonaState?kUserLogOn:kFriendsSetPersonaState;
+        if(i==kOwnershipProbe)start=kUserLogOn;
+        for(unsigned j=start;j<i&&(i!=kOwnershipProbe||j<kFriendsSetPersonaState);j++)if(t->index[i]==t->index[j])return 0;
+    }
     return 1;
 }
 #endif

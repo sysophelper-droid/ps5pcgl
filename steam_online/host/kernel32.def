@@ -18,3 +18,9 @@ EXPORTS
   SetEnvironmentVariableW
   SleepEx
   WriteFile
+  VirtualQuery
+  GetFileSize
+  VirtualAlloc
+  VirtualFree
+  ReadProcessMemory
+  FlushFileBuffers

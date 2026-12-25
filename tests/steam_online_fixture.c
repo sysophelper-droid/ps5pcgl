@@ -74,7 +74,7 @@ int so_client_verify(const char *root,SoClient *c,unsigned mode,atomic_int *canc
 }
 int so_client_ensure(const char *root,const char *host,unsigned mode,atomic_int *stop,SoProgress cb,void *arg,SoClient *out)
 {
-    (void)mode;return so_client_install(root,host,stop,cb,arg,out);
+    return mode&SO_LOCAL_ONLY?so_client_verify(root,out,SO_OFF,stop):so_client_install(root,host,stop,cb,arg,out);
 }
 int so_client_install(const char *root,const char *host,atomic_int *stop,SoProgress cb,void *arg,SoClient *out)
 {
