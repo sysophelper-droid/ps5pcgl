@@ -23,4 +23,9 @@ int pw_online_ready(PwOnline *state,int helper_status);
 int pw_online_error(PwOnline *state);
 void pw_online_poll(PwOnline *state,uint64_t now_ms,int both,int (*notify)(const char *));
 void pw_online_end(PwOnline *state);
+/* While the helper starts: which of its output lines may enter the private log.
+ * Only the loader's own numbered records and Wine's loading errors, never what
+ * the Valve client or a game prints. */
+void pw_online_trace(int on);
+int pw_online_trace_line(const char *line);
 #endif

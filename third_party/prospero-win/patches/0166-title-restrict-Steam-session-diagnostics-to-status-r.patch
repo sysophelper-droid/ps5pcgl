@@ -1,23 +1,23 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 079e644e1c9697453202bc4e81d35efc22ed5aab Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Fri, 25 Dec 2026 04:49:07 +0100
 Subject: [PATCH] title: restrict Steam session diagnostics to status records
 
 ---
- native/pw_diagnostics.c     | 33 +++++++++++++++++++++++++
- native/pw_diagnostics.h     |  3 ++-
- native/wine64_main.c        | 60 +++++++++++++++++++++++++++++++++++++--------
- tests/test_pw_diagnostics.c | 21 ++++++++++++++++
- 4 files changed, 106 insertions(+), 11 deletions(-)
+ native/pw_diagnostics.c     | 34 ++++++++++++++++++++
+ native/pw_diagnostics.h     |  3 +-
+ native/wine64_main.c        | 64 +++++++++++++++++++++++++++++++------
+ tests/test_pw_diagnostics.c | 21 ++++++++++++
+ 4 files changed, 111 insertions(+), 11 deletions(-)
 
 diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
-index c8a202e..6a3b18e 100644
+index c8a202e..2d649b5 100644
 --- a/native/pw_diagnostics.c
 +++ b/native/pw_diagnostics.c
-@@ -284,8 +284,38 @@ out:
+@@ -284,8 +284,39 @@ out:
      return result;
  }
-
+ 
 +/* A Steam host or a game can print arbitrary account data. Discard its
 + * entire output (also partial lines) before either disk or TCP formatting.
 + * Allow only title-generated status records needed for session recovery. */
@@ -37,6 +37,7 @@ index c8a202e..6a3b18e 100644
 +           !strcmp(format, "PW_ONLINE helper=%d") ||
 +           !strcmp(format, "PW_ONLINE wait=%d ms=%u") ||
 +           !strcmp(format, "PW_ONLINE status=%d stage=%d") ||
++           !strcmp(format, "PW_ONLINE child %s") ||   /* pw_online_trace_line chose it */
 +           !strcmp(format, "PW_ONLINE game=1") ||
 +           !strcmp(format, "PW_ONLINE end=%d") ||
 +           !strcmp(format, "PW_WINE64 session_end reason=%s") ||
@@ -53,7 +54,7 @@ index c8a202e..6a3b18e 100644
      /* The same capacity as ps5log's own records; a longer message is cut and
       * says so, in the saved file and on the network alike. */
      static const char marker[] = " [truncated]";
-@@ -308,6 +338,9 @@ void pw_diagnostics_log(const char *format, ...)
+@@ -308,6 +339,9 @@ void pw_diagnostics_log(const char *format, ...)
           * Dropping keeps the caller, a game thread, out of the wait. */
          dropped_records++; dropped_total++; dropped_bytes += size;
      }
@@ -62,7 +63,7 @@ index c8a202e..6a3b18e 100644
 +    if (restricted && !strncmp(format, "PW_ONLINE ", 10)) wait_for_writer();
      pthread_mutex_unlock(&lock);
  }
-
+ 
 diff --git a/native/pw_diagnostics.h b/native/pw_diagnostics.h
 index 3b2cec7..bacf024 100644
 --- a/native/pw_diagnostics.h
@@ -78,7 +79,7 @@ index 3b2cec7..bacf024 100644
  /* Asks the writer for a pass, at most every 100 ms; never waits for it. */
  void pw_diagnostics_tick(uint64_t now_ns);
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 6b66c9d..33cd4ae 100644
+index 6b66c9d..d334b10 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
 @@ -1500,12 +1500,20 @@ static _Atomic int census_lookup_done;
@@ -89,7 +90,7 @@ index 6b66c9d..33cd4ae 100644
  static PwHelperConfig children_helper;
  static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
  static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
-
+ 
  static int helper_server_socket(void *ctx) { (void)ctx; return pw_children_server_socket(&children); }
 -static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn) { (void)ctx; return pw_children_ps5_spawn(spawn); }
 +static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn)
@@ -103,23 +104,27 @@ index 6b66c9d..33cd4ae 100644
  static void helper_close(void *ctx, int fd) { (void)ctx; close(fd); }
  static int helper_host_path(void *ctx, const char *windows, char *out, size_t size)
  {
-@@ -1542,22 +1550,37 @@ static void children_helper_start(void)
+@@ -1542,22 +1550,41 @@ static void children_helper_start(void)
          NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
          helper_read, helper_now_ms, helper_sleep_ms, helper_log, online_required ? pw_children_ps5_alive : NULL,
      };
 -    PwHelperResult result;
 +    PwHelperResult result = {0};
-
+ 
      int status = PW_HELPER_NO_START;
      if (children_helper_wanted) {
          children_helper_wanted = 0;              /* once a run */
          const int channel = online_required ? pw_online_begin(&online, children_helper_prefix) : 0;
 +        if (online_required) {
 +            PS5LOG_LOG("PW_ONLINE channel=%d", channel ? errno : 0);
-+            if (!channel) PS5LOG_LOG("PW_ONLINE request=1");
++            if (!channel) { PS5LOG_LOG("PW_ONLINE request=1"); pw_online_trace(1); }
 +        }
          status = channel ? PW_HELPER_BAD_PATH : pw_helper_start(&children_helper, environ_now, &ops, &result);
      }
++    if (online_required) {
++        if (status != PW_HELPER_READY) usleep(500000);   /* the reader has the helper's last lines */
++        pw_online_trace(0);
++    }
      /* Wine 1157 loads the game image when this hook returns. A skipped start
       * is a failure too. Other profiles keep optional helpers. */
 +    if (online_required) PS5LOG_LOG("PW_ONLINE helper=%d", status);
@@ -140,9 +145,9 @@ index 6b66c9d..33cd4ae 100644
 +    /* Returning from the Wine hook releases the game image load. */
 +    if (online_required) PS5LOG_LOG("PW_ONLINE game=1");
  }
-
+ 
  static void children_server_connected(void)
-@@ -1911,7 +1934,13 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+@@ -1911,7 +1938,13 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
   * title's launcher. Returns only when none of these worked. */
  static void leave_game(const char *reason)
  {
@@ -157,7 +162,7 @@ index 6b66c9d..33cd4ae 100644
      if (cef_budget > 0) {
          if (!pw_cef_claim_exit(&cef_leaving)) {
              pw_cef_wait_exit(&cef_leaving, usleep);
-@@ -2521,8 +2550,22 @@ int main(int argc, char **argv)
+@@ -2521,8 +2554,22 @@ int main(int argc, char **argv)
          return 1;
      }
      (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
@@ -180,7 +185,7 @@ index 6b66c9d..33cd4ae 100644
      PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
                 launch.mode == PW_WINE_LAUNCH_GAME ? "game" : "launcher",
                 launch.app ? launch.app->id : "-", (unsigned)launch.cycle, launch.refused);
-@@ -2569,7 +2612,6 @@ int main(int argc, char **argv)
+@@ -2569,7 +2616,6 @@ int main(int argc, char **argv)
      /* The game's profile: its prefix, desktop, scaling and input. A bare
       * path= runs in the default prefix with nothing bound. */
      pw_game_input_init(&game_input);
@@ -188,7 +193,7 @@ index 6b66c9d..33cd4ae 100644
      if (game && strcmp(game->app.prefix, "default"))
          snprintf(prefix, sizeof(prefix), "%s/prefixes/%s", library_root, game->app.prefix);
      else
-@@ -2718,7 +2760,8 @@ int main(int argc, char **argv)
+@@ -2718,7 +2764,8 @@ int main(int argc, char **argv)
              PS5LOG_LOG("PW_WINE64 cpu=%s prefix_cpu=%d", cpu_count ? "native" : "translator", installed);
          }
          /* [debug] winedebug: this game's channels in place of the title's. */
@@ -198,7 +203,7 @@ index 6b66c9d..33cd4ae 100644
              extra[0].value = game->winedebug;
              PS5LOG_LOG("PW_WINE64 winedebug=%s", game->winedebug);
          }
-@@ -2735,10 +2778,6 @@ int main(int argc, char **argv)
+@@ -2735,10 +2782,6 @@ int main(int argc, char **argv)
                  if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
                      kit && pw_restart_game(&launch)) restart_host = 1;
  #endif
@@ -209,7 +214,7 @@ index 6b66c9d..33cd4ae 100644
                  if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
                  if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
              }
-@@ -3225,7 +3264,8 @@ int main(int argc, char **argv)
+@@ -3225,7 +3268,8 @@ int main(int argc, char **argv)
          /* A missing server hook or loader would otherwise bypass the readiness check entirely. */
          if (online_required && (!children.hook_set || !children_helper_wanted ||
              !pw_helper_required_failed(&children_helper, PW_HELPER_NO_START))) {

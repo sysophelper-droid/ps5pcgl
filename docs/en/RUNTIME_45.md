@@ -26,6 +26,16 @@ The application wrote the Wine table and handoff, and LoadExec reached the title
 
 Patch 0165 builds the six channel paths once below `<prefix>/drive_c/ps5pcgl`. It checks each directory with `lstat`, opens the final directory without following links and retains its device and inode for comparison before use. Native `open`, `unlink` and `rename` take absolute paths. New files use `O_EXCL`, `O_NOFOLLOW` and 0600. Reads reject nonregular files, multiple hard links and oversized data. PFS can report zero links. The original mutex and nonblocking input poll remain. These path operations still require stable ancestors during each operation.
 
+### Further trials on 13.60: client startup
+
+With the imports fixed the helper ended after 0.8 s (stage 226). While starting, `steamclient64.dll` asks for the GPU through `CreateDXGIFactory1`. The helper has no Vulkan (`winevulkan=d`), and DXVK’s DXGI then calls a null `vkGetInstanceProcAddr`. Both known client versions were affected.
+
+The Steam helper now gets its own `WINEDLLOVERRIDES` with `dxgi`, `d3d8`–`d3d12`, `nvapi64`, `vulkan-1` and `winevulkan` off. Without that library the client assumes no GPU and continues. DLL rules from the game’s profile do not apply to it. The game and other helpers keep theirs.
+
+From the start request until readiness the private log keeps selected helper lines as `PW_ONLINE child`: the loader’s numbered steps, `wine: …`, and `err` from the `module`, `process`, `seh` and `virtual` channels. Text from Valve’s client and the game is still discarded.
+
+Result on 27 December 2026, OTXO on USB: two starts in a row, ready after 12.3 s and 8.2 s, and a normal game exit. That trial used a build with exception tracing. The package in section 4 has it off.
+
 ### Provider checks
 
 `docker/runtime/build-title.sh` records the linked PIE’s dynamic imports and the exports of its SDK and local AGC stubs. After the container returns, `scripts/runtime_build.py title` checks the reports for PPSA99995, `--in-title` (PPSA99587 `pw.bin`) and `--control`. Missing reports, empty imports and symbols without providers stop the build. `libkernel_sys`, `libkernel_web`, WebKit and weak stub copies cannot satisfy title imports. The app’s GPU and CPU `eboot.bin` paths check the input PIE before SELF conversion. The CPU build does not inherit GPU shims.
@@ -61,12 +71,12 @@ Compared with .44, `ntdll.prx`, the title program and `pw_child.elf` changed. Th
 
 | File | SHA-256 |
 |---|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `59f388fade92367ebf1b7e4c2248d89c89b5ca388438112c76c8a83ce929e2bc` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `e4da80cb2bbbeaa43fa125425ce3a31cf0839eb409f9f65874ed7584dc464224` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
-| `ps5pcgl-runtime.json` | `62d568ac87905c4cd672c6144845fb66fd66cccb42e252e3192f41816926ef64` |
-| `pw.bin` | `d1a3fbf0573c9773150fb47185247ab8f2a13554017ec88a9316d6647b286fa6` |
+| `ps5pcgl-runtime.json` | `a52f56f013391bcaa64fe5c17e3173afc7506db740e553ac21dc3c0117b85cb1` |
+| `pw.bin` | `b45fd7c210aca400c3a3c9b80f3f2c36211782b3f27d8f698a22d08b145312c2` |
 
-The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,419,520 bytes. It omits
+The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,421,237 bytes. It omits
 `lapy.elf` and `pw.bin`. The intermediate ZIP in `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
 still includes `pw.bin` and a different manifest. Both archives include `pw_child.elf`.
 Replacing that file would change the release archive digest. `tests.test_runtime45` checks the pin

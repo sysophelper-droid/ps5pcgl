@@ -87,5 +87,19 @@ int main(int argc,char **argv)
     assert(!pthread_join(thread,NULL)&&atomic_load(&events)>0);
     assert(channel.fd==-1&&!pw_online_ready(&channel,0));
     assert(!pthread_mutex_destroy(&channel.lock));
+    /* The private log takes only the loader's and Wine's own lines, and only while the helper starts. */
+    assert(!pw_online_trace_line("PW_CHILDREN ended pid=2"));
+    pw_online_trace(1);
+    assert(pw_online_trace_line("PW_CHILDREN ended pid=2"));
+    assert(pw_online_trace_line("PW_CHILD 2: pw_child 66cc8ccd: exit status 0 (exit)"));
+    assert(pw_online_trace_line("PW_CHILD 2: wine: Unhandled page fault"));
+    assert(pw_online_trace_line("PW_CHILD 2: 0024:err:module:import_dll Library a.dll not found"));
+    assert(!pw_online_trace_line("PW_CHILD 2: account name"));
+    assert(!pw_online_trace_line("PW_CHILD 2: text wine: "));
+    assert(!pw_online_trace_line("PW_CHILD 2: 0024:trace:seh:OutputDebugStringA text"));
+    assert(!pw_online_trace_line("STDOUT PW_CHILDREN ended"));
+    assert(!pw_online_trace_line(0));
+    pw_online_trace(0);
+    assert(!pw_online_trace_line("PW_CHILDREN ended pid=2"));
     return 0;
 }

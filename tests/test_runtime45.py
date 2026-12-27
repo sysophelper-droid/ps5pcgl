@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
 RELEASE = ROOT / 'dist/release' / ('runtime-' + VERSION)
-RELEASE_ZIP_SHA256 = '59f388fade92367ebf1b7e4c2248d89c89b5ca388438112c76c8a83ce929e2bc'
+RELEASE_ZIP_SHA256 = 'e4da80cb2bbbeaa43fa125425ce3a31cf0839eb409f9f65874ed7584dc464224'
 SOURCE = ROOT / 'steam_online/runtime'
 
 

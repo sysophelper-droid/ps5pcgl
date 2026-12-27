@@ -167,3 +167,21 @@ void pw_online_end(PwOnline *s)
     close_channel(s);
     pthread_mutex_unlock(&s->lock);
 }
+
+static int trace;
+void pw_online_trace(int on){__atomic_store_n(&trace,!!on,__ATOMIC_RELEASE);}
+static int starts(const char *text,const char *prefix){return !strncmp(text,prefix,strlen(prefix));}
+int pw_online_trace_line(const char *line)
+{
+    if(!line||!__atomic_load_n(&trace,__ATOMIC_ACQUIRE))return 0;
+    if(starts(line,"PW_CHILDREN "))return 1;
+    if(!starts(line,"PW_CHILD "))return 0;
+    const char *text=strstr(line,": ");
+    if(!text)return 0;
+    text+=2;
+    if(starts(text,"pw_child ")||starts(text,"wine: "))return 1;
+    /* "0024:err:module:..." */
+    size_t n=strspn(text,"0123456789abcdef");
+    return n>=4&&n<=8&&(starts(text+n,":err:module:")||starts(text+n,":err:process:")||
+                        starts(text+n,":err:seh:")||starts(text+n,":err:virtual:"));
+}

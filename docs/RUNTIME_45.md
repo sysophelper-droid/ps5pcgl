@@ -26,6 +26,16 @@ Aplikacja zapisała tabelę Wine i sesję, a LoadExec uruchomił tytuł. Pierwsz
 
 Łatka 0165 buduje raz sześć ścieżek kanału pod `<prefiks>/drive_c/ps5pcgl`. Sprawdza każdy katalog przez `lstat`, otwiera ostatni bez podążania za dowiązaniami i porównuje urządzenie oraz numer i-węzła przed użyciem. Natywne `open`, `unlink` i `rename` dostają ścieżki bezwzględne. Nowe pliki powstają z `O_EXCL`, `O_NOFOLLOW` i prawami 0600. Odczyt odrzuca obiekty inne niż zwykłe pliki, wielokrotne dowiązania twarde i zbyt duże dane. PFS może zgłaszać zero dowiązań. Pozostają dotychczasowy muteks i nieblokująca obsługa pada. Katalogi nadrzędne muszą pozostawać stabilne podczas operacji na ścieżkach.
 
+### Kolejne próby na 13.60: start klienta
+
+Po poprawce importów pomocnik kończył się po 0,8 s (etap 226). `steamclient64.dll` przy starcie pyta o kartę przez `CreateDXGIFactory1`. Pomocnik nie ma Vulkana (`winevulkan=d`), a DXGI z DXVK wywołuje wtedy pusty `vkGetInstanceProcAddr`. Dotyczyło to obu znanych wersji klienta.
+
+Pomocnik Steam dostaje teraz własne `WINEDLLOVERRIDES` z wyłączonymi `dxgi`, `d3d8`–`d3d12`, `nvapi64`, `vulkan-1` i `winevulkan`. Bez tej biblioteki klient przyjmuje brak karty i pracuje dalej. Reguły bibliotek z profilu gry go nie dotyczą, a gra i pozostali pomocnicy zachowują swoje.
+
+Od żądania startu do gotowości dziennik prywatny zapisuje wybrane linie pomocnika jako `PW_ONLINE child`: numerowane kroki programu ładującego, `wine: …` oraz `err` z kanałów `module`, `process`, `seh` i `virtual`. Tekst klienta Valve i gry nadal jest odrzucany.
+
+Wynik z 27 grudnia 2026 r., OTXO na USB: dwa starty z rzędu, gotowość po 12,3 s i 8,2 s, normalne wyjście z gry. Ta próba używała kompilacji ze śledzeniem wyjątków. W pakiecie z części 4 śledzenie jest wyłączone.
+
 ### Kontrola dostawców importów
 
 `docker/runtime/build-title.sh` zapisuje importy dynamiczne zlinkowanego PIE oraz eksporty bibliotek SDK i lokalnych bibliotek AGC. Po powrocie z kontenera `scripts/runtime_build.py title` sprawdza te dane dla PPSA99995, `--in-title` (`pw.bin` w PPSA99587) i `--control`. Brak plików, pusta lista importów lub symbole bez dostawcy zatrzymują budowę. Tytuł nie może opierać się na `libkernel_sys`, `libkernel_web`, bibliotekach WebKit ani słabych kopiach bibliotek zastępczych. Warianty GPU i CPU aplikacji sprawdzają PIE przed konwersją do `eboot.bin`. Wariant CPU nie dziedziczy funkcji zastępczych GPU.
@@ -61,12 +71,12 @@ Względem .44 zmieniły się `ntdll.prx`, program tytułu i `pw_child.elf`. Szab
 
 | Plik | SHA-256 |
 |---|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `59f388fade92367ebf1b7e4c2248d89c89b5ca388438112c76c8a83ce929e2bc` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `e4da80cb2bbbeaa43fa125425ce3a31cf0839eb409f9f65874ed7584dc464224` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
-| `ps5pcgl-runtime.json` | `62d568ac87905c4cd672c6144845fb66fd66cccb42e252e3192f41816926ef64` |
-| `pw.bin` | `d1a3fbf0573c9773150fb47185247ab8f2a13554017ec88a9316d6647b286fa6` |
+| `ps5pcgl-runtime.json` | `a52f56f013391bcaa64fe5c17e3173afc7506db740e553ac21dc3c0117b85cb1` |
+| `pw.bin` | `b45fd7c210aca400c3a3c9b80f3f2c36211782b3f27d8f698a22d08b145312c2` |
 
-Archiwum wydania w `dist/release/runtime-0.2.0-ps5pcgl.45/` ma 385 419 520 bajty. Nie zawiera
+Archiwum wydania w `dist/release/runtime-0.2.0-ps5pcgl.45/` ma 385 421 237 bajty. Nie zawiera
 `lapy.elf` ani `pw.bin`. Pośredni ZIP w `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
 zawiera jeszcze `pw.bin` i inny manifest. Oba archiwa zawierają `pw_child.elf`.
 Zmiana tego pliku zmieniłaby sumę archiwum wydania. `tests.test_runtime45` sprawdza przypięcie
