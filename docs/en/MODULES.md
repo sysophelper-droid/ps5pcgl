@@ -47,7 +47,7 @@ Modules: 188.
 | [`src/private_store.c`](../../src/private_store.c) | Atomic, read-back verified files in the private root (no links) | `private_store.h` | app_paths, settings_store | `test_cover_cache`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+26 more) |
 | [`src/session_store.c`](../../src/session_store.c) | Per-provider AES-256-GCM encrypted session store | `session_store.h` | game_id, net_platform, private_store | `test_download_manager`, `test_epic_account`, `test_epic_auth`, `test_gog_account` (+6 more) |
 | [`src/settings_client.c`](../../src/settings_client.c) | Settings worker thread: asynchronous load and save | — | app_paths, diagnostics, settings_store | — |
-| [`src/settings_platform.c`](../../src/settings_platform.c) | Settings file platform checks: links, locks, free space | — | app_paths, diagnostics, settings_store | `test_contract`, `test_cover_cache`, `test_cover_choice`, `test_download_manager` (+34 more) |
+| [`src/settings_platform.c`](../../src/settings_platform.c) | Settings file platform checks: links, locks, free space | — | app_paths, diagnostics, settings_store | `test_contract`, `test_cover_cache`, `test_cover_choice`, `test_download_manager` (+35 more) |
 | [`src/settings_store.c`](../../src/settings_store.c) | Versioned settings file with fault hooks for host tests | `settings_store.h` | app_paths | `test_download_manager`, `test_net_optimization`, `test_settings` |
 
 ## Providers (ProviderOps)

@@ -47,7 +47,7 @@ Moduły: 188.
 | [`src/private_store.c`](../src/private_store.c) | Atomowe pliki z odczytem kontrolnym w katalogu prywatnym (bez dowiązań) | `private_store.h` | app_paths, settings_store | `test_cover_cache`, `test_cover_choice`, `test_download_manager`, `test_epic_account` (+26 innych) |
 | [`src/session_store.c`](../src/session_store.c) | Szyfrowany AES-256-GCM magazyn sesji per dostawca | `session_store.h` | game_id, net_platform, private_store | `test_download_manager`, `test_epic_account`, `test_epic_auth`, `test_gog_account` (+6 innych) |
 | [`src/settings_client.c`](../src/settings_client.c) | Wątek ustawień: asynchroniczny odczyt i zapis | — | app_paths, diagnostics, settings_store | — |
-| [`src/settings_platform.c`](../src/settings_platform.c) | Kontrole platformy dla pliku ustawień: dowiązania, blokady, wolne miejsce | — | app_paths, diagnostics, settings_store | `test_contract`, `test_cover_cache`, `test_cover_choice`, `test_download_manager` (+34 innych) |
+| [`src/settings_platform.c`](../src/settings_platform.c) | Kontrole platformy dla pliku ustawień: dowiązania, blokady, wolne miejsce | — | app_paths, diagnostics, settings_store | `test_contract`, `test_cover_cache`, `test_cover_choice`, `test_download_manager` (+35 innych) |
 | [`src/settings_store.c`](../src/settings_store.c) | Wersjonowany plik ustawień z hakami awarii dla testów na hoście | `settings_store.h` | app_paths | `test_download_manager`, `test_net_optimization`, `test_settings` |
 
 ## Dostawcy (ProviderOps)
