@@ -385,6 +385,25 @@ static void check_launch(const char *base,const char *parent)
     assert(!so_game_ids(&spec,1)&&access("game/steam_appid.txt",F_OK));
     put("game/steam_appid.txt","440");
     assert(!so_game_ids(&spec,0)&&!so_game_ids(&spec,1)&&!access("game/steam_appid.txt",F_OK));
+    /* Shipped files: Trine has "35700" beside the game and an empty one beside a second Steam API. */
+    static const struct {const char *text;int rc;} shipped[]={{"",0},{"440\r\n",0},{" 440 ",0},{"\n",0},{"none",0},
+        {"441",SO_CONFLICT},{"4400",SO_CONFLICT}};
+    for(unsigned i=0;i<sizeof(shipped)/sizeof(shipped[0]);++i){
+        put("game/steam_appid.txt",shipped[i].text);
+        assert(so_game_ids(&spec,0)==shipped[i].rc&&!so_game_ids(&spec,1));
+        unsigned char *kept;size_t size;file("game/steam_appid.txt",0,64,&kept,&size);
+        assert(size==strlen(shipped[i].text)&&!memcmp(kept,shipped[i].text,size));memory_free(kept);
+    }
+    put("game/steam_appid.txt","440");
+    assert(!mkdir("game/second",0755));put("game/second/steam_api64.dll","MZ");
+    char side[4][STEAMWORKS_PATH_MAX];unsigned sides=0;
+    assert(!steamworks_find(spec.install_dir,side,4,&sides)&&sides>=1);
+    put("game/second/steam_appid.txt","");
+    assert(!so_game_ids(&spec,0)&&!so_game_ids(&spec,1)&&!access("game/second/steam_appid.txt",F_OK));
+    put("game/second/steam_appid.txt","441");
+    assert(!so_game_ids(&spec,0)&&!so_game_ids(&spec,1)&&!access("game/second/steam_appid.txt",F_OK));
+    assert(access("game/second/.ps5pcgl-online-appid",F_OK));
+    assert(!unlink("game/second/steam_appid.txt")&&!unlink("game/second/steam_api64.dll")&&!rmdir("game/second"));
     ShcWipeSession(&hand);memory_free(data);
     file(HANDOFF "online-launch.txt",0,1024,&data,&n);
     assert(ShcParseLaunch((char *)data,n,time(NULL),&launch)&&launch.connect_lobby==1234&&launch.invite_count==1);

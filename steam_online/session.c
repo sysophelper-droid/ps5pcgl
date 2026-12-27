@@ -237,9 +237,20 @@ static int create_id(int d,const char *name,const char *value,size_t n)
     if(close(fd)||bad){so_remove(d,name);return SO_IO;}
     return 0;
 }
+/* The number a shipped steam_appid.txt starts with, read as Steam reads it.
+ * 0: empty or no number. The game then has the ID from its environment. */
+static uint64_t shipped_id(const char *s,size_t n)
+{
+    size_t i=0;uint64_t id=0;
+    while(i<n&&(s[i]==' '||(s[i]>='\t'&&s[i]<='\r')))++i;
+    for(;i<n&&s[i]>='0'&&s[i]<='9';++i)id=id*10+(unsigned)(s[i]-'0'); /* at most 31 digits: wraps, no match */
+    return id;
+}
 /* SteamAPI_Init checks the working directory. Some launchers change it to
- * the directory of the loaded Steam API. Never replace a shipped file. */
-static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
+ * the directory of the loaded Steam API. Never replace a shipped file.
+ * Another game's number refuses the start only where this game starts
+ * (required): a copy in a side folder belongs to a different program. */
+static int appid_at(int root,const char *path,int file,uint32_t app,int required,int clear)
 {
     char rel[SO_PATH];if(strlen(path)>=sizeof(rel))return SO_LIMIT;
     strcpy(rel,path);for(char *c=rel;*c;++c)if(*c=='\\')*c='/';
@@ -259,12 +270,9 @@ static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
         int same=got==n&&!memcmp(value,buf,n);
         if(clear&&ours&&same)rc=so_remove(d,name);
         else if(!clear){
-            if(got<1||got>=(ssize_t)sizeof(buf))rc=SO_CONFLICT;
-            else{
-                while(got>0&&(buf[got-1]=='\r'||buf[got-1]=='\n'))--got;
-                buf[got]=0;uint64_t id;
-                if(memchr(buf,0,(size_t)got)||so_number(buf,&id)||id!=app)rc=SO_CONFLICT;
-            }
+            uint64_t id=got<0?0:shipped_id(buf,(size_t)got);
+            if(got<0)rc=SO_IO;
+            else if(id&&id!=app&&required)rc=SO_CONFLICT;
         }
     }else if(errno!=ENOENT)rc=SO_CONFLICT;
     else if(!clear){
@@ -292,10 +300,10 @@ int so_game_ids(const RuntimeLaunchSpec *s,int clear)
         if(errno!=E2BIG&&errno!=ENAMETOOLONG)rc=SO_IO;
         goto done;
     }
-    rc=appid_at(root,s->executable,1,s->appid,clear);
+    rc=appid_at(root,s->executable,1,s->appid,1,clear);
     if(!rc&&(s->working_dir_root||*s->working_dir))
-        rc=appid_at(root,s->working_dir_root?"":s->working_dir,0,s->appid,clear);
-    for(unsigned i=0;i<count&&!rc;++i)rc=appid_at(root,paths[i],1,s->appid,clear);
+        rc=appid_at(root,s->working_dir_root?"":s->working_dir,0,s->appid,1,clear);
+    for(unsigned i=0;i<count&&!rc;++i)rc=appid_at(root,paths[i],1,s->appid,0,clear);
 done:
     memory_free(paths);close(root);return rc;
 }
