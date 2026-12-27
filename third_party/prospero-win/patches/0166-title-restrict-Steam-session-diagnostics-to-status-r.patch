@@ -1,22 +1,23 @@
-From 35406257545e0ded7695fd70fc023bb5da027f75 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Fri, 25 Dec 2026 04:49:07 +0100
 Subject: [PATCH] title: restrict Steam session diagnostics to status records
 
 ---
- native/pw_diagnostics.c | 21 +++++++++++++++++++++
- native/pw_diagnostics.h |  1 +
- native/wine64_main.c    | 23 ++++++++++++++++-------
- 3 files changed, 38 insertions(+), 7 deletions(-)
+ native/pw_diagnostics.c     | 33 +++++++++++++++++++++++++
+ native/pw_diagnostics.h     |  3 ++-
+ native/wine64_main.c        | 60 +++++++++++++++++++++++++++++++++++++--------
+ tests/test_pw_diagnostics.c | 21 ++++++++++++++++
+ 4 files changed, 106 insertions(+), 11 deletions(-)
 
 diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
-index c8a202e..51ec327 100644
+index c8a202e..6a3b18e 100644
 --- a/native/pw_diagnostics.c
 +++ b/native/pw_diagnostics.c
-@@ -284,8 +284,29 @@ out:
+@@ -284,8 +284,38 @@ out:
      return result;
  }
- 
+
 +/* A Steam host or a game can print arbitrary account data. Discard its
 + * entire output (also partial lines) before either disk or TCP formatting.
 + * Allow only title-generated status records needed for session recovery. */
@@ -29,7 +30,15 @@ index c8a202e..51ec327 100644
 +static int session_format(const char *format)
 +{
 +    static const char alive[] = "PW_WINE64 alive tick=%llu sink_calls=%lu ";
-+    return !strcmp(format, "PW_ONLINE status=%d stage=%d") ||
++    return !strcmp(format, "PW_ONLINE begin=1") ||
++           !strcmp(format, "PW_ONLINE channel=%d") ||
++           !strcmp(format, "PW_ONLINE request=1") ||
++           !strcmp(format, "PW_ONLINE spawned=%d") ||
++           !strcmp(format, "PW_ONLINE helper=%d") ||
++           !strcmp(format, "PW_ONLINE wait=%d ms=%u") ||
++           !strcmp(format, "PW_ONLINE status=%d stage=%d") ||
++           !strcmp(format, "PW_ONLINE game=1") ||
++           !strcmp(format, "PW_ONLINE end=%d") ||
 +           !strcmp(format, "PW_WINE64 session_end reason=%s") ||
 +           !strcmp(format, "PW_WINE64 exit sink_calls=%lu") ||
 +           !strcmp(format, "PW_WINE64 done status=%d stage=%d") ||
@@ -39,27 +48,116 @@ index c8a202e..51ec327 100644
 +
  void pw_diagnostics_log(const char *format, ...)
  {
-+    if (__atomic_load_n(&private_session, __ATOMIC_ACQUIRE) && !session_format(format)) return;
++    const int restricted = __atomic_load_n(&private_session, __ATOMIC_ACQUIRE);
++    if (restricted && !session_format(format)) return;
      /* The same capacity as ps5log's own records; a longer message is cut and
       * says so, in the saved file and on the network alike. */
      static const char marker[] = " [truncated]";
+@@ -308,6 +338,9 @@ void pw_diagnostics_log(const char *format, ...)
+          * Dropping keeps the caller, a game thread, out of the wait. */
+         dropped_records++; dropped_total++; dropped_bytes += size;
+     }
++    /* The next startup call can fault before the 100 ms writer tick.
++     * Drain only these fixed, once-per-start messages. Never in the signal handler. */
++    if (restricted && !strncmp(format, "PW_ONLINE ", 10)) wait_for_writer();
+     pthread_mutex_unlock(&lock);
+ }
+
 diff --git a/native/pw_diagnostics.h b/native/pw_diagnostics.h
-index 3b2cec7..2ad474d 100644
+index 3b2cec7..bacf024 100644
 --- a/native/pw_diagnostics.h
 +++ b/native/pw_diagnostics.h
-@@ -18,6 +18,7 @@ int pw_diagnostics_open(const char *root, const char *build, const char *profile
+@@ -17,7 +17,8 @@ enum { PW_DIAGNOSTICS_SESSIONS = 8 };
+ int pw_diagnostics_open(const char *root, const char *build, const char *profile,
                          uint32_t cycle);
  /* Any thread: formats the record into the buffer and returns; a writer
-  * thread saves it and sends it. Never waits for the file or the network. */
+- * thread saves it and sends it. Never waits for the file or the network. */
++ * thread saves it and sends it. Only private PW_ONLINE milestones wait for the writer. */
 +void pw_diagnostics_private(void);
  void pw_diagnostics_log(const char *format, ...);
  /* Asks the writer for a pass, at most every 100 ms; never waits for it. */
  void pw_diagnostics_tick(uint64_t now_ns);
 diff --git a/native/wine64_main.c b/native/wine64_main.c
-index 755cdb1..d088913 100644
+index 6b66c9d..33cd4ae 100644
 --- a/native/wine64_main.c
 +++ b/native/wine64_main.c
-@@ -2519,6 +2519,19 @@ int main(int argc, char **argv)
+@@ -1500,12 +1500,20 @@ static _Atomic int census_lookup_done;
+  * started from the hook below on Wine's main thread before the game loads. */
+ static PwOnline online = PW_ONLINE_INIT;
+ static int online_required; /* set before either thread starts */
++static int online_aborted;  /* exit(1) also invokes the normal atexit hook */
+ static PwHelperConfig children_helper;
+ static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
+ static const char *children_helper_prefix;      /* the game's prefix as the title sees it */
+
+ static int helper_server_socket(void *ctx) { (void)ctx; return pw_children_server_socket(&children); }
+-static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn) { (void)ctx; return pw_children_ps5_spawn(spawn); }
++static int helper_spawn(void *ctx, const struct pw_children_spawn *spawn)
++{
++    (void)ctx;
++    int pid = pw_children_ps5_spawn(spawn);
++    /* This acknowledges the child Wine thread, not execution of the PE. */
++    if (online_required) PS5LOG_LOG("PW_ONLINE spawned=%d", pid > 0);
++    return pid;
++}
+ static void helper_close(void *ctx, int fd) { (void)ctx; close(fd); }
+ static int helper_host_path(void *ctx, const char *windows, char *out, size_t size)
+ {
+@@ -1542,22 +1550,37 @@ static void children_helper_start(void)
+         NULL, helper_server_socket, helper_spawn, helper_close, helper_host_path, helper_exists, helper_remove,
+         helper_read, helper_now_ms, helper_sleep_ms, helper_log, online_required ? pw_children_ps5_alive : NULL,
+     };
+-    PwHelperResult result;
++    PwHelperResult result = {0};
+
+     int status = PW_HELPER_NO_START;
+     if (children_helper_wanted) {
+         children_helper_wanted = 0;              /* once a run */
+         const int channel = online_required ? pw_online_begin(&online, children_helper_prefix) : 0;
++        if (online_required) {
++            PS5LOG_LOG("PW_ONLINE channel=%d", channel ? errno : 0);
++            if (!channel) PS5LOG_LOG("PW_ONLINE request=1");
++        }
+         status = channel ? PW_HELPER_BAD_PATH : pw_helper_start(&children_helper, environ_now, &ops, &result);
+     }
+     /* Wine 1157 loads the game image when this hook returns. A skipped start
+      * is a failure too. Other profiles keep optional helpers. */
++    if (online_required) PS5LOG_LOG("PW_ONLINE helper=%d", status);
+     const int helper_ready = online_required && status == PW_HELPER_READY && pw_online_ready(&online, status) == 1;
++    if (online_required) {
++        /* 0 no wait, 1 exact ok, 2 host failure, 3 timeout, 4 exited, 5 invalid. */
++        const int wait = helper_ready ? 1 : status == PW_HELPER_REPORTED_FAILED ? 2 :
++                         status == PW_HELPER_LATE ? 3 : status == PW_HELPER_EXITED ? 4 :
++                         status == PW_HELPER_READY ? 5 : 0;
++        PS5LOG_LOG("PW_ONLINE wait=%d ms=%u", wait, result.waited_ms);
++    }
+     if (online_required && !helper_ready) {
+         PS5LOG_LOG("PW_ONLINE status=%d stage=%d", status, pw_online_error(&online));
++        __atomic_store_n(&online_aborted, 1, __ATOMIC_RELEASE);
+         pw_online_end(&online);
+         exit(1);
+     }
++    /* Returning from the Wine hook releases the game image load. */
++    if (online_required) PS5LOG_LOG("PW_ONLINE game=1");
+ }
+
+ static void children_server_connected(void)
+@@ -1911,7 +1934,13 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+  * title's launcher. Returns only when none of these worked. */
+ static void leave_game(const char *reason)
+ {
+-    if (online_required) pw_online_end(&online);
++    if (online_required) {
++        const int end = __atomic_load_n(&online_aborted, __ATOMIC_ACQUIRE) || !strcmp(reason, "start-failed") ? 2 :
++                        !strcmp(reason, "wine-exit") ? 1 :
++                        !strcmp(reason, "close-timeout") ? 3 : !strcmp(reason, "refused") ? 4 : 0;
++        PS5LOG_LOG("PW_ONLINE end=%d", end);
++        pw_online_end(&online);
++    }
+     if (cef_budget > 0) {
+         if (!pw_cef_claim_exit(&cef_leaving)) {
+             pw_cef_wait_exit(&cef_leaving, usleep);
+@@ -2521,8 +2550,22 @@ int main(int argc, char **argv)
          return 1;
      }
      (void)pw_wine_launch_parse(argc, argv, catalog, catalog_count, &launch);
@@ -78,8 +176,11 @@ index 755cdb1..d088913 100644
 +    }
      (void)pw_diagnostics_open(library_root, PW_BUILD_ID,
                                launch.app ? launch.app->id : "launcher", launch.cycle);
++    if (online_required) PS5LOG_LOG("PW_ONLINE begin=1");
      PS5LOG_LOG("PW_WINE64 args argc=%d mode=%s profile=%s cycle=%u refused=%u", argc,
-@@ -2567,7 +2580,6 @@ int main(int argc, char **argv)
+                launch.mode == PW_WINE_LAUNCH_GAME ? "game" : "launcher",
+                launch.app ? launch.app->id : "-", (unsigned)launch.cycle, launch.refused);
+@@ -2569,7 +2612,6 @@ int main(int argc, char **argv)
      /* The game's profile: its prefix, desktop, scaling and input. A bare
       * path= runs in the default prefix with nothing bound. */
      pw_game_input_init(&game_input);
@@ -87,7 +188,7 @@ index 755cdb1..d088913 100644
      if (game && strcmp(game->app.prefix, "default"))
          snprintf(prefix, sizeof(prefix), "%s/prefixes/%s", library_root, game->app.prefix);
      else
-@@ -2716,7 +2728,8 @@ int main(int argc, char **argv)
+@@ -2718,7 +2760,8 @@ int main(int argc, char **argv)
              PS5LOG_LOG("PW_WINE64 cpu=%s prefix_cpu=%d", cpu_count ? "native" : "translator", installed);
          }
          /* [debug] winedebug: this game's channels in place of the title's. */
@@ -97,7 +198,7 @@ index 755cdb1..d088913 100644
              extra[0].value = game->winedebug;
              PS5LOG_LOG("PW_WINE64 winedebug=%s", game->winedebug);
          }
-@@ -2733,10 +2746,6 @@ int main(int argc, char **argv)
+@@ -2735,10 +2778,6 @@ int main(int argc, char **argv)
                  if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
                      kit && pw_restart_game(&launch)) restart_host = 1;
  #endif
@@ -108,15 +209,48 @@ index 755cdb1..d088913 100644
                  if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
                  if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
              }
-@@ -3223,7 +3232,7 @@ int main(int argc, char **argv)
+@@ -3225,7 +3264,8 @@ int main(int argc, char **argv)
          /* A missing server hook or loader would otherwise bypass the readiness check entirely. */
          if (online_required && (!children.hook_set || !children_helper_wanted ||
              !pw_helper_required_failed(&children_helper, PW_HELPER_NO_START))) {
 -            PS5LOG_LOG("PW_ONLINE setup=0");
++            PS5LOG_LOG("PW_ONLINE helper=%d", PW_HELPER_NO_START);
 +            PS5LOG_LOG("PW_ONLINE status=%d stage=%d", PW_HELPER_NO_START, 0);
              leave_game("start-failed");
              return 1;
          }
+diff --git a/tests/test_pw_diagnostics.c b/tests/test_pw_diagnostics.c
+index be0db61..7e57154 100644
+--- a/tests/test_pw_diagnostics.c
++++ b/tests/test_pw_diagnostics.c
+@@ -228,6 +228,27 @@ int main(void)
+     pw_diagnostics_log("no-file");
+     pw_diagnostics_test_settle();
+     assert(sent == sent_before + 1 && !strcmp(last_sent, "no-file"));
++
++    /* A fault can follow immediately, before the next writer tick. */
++    snprintf(path, sizeof(path), "%s/logs/next.txt", root); unlink(path);
++    pw_diagnostics_private();
++    assert(pw_diagnostics_open(root, "test", "fixture", 0) == 0);
++    pw_diagnostics_log("STDOUT %s", "private-text");
++    pw_diagnostics_log("PW_ONLINE helper=%d path=%s", 1, "private-text");
++    pw_diagnostics_log("PW_ONLINE begin=1");
++    pw_diagnostics_log("PW_ONLINE channel=%d", 0);
++    pw_diagnostics_log("PW_ONLINE request=1");
++    assert(read_chunk(root, 0) && strstr(data, "PW_ONLINE request=1\n") && !strstr(data, "private-text"));
++    pw_diagnostics_emergency(11, 0, 0, -1, 0);
++    assert(read_chunk(root, 0) && strstr(data, "PW_WINE64 fault signal="));
++    pw_diagnostics_log("PW_ONLINE spawned=%d", 1);
++    pw_diagnostics_log("PW_ONLINE helper=%d", 2);
++    pw_diagnostics_log("PW_ONLINE wait=%d ms=%u", 2, 357u);
++    pw_diagnostics_log("PW_ONLINE status=%d stage=%d", 2, 8);
++    pw_diagnostics_log("PW_ONLINE end=%d", 2);
++    pw_diagnostics_close("start-failed");
++    assert(read_chunk(root, 0) && strstr(data, "PW_ONLINE wait=2 ms=357\n") &&
++           strstr(data, "PW_ONLINE status=2 stage=8\n") && strstr(data, "PW_ONLINE end=2\n"));
+     for (unsigned i = 0; i < PW_DIAGNOSTICS_SESSIONS; i++) {
+         snprintf(path, sizeof(path), "%s/logs/session-%u.log", root, i); unlink(path);
+         snprintf(path, sizeof(path), "%s/logs/session-%u.previous.log", root, i); unlink(path);
 -- 
 2.55.0
 

@@ -2,6 +2,29 @@
 import struct
 
 
+def title_provider(stub: str) -> bool:
+    """A title cannot use the additional kernel libraries of the payload CRT."""
+    name = stub.lower()
+    return (name.endswith(".so") and name not in ("libkernel_sys.so", "libkernel_web.so")
+            and "webkit" not in name and not name.endswith("_stub_weak.so"))
+
+
+def check_title_providers(binary, imports, exports):
+    return check_providers(binary, imports, (symbol for stub, symbol in exports if title_provider(stub)))
+
+
+def check_providers(binary, imports, symbols):
+    """Match dynamic names before the SELF converter replaces them with NIDs."""
+    names = {name.split("@", 1)[0] for name in imports if name}
+    if not names:
+        raise RuntimeError(f"{binary}: empty dynamic import list")
+    available = {symbol.split("@", 1)[0] for symbol in symbols}
+    missing = sorted(names - available)
+    if missing:
+        raise RuntimeError(f"{binary}: dynamic imports without a provider (NULL): " + " ".join(missing))
+    return sorted(names)
+
+
 def appcontent_reader(source):
     anchor = "    stub.library_name = stub.module_name;"
     if source.count(anchor) != 1:

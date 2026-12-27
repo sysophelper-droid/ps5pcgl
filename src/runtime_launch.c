@@ -3,6 +3,7 @@
  * Launch sequencing after Playden's TitleBackend (GPL-3.0-or-later, pattern
  * only) and the prospero-win argv/session-log contracts (LGPL-2.1-or-later). */
 #include "runtime_launch.h"
+#include "steam_online_stage.h"
 #include "game_id.h"
 #include "app_paths.h"
 #include "diagnostics.h"
@@ -382,6 +383,59 @@ static int ds_summary_line(const char *m,size_t n,uint32_t *mask,uint64_t *unkno
     *effects_out=effects;*effects_v6=k==18;
     return 0;
 }
+/* Only complete records produced by pw_diagnostics.format_record. In
+ * particular a Wine/child message containing the same words is not a record. */
+static const char *online_record(const char *line,size_t length)
+{
+    const char *end=line+length;
+    if(length<8||memcmp(line,"REC seq=",8))return NULL;
+    const char *p=line+8,*start=p;
+    while(p<end&&*p>='0'&&*p<='9')++p;
+    if(p==start||*start=='0'||p-start>20||end-p<3||memcmp(p," t=",3))return NULL;
+    start=p+=3;
+    while(p<end&&*p>='0'&&*p<='9')++p;
+    if(p==start||p-start>19||end-p<21||*p++!='.')return NULL;
+    for(int i=0;i<9;++i)if(p[i]<'0'||p[i]>'9')return NULL;
+    return memcmp(p+9," PW_ONLINE ",11)?NULL:p+20;
+}
+static int online_number(const char *p,const char *end,const char *key,unsigned max,unsigned *out)
+{
+    size_t n=strlen(key);uint64_t value;
+    if((size_t)(end-p)<=n||memcmp(p,key,n))return 0;
+    p+=n;
+    if((*p=='0'&&end-p>1)||number_of(p,(size_t)(end-p),&value)||value>max)return 0;
+    *out=(unsigned)value;return 1;
+}
+typedef struct {unsigned stage;int released,failed;} OnlineStartup;
+static void online_progress(OnlineStartup *o,RuntimeSessionReport *r,const char *p,const char *end)
+{
+    unsigned v;
+    if(o->released||r->online_failure)return;
+    /* Existing status records remain authoritative even without milestones.
+     * Never encode an inferred failure in the host stage field. */
+    if(end-p>=16&&online_number(p,p+8,"status=",9,&v)&&online_number(p+8,end," stage=",13,&v)){
+        r->online_failure=(uint8_t)(v+1);
+        return;
+    }
+    if(online_number(p,end,"game=",1,&v)&&v==1){o->released=1;o->stage=0;return;}
+    if(!o->stage){
+        if(online_number(p,end,"begin=",1,&v)&&v==1)o->stage=SO_STAGE_TITLE;
+        return;
+    }
+    if(online_number(p,end,"channel=",4095,&v))o->stage=SO_STAGE_CHANNEL;
+    else if(online_number(p,end,"request=",1,&v)&&v==1)o->stage=SO_STAGE_REQUEST;
+    else if(online_number(p,end,"spawned=",1,&v))o->stage=v?SO_STAGE_WAIT:SO_STAGE_LOADER;
+    else if(online_number(p,end,"helper=",9,&v)){
+        static const uint8_t statuses[]={SO_STAGE_READY,SO_STAGE_WAIT,SO_STAGE_WAIT,SO_STAGE_TIMEOUT,
+            SO_STAGE_PROGRAM,SO_STAGE_SERVER,SO_STAGE_ENV,SO_STAGE_LOADER,SO_STAGE_PATH,SO_STAGE_EXITED};
+        if(!(v==8&&o->stage==SO_STAGE_CHANNEL))o->stage=statuses[v];
+    }else if(end-p>=11&&online_number(p,p+6,"wait=",5,&v)){
+        unsigned ms;
+        if(!online_number(p+6,end," ms=",120000,&ms))return;
+        if(v==5)o->stage=SO_STAGE_RESPONSE;
+        else if(v==1)o->stage=SO_STAGE_READY;
+    }else if(online_number(p,end,"end=",4,&v)&&v==2)o->failed=1;
+}
 int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_t not_before,RuntimeSessionReport *out)
 {
     if(!text||!out||!appid) return -1;
@@ -398,25 +452,15 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
     if(not_before&&(when+5<not_before||when>not_before+900)) {*out=r;return 0;}
     r.found=1;r.report_time=when;
     int exit_seen=0,done_failed=0,sud_refused=0;
+    OnlineStartup online={0};
     for(size_t at=end+1;at<size;) {
         size_t e=at;while(e<size&&text[e]!='\n')++e;
         const char *line=text+at;size_t n=e-at;at=e+1;
         if(n&&line[n-1]=='\r') --n;
         if(n>4096) continue;
         const char *m;
-        /* Only the title's entire record. Never display arbitrary Wine or helper text. */
-        static const char tag[]=" PW_ONLINE status=";
-        if(n>8&&!memcmp(line,"REC seq=",8)&&(m=contains(line,n,tag))){
-            const char *p=line+8;
-            while(p<m&&*p>='0'&&*p<='9')++p;
-            if(p==line+8||m-p<4||memcmp(p," t=",3))continue;
-            p+=3;while(p<m&&((*p>='0'&&*p<='9')||*p=='.'))++p;
-            if(p!=m)continue;
-            p=m+sizeof(tag)-1;
-            if(line+n-p<9||*p<'0'||*p>'9'||memcmp(p+1," stage=",7))continue;
-            p+=8;uint64_t stage;
-            if(line+n-p<=2&&!number_of(p,(size_t)(line+n-p),&stage)&&stage<=13)r.online_failure=(uint8_t)(stage+1);
-        }else if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
+        if(e<size&&(m=online_record(line,n)))online_progress(&online,&r,m,line+n);
+        else if(contains(line,n,"PW_WINE64 fault signal=")) r.faults++;
         /* 1.4.5 (docs/DENUVO.md): Wine 1290 closed the game through the ordinary exit; never a clean session */
         else if(runtime_sud_refusal_line(line,n)) sud_refused=1;
         else if((m=contains(line,n,"wine-ps5: hand-off to "))) {
@@ -449,7 +493,9 @@ int runtime_session_classify(const char *text,size_t size,uint32_t appid,uint64_
         }
     }
     if(r.frames_shown) r.content=1;
-    if(r.online_failure)r.outcome=RUNTIME_OUTCOME_START_FAILED;
+    if(online.stage&&r.online_failure<=1&&(r.faults||r.online_failure||online.failed||!strcmp(r.reason,"start-failed")))
+        r.online_start_stage=(uint8_t)online.stage;
+    if(r.online_failure||r.online_start_stage)r.outcome=RUNTIME_OUTCOME_START_FAILED;
     else if(r.faults||sud_refused) r.outcome=RUNTIME_OUTCOME_CRASH;   /* session_reason.c then names it "sud-refused" */
     else if(!strcmp(r.reason,"start-failed")||(done_failed&&!r.content)) r.outcome=RUNTIME_OUTCOME_START_FAILED;
     else if(!strcmp(r.reason,"close-timeout")) r.outcome=RUNTIME_OUTCOME_CLOSE_TIMEOUT;

@@ -86,6 +86,16 @@ foundation_ready() {
     bash "$f/tools/rebuild-libc.sh" > /out/foundation-libc.log 2>&1 || fail "foundation libc.prx"
 }
 
+record_imports() { # linked ELF, report prefix, provider stubs
+    local elf=$1 report=$2 stub
+    shift 2
+    (( $# )) || fail "no provider stubs for $elf"
+    llvm-nm-18 -D -j --undefined-only "$elf" | LC_ALL=C sort -u > "${report}_DYNAMIC_IMPORTS.txt"
+    for stub in "$@"; do
+        llvm-nm-18 -D -g -j --defined-only "$stub" | awk -v lib="${stub##*/}" 'NF { print lib, $1 }'
+    done > "${report}_EXPORTS.txt"
+}
+
 build_title() { # build_title OUTDIR [patches...]
     local out=$1; shift
     local tree=/work/prospero-win
@@ -104,7 +114,23 @@ build_title() { # build_title OUTDIR [patches...]
     cp "$dist/$binary" "$out/eboot.bin"
     # PEERS C39 (children, fork patches with Wine 1160-1162): the loader of programs a game starts, beside the eboot
     if [[ -f $dist/pw_child.elf ]]; then child_loader "$tree" "$dist"; cp "$dist/pw_child.elf" "$out/pw_child.elf"; fi
-    cp "$tree/build/native/PW_DYNAMIC_IMPORTS.txt" "$out/" 2>/dev/null || true
+    # Inspect the exact PIE and SDK used by this title, including the two
+    # local AGC stubs. The payload CRT has a separate provider set.
+    local sdk
+    sdk=$(sdk_ready)
+    record_imports "$tree/build/native/llvm-pie.elf" "$out/PW" \
+        "$sdk"/target/lib/*.so "$tree"/build/native/import-stubs/*.so
+    if [[ -f $out/pw_child.elf ]]; then
+        local payload soname
+        local -a providers=()
+        payload=$(payload_sdk_ready)
+        llvm-readelf-18 -d "$out/pw_child.elf" | awk -F '[][]' '/\(NEEDED\)/ { print $2 }' > "$out/PW_CHILD_NEEDED.txt"
+        while read -r soname; do
+            [[ $soname =~ ^lib[A-Za-z0-9_]+\.sprx$ ]] || fail "unknown payload SONAME: $soname"
+            providers+=("$payload/target/lib/${soname%.sprx}.so")
+        done < "$out/PW_CHILD_NEEDED.txt"
+        record_imports "$out/pw_child.elf" "$out/PW_CHILD" "${providers[@]}"
+    fi
     git -C "$tree" log --format='%H %s' "$PW_COMMIT..HEAD" > "$out/patches.txt"
     git -C "$tree" rev-parse HEAD > "$out/build_id.txt"
     (cd "$out" && sha256sum eboot.bin > SHA256SUMS && if [[ -f pw_child.elf ]]; then sha256sum pw_child.elf > pw_child.elf.sha256; fi)

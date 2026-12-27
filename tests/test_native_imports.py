@@ -34,3 +34,46 @@ class NativeImportTests(unittest.TestCase):
     def test_renaming_library_as_well_is_rejected(self):
         with self.assertRaises(RuntimeError):
             verify_appcontent_import(executable("libSceAppContentUtil", "libSceAppContentUtil"))
+
+
+class TitleProviders(unittest.TestCase):
+    def test_runtime_checks_the_container_output_for_every_title(self):
+        import runtime_build as rb
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import tempfile
+        with tempfile.TemporaryDirectory() as work, patch.object(rb, 'OUT', Path(work)), \
+             patch.object(rb, 'verify_tree', return_value=[]), patch.object(rb, 'run_title_container') as build:
+            for mode in ('title','intitle','control'):
+                out=Path(work)/'title-build'/mode
+                out.mkdir(parents=True)
+                bad='openat unlinkat renameat'.split()
+                (out/'PW_DYNAMIC_IMPORTS.txt').write_text('\nopen\n'+'\n'.join(bad))
+                (out/'PW_EXPORTS.txt').write_text('libkernel.so open\nlibkernel_sys.so openat\n'
+                    'libkernel_web.so unlinkat\nlibScePosixForWebKit.so renameat\nlibkernel_stub_weak.so openat\n')
+                with self.assertRaisesRegex(rb.BuildError, 'openat renameat unlinkat'):
+                    rb.title_cmd(SimpleNamespace(in_title=mode=='intitle',control=mode=='control'))
+                self.assertEqual(build.call_args.args[0],mode)
+                (out/'PW_DYNAMIC_IMPORTS.txt').write_text('open@FBSD_1.0\nexit\nsceAgcInit\n')
+                with (out/'PW_EXPORTS.txt').open('a') as f:
+                    f.write('libSceLibcInternal.so exit\nlibSceAgc.so sceAgcInit\n')
+                self.assertEqual(rb.check_title_imports(out), ['exit','open','sceAgcInit'])
+                (out/'PW_DYNAMIC_IMPORTS.txt').write_text('')
+                with self.assertRaisesRegex(rb.BuildError,'empty dynamic'):
+                    rb.check_title_imports(out)
+                (out/'PW_EXPORTS.txt').unlink()
+                with self.assertRaisesRegex(rb.BuildError,'PW_EXPORTS'):
+                    rb.check_title_imports(out)
+
+    def test_child_uses_payload_needed_libraries_only(self):
+        import runtime_build as rb
+        import tempfile
+        with tempfile.TemporaryDirectory() as work:
+            folder=Path(work)
+            (folder/'PW_CHILD_DYNAMIC_IMPORTS.txt').write_text('one\ntwo\n')
+            exports=folder/'PW_CHILD_EXPORTS.txt'
+            exports.write_text('libkernel_web.so one\nlibkernel_sys.so two\n')
+            self.assertEqual(rb.check_title_imports(folder,child=True),['one','two'])
+            exports.write_text('libkernel_web.so one\n')
+            with self.assertRaisesRegex(rb.BuildError,'pw_child.elf.*two'):
+                rb.check_title_imports(folder,child=True)

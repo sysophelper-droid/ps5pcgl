@@ -211,8 +211,6 @@ GPU_DEFSYMS = ["qsort_r", "mkstemps", "openlog", "popen", "pclose", "open_memstr
                "openat", "unlinkat", "fchmodat", "fstatat", "mkdirat", "renameat", "memfd_create"]
 # Bound only when the platform library defines ps5_<name> (newer SDK fork pins).
 GPU_OPTIONAL_DEFSYMS = ["localeconv", "strcasestr", "mkstemp", "readlink", "link", "symlink"]
-# Stubs whose imports a title never gets (null at run time).
-GPU_NULL_STUBS = {"libkernel_sys.so", "libScePosixForWebKit.so"}
 
 
 def gpu_crt(text):
@@ -266,7 +264,7 @@ def gpu_post_link_checks(llvm, elf, stubs, names):
             raise RuntimeError(f"Wariant GPU musi importowac {soname}.")
     undefined = ps5.run([llvm / "llvm-nm", "-D", "--undefined-only", elf], capture_output=True, text=True).stdout
     imports = {line.split()[-1].split("@")[0] for line in undefined.splitlines()
-               if len(line.split()) >= 2 and line.split()[-2] == "U"}
+               if len(line.split()) >= 2}
     # Mesa's absent entry points are hidden weak references resolved to NULL at
     # link time; a weak import left in .dynsym has no provider for the title
     # converter (archive built without -fvisibility-externs-nodllstorageclass=keep).
@@ -276,16 +274,18 @@ def gpu_post_link_checks(llvm, elf, stubs, names):
         raise RuntimeError(f"Slabe importy bez dostawcy ({len(weak)}), np. {weak[0]}; przebuduj RADV.")
     if "localeconv" in names and "localeconv" in imports:
         raise RuntimeError("localeconv nie zostal zwiazany z ps5_localeconv.")
-    exported = set()
-    for stub in sorted(stubs.glob("*.so")):
-        if stub.name in GPU_NULL_STUBS:
-            continue
-        listing = ps5.run([llvm / "llvm-nm", "-D", "--defined-only", stub], capture_output=True, text=True).stdout
-        exported |= {line.split()[-1].split("@")[0] for line in listing.splitlines() if line.split()}
-    null = sorted(imports - exported)
-    if null:
-        raise RuntimeError("Importy bez modulu dostepnego dla tytulu (NULL w czasie dzialania): " + " ".join(null[:20]))
-    return sorted(imports)
+    return check_eboot_providers(llvm, stubs, imports)
+
+
+def check_eboot_providers(llvm, stubs, imports):
+    def exports():
+        for stub in sorted(stubs.glob("*.so")):
+            if native_imports.title_provider(stub.name):
+                listing = ps5.run([llvm / "llvm-nm", "-D", "-g", "-j", "--defined-only", stub],
+                                  capture_output=True, text=True).stdout
+                for symbol in listing.split():
+                    yield stub.name, symbol
+    return native_imports.check_title_providers("eboot.bin", imports, exports())
 
 
 def gpu_link(llvm, env, radv, objdir, crt, objects, archives, stubs, pie):
@@ -724,6 +724,9 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
         ps5.run([ps5.SDK / "bin/prospero-lld", "-T", VENDOR / "ps5-pie.ld", "--eh-frame-hdr",
                  "--version-script", VENDOR / "app-symbols.map", "-e", "_start", "-o", pie,
                  crt, *objects, tls_archive, "--as-needed", *sorted(stubs.glob("*.so"))], env=env)
+        imports = ps5.run([llvm / "llvm-nm", "-D", "-j", "--undefined-only", pie],
+                          capture_output=True, text=True).stdout.split()
+        check_eboot_providers(llvm, stubs, imports)
     dynamic=ps5.run([llvm / "llvm-readelf","-d",pie],capture_output=True,text=True).stdout
     undefined=ps5.run([llvm / "llvm-nm","-u",pie],capture_output=True,text=True).stdout
     relocations=ps5.run([llvm / "llvm-readelf","-r",pie],capture_output=True,text=True).stdout

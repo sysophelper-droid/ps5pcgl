@@ -45,12 +45,12 @@ class IssueReportTests(unittest.TestCase):
         return int(flag), url, {k: v[0] for k, v in query.items()}
 
     def test_online_stage_is_numeric_bounded_and_survives_qr_trimming(self):
-        for stage in (100, 120, 123, 129, 130, 200, 213):
+        for stage in (100, 120, 123, 129, 130, 200, 213, 220, 223, 232):
             for mode in (1, 3):
                 _, url, data = self.report(mode=mode, online=stage, name="X"*256, consent=1)
                 self.assertTrue(data["codes"].endswith(f" online={stage}"), url)
                 self.assertNotIn("steam-online", url)
-        for stage in (0, 99, 131, 199, 214, 255):
+        for stage in (0, 99, 131, 199, 214, 219, 233, 255):
             self.assertNotIn("online=", self.report(online=stage)[2]["codes"])
 
     def test_false_by_default_and_explicit_consent_encodes_utf8(self):

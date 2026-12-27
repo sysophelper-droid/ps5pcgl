@@ -59,6 +59,27 @@ The screen identifies Steam Online and shows a translated reason. The issue's `c
 
 Run `python3 -m unittest tests.test_steam_online tests.test_steam_install_l2 tests.test_steam_online_privacy tests.test_issue_report`. The integrated fixture uses a synthetic account, client and launch backend. It covers internal storage and USB for x64 and 32-bit CEG. For the standalone suite, `--reuse-hosts` checks already built images against the pins and `--fork` adds the source-level path test. The archive tests read local Valve packages as data. Console checks still include Valve discovery, helper sign-in and readiness, a real LoadExec, game-local saves and return on both volumes.
 
+### Title startup stages
+
+The launcher keeps `online_failure` for exact host records and `online_start_stage` for title startup. Both use the same numeric stage on the result screen and in the issue report. A validated nonzero host stage wins. Stage zero without newer evidence retains code 200. No stage is guessed from a leftover ID marker. See [runtime .45](RUNTIME_45.md) for the private log grammar and import checks.
+
+| Code | Last evidence before failure |
+| --- | --- |
+| 220 | Online title selected, no channel result yet |
+| 221 | Channel opening or setup, check `channel` for errno |
+| 222 | Helper startup requested, no child acknowledgement yet |
+| 223 | Child acknowledged or waiting for the host |
+| 224 | Ready response under validation, game load still gated |
+| 225–227 | Timeout, early child exit, loader or server hook setup failure |
+| 228–230 | Missing program, environment unavailable, Wine server socket unavailable |
+| 231–232 | Invalid ready response, path mapping failure |
+
+**Verified from the sources.** With the in-title runtime kit, `wine64_main.c` selects the kit’s `pw_child.elf` and ntdll. The standalone title checks app0 and the sandbox path. `pw_helper_start` maps the configured `Z:/data/.../client/steam.exe` or `steam-ceg.exe` to its native file and converts slashes for Wine. `pw_helper_env` keeps `WINEPREFIX` and `WINEDEBUG=-all`, removes the helper and parent launch variables and supplies headless child flags. The child receives the server socket, restores the environment and starts Wine with the helper’s absolute Windows path. The loader’s READY means a Wine thread started. It does not confirm the first PE instruction.
+
+The PE derives `g_dir` from `GetModuleFileNameW`. Session input and responses use absolute `C:\ps5pcgl` paths. The executable’s folder supplies `.slots64` or `.slots32` and the client libraries before `SetCurrentDirectoryW`. The helper validates the session, slot table, file identity and interface layout before `ClientResult(SHC_BEGIN)`. That function creates `.client-result.tmp` beside the executable, writes 65 bytes, flushes, closes and moves it to `.client-result` before loading the Valve DLL. A missing result alone cannot distinguish failure to enter the PE from an earlier check or write failure.
+
+**Console only.** The app creates private directories and helpers with 0700 and session and slot files with 0600. The child runs under elfldr’s credentials. A successful parent open does not establish that the child can traverse both trees, read the session and slot files, or create, flush and rename files in both directories. Check the sequence through `spawned`, `wait`, `status` and `game` on both architectures. Do not loosen permissions or copy account data into logs.
+
 ## Client selection and compatibility
 
 The first Online install and the settings worker use a verified HTTPS GET of `steam_client_win64` with a generic user agent and no account data. Only the complete first `win64` object is parsed. The player’s decision refers to the same `bins_win64` descriptor shown in the window. The worker serializes installs with app and runtime jobs. The game lock excludes launches and Workshop operations. The private parent stores the inventory digest separately from the client directory. Staging is verified before moving the old tree aside. Recovery restores it if the second rename did not finish.

@@ -59,6 +59,27 @@ Ekran wskazuje Steam Online i przetłumaczoną przyczynę. Pole `codes` zgłosze
 
 Uruchom `python3 -m unittest tests.test_steam_online tests.test_steam_install_l2 tests.test_steam_online_privacy tests.test_issue_report`. Test integracji podstawia konto, klienta i mechanizm uruchamiania. Obejmuje pamięć wewnętrzną i USB dla x64 oraz 32-bitowego CEG. Osobny zestaw z `--reuse-hosts` porównuje gotowe programy z przypiętymi sumami, a `--fork` dodaje test ścieżek na źródłach Wine. Archiwa Valve są tylko danymi wejściowymi. Na konsoli trzeba jeszcze sprawdzić wykrycie gry przez Valve, logowanie i gotowość pomocnika, rzeczywiste LoadExec, zapis obok gry i powrót z obu nośników.
 
+### Etapy startu tytułu
+
+Pole `online_failure` jest przeznaczone dla dokładnych wpisów pomocnika, a `online_start_stage` dla startu tytułu. Ekran wyniku i zgłoszenie pokazują ten sam numer. Sprawdzony niezerowy etap pomocnika ma pierwszeństwo. Etap zero bez nowszych danych zachowuje kod 200. Pozostawiony znacznik ID nie jest podstawą do odgadywania etapu. [Runtime .45](RUNTIME_45.md) opisuje format prywatnych wpisów i kontrolę importów.
+
+| Kod | Ostatnia informacja przed błędem |
+| --- | --- |
+| 220 | Tytuł wybrał tryb online, brak wyniku otwierania kanału |
+| 221 | Otwieranie lub przygotowanie kanału, errno w `channel` |
+| 222 | Żądanie uruchomienia pomocnika, brak potwierdzenia procesu potomnego |
+| 223 | Potwierdzenie procesu lub oczekiwanie na pomocnika |
+| 224 | Kontrola odpowiedzi o gotowości przed zezwoleniem na start gry |
+| 225–227 | Limit czasu, wczesne zakończenie pomocnika, błąd programu ładującego lub mechanizmu serwera |
+| 228–230 | Brak programu, niedostępne środowisko, niedostępne gniazdo serwera Wine |
+| 231–232 | Błędne potwierdzenie gotowości, błąd mapowania ścieżki |
+
+**Potwierdzone w źródłach.** Dla środowiska wewnątrz aplikacji `wine64_main.c` wybiera `pw_child.elf` i ntdll z katalogu pakietu. Samodzielny tytuł sprawdza app0 i ścieżkę w piaskownicy. `pw_helper_start` mapuje `Z:/data/.../client/steam.exe` lub `steam-ceg.exe` na rzeczywisty plik i zamienia ukośniki dla Wine. `pw_helper_env` zachowuje `WINEPREFIX` i `WINEDEBUG=-all`, usuwa zmienne startowe pomocnika i rodzica oraz dodaje flagi pracy w tle. Proces potomny otrzymuje gniazdo serwera, odtwarza środowisko i uruchamia Wine z bezwzględną ścieżką Windows. READY programu ładującego potwierdza uruchomienie wątku Wine. Nie dowodzi wykonania pierwszej instrukcji PE.
+
+Pomocnik PE wyznacza `g_dir` przez `GetModuleFileNameW`. Pliki sesji i odpowiedzi mają bezwzględne ścieżki pod `C:\ps5pcgl`. Jeszcze przed `SetCurrentDirectoryW` pomocnik szuka obok programu `.slots64` lub `.slots32` i bibliotek klienta. Przed `ClientResult(SHC_BEGIN)` sprawdza sesję, tabelę, tożsamość plików i układ interfejsów. Ta funkcja tworzy obok programu `.client-result.tmp`, zapisuje 65 bajtów, synchronizuje, zamyka i przenosi plik do `.client-result` przed załadowaniem DLL Valve. Brak wyniku może oznaczać brak startu PE, błąd wcześniejszej kontroli lub brak możliwości zapisu.
+
+**Tylko na konsoli.** Aplikacja tworzy prywatne katalogi i programy z prawami 0700, a pliki sesji i tabel z 0600. Proces potomny korzysta z uprawnień elfldr. Udane otwarcie przez rodzica nie potwierdza możliwości przejścia przez oba drzewa, odczytu sesji i tabel ani tworzenia, synchronizacji i zmiany nazw w obu katalogach przez proces potomny. Na obu architekturach sprawdź kolejność `spawned`, `wait`, `status` i `game`. Zachowaj prawa dostępu i nie kopiuj danych konta do dziennika.
+
 ## Wybór i zgodność klienta
 
 Przy pierwszej instalacji online i w wątku ustawień pobieramy `steam_client_win64` przez HTTPS z weryfikacją certyfikatu, ogólnym nagłówkiem User-Agent i bez danych konta. Czytamy tylko pierwszy kompletny obiekt `win64`. Decyzja gracza dotyczy dokładnie tego opisu `bins_win64`, który pokazano w oknie. Wspólny wątek wyklucza równoczesną aktualizację aplikacji lub runtime’u. Blokada gry wyklucza start i zadania Warsztatu. Suma wykazu plików trafia do prywatnego katalogu nadrzędnego poza folderem klienta. Sprawdzamy nowy katalog przed przeniesieniem starego. Po przerwaniu drugiej zmiany nazwy odzyskujemy starą wersję.

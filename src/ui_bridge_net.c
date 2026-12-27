@@ -1148,6 +1148,7 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     memset(out, 0, sizeof(*out));
     out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
     out->session_changes = changes;
+    out->online_start_stage=report.found?report.online_start_stage:0;
     out->online_failure=report.found?report.online_failure:0;
     out->launcher_exit = report.found && report.launcher_exit;
     out->content = report.content;

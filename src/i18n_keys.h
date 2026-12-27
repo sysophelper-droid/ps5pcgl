@@ -1326,6 +1326,8 @@ enum {
     I18N_ONLINE_AWAY,   /* online.away */
     I18N_ONLINE_AWAY_OFF,   /* online.away_off */
     I18N_ONLINE_BACK,   /* online.back */
+    I18N_ONLINE_BAD_PATH,   /* online.bad_path */
+    I18N_ONLINE_BAD_RESPONSE,   /* online.bad_response */
     I18N_ONLINE_BUSY,   /* online.busy */
     I18N_ONLINE_CANCEL,   /* online.cancel */
     I18N_ONLINE_CANCELLED,   /* online.cancelled */
@@ -1333,16 +1335,19 @@ enum {
     I18N_ONLINE_CEG_ENV,   /* online.ceg_env */
     I18N_ONLINE_CEG_ERROR,   /* online.ceg_error */
     I18N_ONLINE_CHAIN,   /* online.chain */
+    I18N_ONLINE_CHANNEL_FAILED,   /* online.channel_failed */
     I18N_ONLINE_CLEANUP,   /* online.cleanup */
     I18N_ONLINE_CONFLICT,   /* online.conflict */
     I18N_ONLINE_DATA_ERROR,   /* online.data_error */
     I18N_ONLINE_DISABLE,   /* online.disable */
     I18N_ONLINE_EMPTY,   /* online.empty */
     I18N_ONLINE_ENABLE,   /* online.enable */
+    I18N_ONLINE_ENV_FAILED,   /* online.env_failed */
     I18N_ONLINE_FALLBACK,   /* online.fallback */
     I18N_ONLINE_FRIEND,   /* online.friend */
     I18N_ONLINE_FRIENDS,   /* online.friends */
     I18N_ONLINE_HANDOFF,   /* online.handoff */
+    I18N_ONLINE_HELPER_EXITED,   /* online.helper_exited */
     I18N_ONLINE_HOST_ERROR,   /* online.host_error */
     I18N_ONLINE_ID_CONFLICT,   /* online.id_conflict */
     I18N_ONLINE_IDS,   /* online.ids */
@@ -1358,6 +1363,7 @@ enum {
     I18N_ONLINE_LIBRARY_DATA,   /* online.library_data */
     I18N_ONLINE_LIBRARY_LINK,   /* online.library_link */
     I18N_ONLINE_LIMIT_ERROR,   /* online.limit_error */
+    I18N_ONLINE_LOADER_FAILED,   /* online.loader_failed */
     I18N_ONLINE_LOCAL,   /* online.local */
     I18N_ONLINE_LOGIN,   /* online.login */
     I18N_ONLINE_MODE,   /* online.mode */
@@ -1377,28 +1383,35 @@ enum {
     I18N_ONLINE_PREFIX,   /* online.prefix */
     I18N_ONLINE_PRESENCE,   /* online.presence */
     I18N_ONLINE_PREVIOUS,   /* online.previous */
+    I18N_ONLINE_PROGRAM_MISSING,   /* online.program_missing */
     I18N_ONLINE_PROGRESS,   /* online.progress */
     I18N_ONLINE_READY,   /* online.ready */
+    I18N_ONLINE_READY_STOPPED,   /* online.ready_stopped */
     I18N_ONLINE_REFRESH,   /* online.refresh */
     I18N_ONLINE_REFRESH_FAILED,   /* online.refresh_failed */
     I18N_ONLINE_REGISTRY,   /* online.registry */
     I18N_ONLINE_REMOVE,   /* online.remove */
     I18N_ONLINE_REPORT,   /* online.report */
+    I18N_ONLINE_REQUEST_FAILED,   /* online.request_failed */
     I18N_ONLINE_RETRY,   /* online.retry */
     I18N_ONLINE_RUNTIME_ERROR,   /* online.runtime_error */
     I18N_ONLINE_SCAN_HINT,   /* online.scan_hint */
     I18N_ONLINE_SELECTED,   /* online.selected */
+    I18N_ONLINE_SERVER_FAILED,   /* online.server_failed */
     I18N_ONLINE_SHOW,   /* online.show */
     I18N_ONLINE_STORAGE_ERROR,   /* online.storage_error */
     I18N_ONLINE_SUBSCRIBED,   /* online.subscribed */
     I18N_ONLINE_SYNC,   /* online.sync */
     I18N_ONLINE_TITLE,   /* online.title */
+    I18N_ONLINE_TITLE_STOPPED,   /* online.title_stopped */
     I18N_ONLINE_TRUST,   /* online.trust */
     I18N_ONLINE_UNSUPPORTED,   /* online.unsupported */
     I18N_ONLINE_VALVE,   /* online.valve */
     I18N_ONLINE_VERIFY_ERROR,   /* online.verify_error */
     I18N_ONLINE_VISIBLE,   /* online.visible */
+    I18N_ONLINE_WAIT_FAILED,   /* online.wait_failed */
     I18N_ONLINE_WAIT_FRIENDS,   /* online.wait_friends */
+    I18N_ONLINE_WAIT_TIMEOUT,   /* online.wait_timeout */
     I18N_ONLINE_WARN_JOIN,   /* online.warn_join */
     I18N_ONLINE_WARN_KEEP,   /* online.warn_keep */
     I18N_ONLINE_WARN_PLAY,   /* online.warn_play */

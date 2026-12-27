@@ -2,7 +2,7 @@
 
 [Polska wersja](../RUNTIME_45.md)
 
-Changes from [version .44](RUNTIME_44.md) for app 1.5.0. Built on 25 December 2026 in one pass, without a reproducibility comparison. Console checks remain pending.
+Changes from [version .44](RUNTIME_44.md) for app 1.5.0. Built on 27 December 2026 after two console trials, in one pass, without a reproducibility comparison. The hashes in section 4 describe this package.
 
 ## 1. App contract
 
@@ -19,6 +19,30 @@ The runtime also needs `child_processes`. The app reads both new flags from the 
 Only the `ps5pcgl/steam-host.ready` path in `PW_HELPER_READY` requires acknowledgement. Before starting the helper, the Wine thread opens the channel for the current prefix. The title requires a working child process hook, successful helper status and a return value of 1 from `pw_online_ready`. The timeout is 90 s or 120 s with CEG. Process exit, timeout or malformed responses abort launch. Diagnostics use status and stage codes. Other helpers remain optional.
 
 [Dependencies](DEPENDENCIES.md) covers the channel and Wine patches 1034 and 1059 from Playden. After a Wine change rebuild all of ntdll using the [runtime procedure](RUNTIME_BUILD.md).
+
+### Second trial on 13.60
+
+The application wrote the Wine table and handoff, and LoadExec reached the title. The original in-title PIE had 205 dynamic imports. The standalone title had 203. In both, only `openat`, `unlinkat` and `renameat` lacked a title provider. A null call fits the recorded signal 11 and zero instruction pointer. The launcher’s GPU shims do not carry over to a separately linked title.
+
+Patch 0165 builds the six channel paths once below `<prefix>/drive_c/ps5pcgl`. It checks each directory with `lstat`, opens the final directory without following links and retains its device and inode for comparison before use. Native `open`, `unlink` and `rename` take absolute paths. New files use `O_EXCL`, `O_NOFOLLOW` and 0600. Reads reject nonregular files, multiple hard links and oversized data. PFS can report zero links. The original mutex and nonblocking input poll remain. These path operations still require stable ancestors during each operation.
+
+### Provider checks
+
+`docker/runtime/build-title.sh` records the linked PIE’s dynamic imports and the exports of its SDK and local AGC stubs. After the container returns, `scripts/runtime_build.py title` checks the reports for PPSA99995, `--in-title` (PPSA99587 `pw.bin`) and `--control`. Missing reports, empty imports and symbols without providers stop the build. `libkernel_sys`, `libkernel_web`, WebKit and weak stub copies cannot satisfy title imports. The app’s GPU and CPU `eboot.bin` paths check the input PIE before SELF conversion. The CPU build does not inherit GPU shims.
+
+| Source | Provider or check |
+| --- | --- |
+| 0164, Wine patch 1307 | The ntdll change adds no title source. Its memory, mapping, signal and synchronization calls use existing Wine code or SDK exports including `shm_open`, `ftruncate`, `mmap`, `munmap`, `mprotect`, `close`, `pthread_sigmask` and mutex operations. The title check covers the PIE, not every PRX. |
+| 0165, channel and notifications | `libkernel.so` provides the file operations, `__error`, mutex lock/trylock/unlock, `kill`, `sysctl` and `sceKernelDlsym`. `libSceLibcInternal.so` provides the string and formatting functions, `getenv`, `exit` and `atexit`. `pw_helper_channel.c` and `pw_helper_notify.c` parse buffers without opening files. |
+| Late lookups | `environ` and `sceKernelSendNotificationRequest` are present in the kernel stub. Missing environment stops helper setup. `title_notify` checks its function pointer. The liveness probe treats EPERM as unknown and consults the process state for zombies. |
+| 0166, diagnostics | Fixed milestone formats pass the private filter and wait for the writer before the next startup step. The signal path keeps its direct fault record and takes no lock. Ordinary Wine and helper output stays filtered. |
+| `pw_child.elf` | elfldr loads a payload with its own CRT. Check its imports separately against the payload SDK stubs selected by `DT_NEEDED` and keep the firmware CRT check. The trial ELF’s 74 imports matched `libkernel_web`, `libSceLibcInternal` and `libSceNet`. The CRT recognizes multiple kernel library names. |
+
+### Reading a private session
+
+The title emits `PW_ONLINE` records without names, paths, account data, process IDs or program output. The existing session header still identifies the matching launch. `begin=1` marks online startup. `channel=N` is zero or the opening errno. `request=1` precedes helper startup. `spawned=1` confirms a child Wine thread and `spawned=0` means spawn failed. `helper=N` is the helper result. `wait=N ms=M` uses 0 for no wait, 1 for exact readiness, 2 for a reported failure, 3 for timeout, 4 for exit and 5 for an invalid acknowledgement. The existing failure record `status=N stage=S` carries the validated host stage. `game=1` releases the image load. `end=N` distinguishes other (0), normal Wine exit (1), startup failure (2), close timeout (3) and refusal (4). A fatal signal can prevent an end record.
+
+The launcher accepts only complete title records with a numeric sequence and the writer’s nine-digit fractional timestamp. Explicit host codes 1–13 take priority. A fault before `game=1` uses the last startup milestone. A later fault remains a game crash. Older logs without a trusted marker cannot locate an early title crash. See [the stage table and helper access audit](STEAM_ONLINE_INTEGRATION.md#title-startup-stages).
 
 ## 3. Verification and rollback
 
@@ -37,12 +61,12 @@ Compared with .44, `ntdll.prx`, the title program and `pw_child.elf` changed. Th
 
 | File | SHA-256 |
 |---|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `ecb7bfd5beeb60064d4e5234f7dd5c4f860804529683dc29399ab9203104f424` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `59f388fade92367ebf1b7e4c2248d89c89b5ca388438112c76c8a83ce929e2bc` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
-| `ps5pcgl-runtime.json` | `0239ad1956d12af55ab07de869f88d9a889b06fd0409fd74c2058b6ef4159583` |
-| `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
+| `ps5pcgl-runtime.json` | `62d568ac87905c4cd672c6144845fb66fd66cccb42e252e3192f41816926ef64` |
+| `pw.bin` | `d1a3fbf0573c9773150fb47185247ab8f2a13554017ec88a9316d6647b286fa6` |
 
-The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,416,791 bytes. It omits
+The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,419,520 bytes. It omits
 `lapy.elf` and `pw.bin`. The intermediate ZIP in `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
 still includes `pw.bin` and a different manifest. Both archives include `pw_child.elf`.
 Replacing that file would change the release archive digest. `tests.test_runtime45` checks the pin

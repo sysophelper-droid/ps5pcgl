@@ -7,54 +7,101 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#define BASE "steam-host.ready."
-#define TMP ".steam-host.ready.answer.new"
-static int make(int dir,const char *name,const char *data)
+enum { READY, SAY, ASK, ASK_TMP, ANSWER, ANSWER_TMP };
+static const char *const names[]={
+    "steam-host.ready","steam-host.ready.say","steam-host.ready.ask",
+    "steam-host.ready.ask.tmp","steam-host.ready.answer",".steam-host.ready.answer.new"
+};
+_Static_assert(sizeof(names)/sizeof(names[0])==PW_ONLINE_FILES,"channel paths");
+
+static int fail(int error){errno=error;return -1;}
+
+/* A title has no relative descriptor calls. Check every component before
+ * opening the real directory. Its fd pins the identity, never a path base. */
+static int paths(PwOnline *s,const char *prefix)
 {
-    int fd=openat(dir,name,O_NOFOLLOW|O_WRONLY|O_EXCL|O_CREAT,0600);
-    if(fd<0)return -1;
-    size_t n=strlen(data);
-    int ok=!n||write(fd,data,n)==(ssize_t)n;
-    if(close(fd)||!ok){unlinkat(dir,name,0);return -1;}
+    if(!prefix||prefix[0]!='/'||!prefix[1])return fail(EINVAL);
+    int n=snprintf(s->directory,sizeof(s->directory),"%s/drive_c/ps5pcgl",prefix);
+    if(n<0||(size_t)n>=sizeof(s->directory))return fail(ENAMETOOLONG);
+    char *start=s->directory+1;
+    for(char *p=start;;++p){
+        if(*p&&*p!='/')continue;
+        char end=*p;*p=0;
+        if(!*start||!strcmp(start,".")||!strcmp(start,".."))return fail(EINVAL);
+        struct stat st;
+        if(lstat(s->directory,&st))return -1;
+        if(!S_ISDIR(st.st_mode))return fail(ENOTDIR);
+        if(!end)break;
+        *p=end;start=p+1;
+    }
+    for(unsigned i=0;i<PW_ONLINE_FILES;++i){
+        n=snprintf(s->path[i],sizeof(s->path[i]),"%s/%s",s->directory,names[i]);
+        if(n<0||(size_t)n>=sizeof(s->path[i]))return fail(ENAMETOOLONG);
+    }
     return 0;
 }
-static void reset(int dir)
+static int current(const PwOnline *s)
 {
-    const char *names[]={BASE "ask",BASE "ask.tmp",BASE "answer",BASE "say",TMP};
-    for(size_t i=0;i<sizeof(names)/sizeof(names[0]);++i)unlinkat(dir,names[i],0);
+    struct stat held,now;
+    return s->fd>=0&&!fstat(s->fd,&held)&&!lstat(s->directory,&now)&&S_ISDIR(now.st_mode)&&
+           held.st_dev==now.st_dev&&held.st_ino==now.st_ino;
+}
+static int make(const char *path,const char *data)
+{
+    int fd=open(path,O_NOFOLLOW|O_WRONLY|O_EXCL|O_CREAT|O_CLOEXEC,0600);
+    if(fd<0)return -1;
+    struct stat st;
+    size_t n=strlen(data);
+    int error=0;
+    if(fstat(fd,&st))error=errno;
+    else if(!S_ISREG(st.st_mode)||st.st_nlink>1)error=EINVAL;
+    else if(n){
+        ssize_t wrote=write(fd,data,n);
+        if(wrote!=(ssize_t)n)error=wrote<0?errno:EIO;
+    }
+    if(close(fd)&&!error)error=errno;
+    if(error){unlink(path);return fail(error);}
+    return 0;
+}
+static void reset(const PwOnline *s)
+{
+    for(unsigned i=SAY;i<PW_ONLINE_FILES;++i)unlink(s->path[i]);
 }
 static void close_channel(PwOnline *s)
 {
-    if(s->fd>=0){reset(s->fd);close(s->fd);s->fd=-1;}
+    if(s->fd<0)return;
+    if(current(s))reset(s);
+    close(s->fd);s->fd=-1;
 }
 static int begin_locked(PwOnline *s,const char *prefix)
 {
     close_channel(s);
     s->pressed=1;s->next=s->seen=s->open=s->until=s->offset=0;
     s->limit=(PwHelperSayLimit){0};
-    if(!prefix||*prefix!='/')return -1;
-    int p=openat(AT_FDCWD,prefix,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(p<0)return -1;
-    int c=openat(p,"drive_c",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(p);if(c<0)return -1;
-    s->fd=openat(c,"ps5pcgl",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);close(c);
+    if(paths(s,prefix))return -1;
+    s->fd=open(s->directory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(s->fd<0)return -1;
-    reset(s->fd);
-    if(unlinkat(s->fd,"steam-host.ready",0)&&errno!=ENOENT){close_channel(s);return -1;}
-    if(make(s->fd,BASE "say","")||make(s->fd,BASE "answer","")){close_channel(s);return -1;}
+    if(!current(s)){close(s->fd);s->fd=-1;return fail(ENOTDIR);}
+    reset(s);
+    if((unlink(s->path[READY])&&errno!=ENOENT)||make(s->path[SAY],"")||make(s->path[ANSWER],"")){
+        int error=errno;close_channel(s);return fail(error);
+    }
     return 0;
 }
 int pw_online_begin(PwOnline *s,const char *prefix)
 {
-    if(!s)return -1;
+    if(!s)return fail(EINVAL);
     pthread_mutex_lock(&s->lock);
-    int rc=begin_locked(s,prefix);
+    int rc=begin_locked(s,prefix),error=errno;
     pthread_mutex_unlock(&s->lock);
+    if(rc)errno=error;
     return rc;
 }
-static size_t read_text(int dir,const char *name,size_t offset,char *text,size_t cap)
+static size_t read_text(const char *path,size_t offset,char *text,size_t cap)
 {
-    int fd=openat(dir,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW);if(fd<0)return 0;
+    int fd=open(path,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);if(fd<0)return 0;
     struct stat st;ssize_t n=0;
-    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_nlink<=1&&st.st_size<=1048576)
+    if(!fstat(fd,&st)&&S_ISREG(st.st_mode)&&st.st_nlink<=1&&st.st_size>=0&&st.st_size<=1048576)
         n=pread(fd,text,cap,(off_t)offset);
     close(fd);return n>0?(size_t)n:0;
 }
@@ -62,7 +109,7 @@ static size_t response(PwOnline *s,char *buf,size_t cap)
 {
     if(!s)return 0;
     pthread_mutex_lock(&s->lock);
-    size_t n=s->fd<0?0:read_text(s->fd,"steam-host.ready",0,buf,cap);
+    size_t n=current(s)?read_text(s->path[READY],0,buf,cap):0;
     pthread_mutex_unlock(&s->lock);
     return n;
 }
@@ -85,8 +132,9 @@ static void poll_locked(PwOnline *s,uint64_t now,int both,int (*notify)(const ch
     int edge=both&&!s->pressed;s->pressed=!!both;
     if(now>=s->next){
         s->next=now+200;
+        if(!current(s))return;
         char buf[1024],line[PW_HELPER_NOTIFY_TEXT];size_t at=0;
-        size_t n=read_text(s->fd,BASE "ask",0,buf,sizeof(buf));
+        size_t n=read_text(s->path[ASK],0,buf,sizeof(buf));
         PwHelperQuestion q;
         if(n&&pw_helper_question_parse(buf,n,&q)&&q.id>s->seen){
             s->seen=q.id;s->open=0;edge=0;
@@ -94,14 +142,15 @@ static void poll_locked(PwOnline *s,uint64_t now,int both,int (*notify)(const ch
                 s->open=q.id;s->until=now+1000u*q.seconds;
             }
         }
-        n=read_text(s->fd,BASE "say",s->offset,buf,sizeof(buf));
+        n=read_text(s->path[SAY],s->offset,buf,sizeof(buf));
         while(pw_helper_next_line(buf,n,&at,line,sizeof(line)))
             if(pw_helper_say_allowed(&s->limit,now))notify(line);
         s->offset+=at?at:(n==sizeof(buf)?n:0);
     }
     if(s->open&&(now>=s->until||edge)){
         char answer[48];pw_helper_answer_text(s->open,edge&&now<s->until,answer,sizeof(answer));
-        if(!make(s->fd,TMP,answer))renameat(s->fd,TMP,s->fd,BASE "answer");
+        if(current(s)&&!make(s->path[ANSWER_TMP],answer)&&rename(s->path[ANSWER_TMP],s->path[ANSWER]))
+            unlink(s->path[ANSWER_TMP]);
         s->open=0;
     }
 }

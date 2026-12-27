@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "bc046cb1784a51833197f3d6d5fe8e54430a6157237a5be4f31becc14294ce52",
-    "eboot_build_id": "7f743dd1c4b886920e935f02b23c0394ab3be34f",
+    "eboot_sha256": "a6afdd07ce85d782ec5927a04c7d8ef32bd7b8cdd5feab8efceead0db67a292a",
+    "eboot_build_id": "6b06c7b67e7e269b0ade5c1e617f9da71fc0eda9",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1106,7 +1106,7 @@
       },
       {
         "file": "0165-title-steam-online.patch",
-        "sha256": "ae1db556850354aa3a38441e13124be4d38c3741dbd79388d6c59d8a8f372731",
+        "sha256": "d0ef75cc860ca2b94cdffa50e57a9e45f4b2aace7cd1730b2339aa46c7dd50a6",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: require the Steam host handshake and poll its notification channel; ported in part from leolobato/prospero-win e15fc3af (LGPL-2.1-or-later)",
         "capabilities": [
           "steam_online"
@@ -1114,7 +1114,7 @@
       },
       {
         "file": "0166-title-restrict-Steam-session-diagnostics-to-status-r.patch",
-        "sha256": "3711cdcd9c46d900058484ef1960486e33ccf1ed6acb1a07df6f94bc2fe9f658",
+        "sha256": "6c9bfa33fa01e195073086e47e421a7a73ef2ece08b664a313cc251866a3ac13",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: restrict Steam session diagnostics to status records",
         "capabilities": []
       }

@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
 RELEASE = ROOT / 'dist/release' / ('runtime-' + VERSION)
-RELEASE_ZIP_SHA256 = 'ecb7bfd5beeb60064d4e5234f7dd5c4f860804529683dc29399ab9203104f424'
+RELEASE_ZIP_SHA256 = '59f388fade92367ebf1b7e4c2248d89c89b5ca388438112c76c8a83ce929e2bc'
 SOURCE = ROOT / 'steam_online/runtime'
 
 
@@ -121,7 +121,7 @@ int main(void){
                 self.assertEqual(path.read_text(), text)
                 (folder / 'runtime' / path.name).write_text(text)
             subprocess.run(['clang', '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', '-I', folder,
-                            ROOT / 'steam_online/tests/channel_test.c', *sorted((folder / 'runtime').glob('*.c')),
+                            '-include', ROOT / 'steam_online/tests/title_libc.h', ROOT / 'steam_online/tests/channel_test.c', *sorted((folder / 'runtime').glob('*.c')),
                             '-o', 'channel'], cwd=folder, check=True)
             subprocess.run([folder / 'channel', folder], cwd=folder, check=True, timeout=30)
 
@@ -132,6 +132,17 @@ int main(void){
         src = '#include <string.h>\n#include <assert.h>\n' + gate + r'''
 int main(void) {
     assert(session_format("PW_ONLINE status=%d stage=%d"));
+    assert(session_format("PW_ONLINE begin=1"));
+    assert(session_format("PW_ONLINE channel=%d"));
+    assert(session_format("PW_ONLINE request=1"));
+    assert(session_format("PW_ONLINE spawned=%d"));
+    assert(session_format("PW_ONLINE helper=%d"));
+    assert(session_format("PW_ONLINE wait=%d ms=%u"));
+    assert(session_format("PW_ONLINE game=1"));
+    assert(session_format("PW_ONLINE end=%d"));
+    assert(!session_format("PW_ONLINE channel=%d path=%s"));
+    assert(!session_format("PW_ONLINE wait=%d ms=%u id=%d"));
+    assert(!session_format("PW_ONLINE helper=%s"));
     assert(session_format("PW_WINE64 session_end reason=%s"));
     assert(!session_format("WINE %s"));
     assert(!session_format("%s %s"));
@@ -143,6 +154,17 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(['clang', '-std=c11', '-x', 'c', '-', '-o', tmp + '/check'], input=src, text=True, check=True)
             subprocess.run([tmp + '/check'], check=True)
+
+    def test_milestones_are_fixed_and_the_writer_drains_before_the_next_step(self):
+        main = added(self.logs, 'native/wine64_main.c')
+        expected = ['begin=1','channel=%d','request=1','spawned=%d','helper=%d','wait=%d ms=%u','game=1','end=%d']
+        for event in expected:
+            self.assertIn('"PW_ONLINE '+event+'"',main)
+        self.assertIn('if (restricted && !strncmp(format, "PW_ONLINE ", 10)) wait_for_writer();',self.logs)
+        self.assertIn('pid > 0',main)
+        self.assertIn('result.waited_ms',main)
+        self.assertIn('pw_online_error(&online)',self.title)
+        self.assertIn('PW_ONLINE status=%d stage=%d',self.logs)
 
     def test_docs(self):
         for path in ('docs/RUNTIME_45.md', 'docs/en/RUNTIME_45.md'):
@@ -185,3 +207,28 @@ int main(void) {
                 data = z.read(root + path)
                 self.assertIn(word, data)
                 self.assertEqual(hashlib.sha256(data).hexdigest(), files[path]['sha256'])
+
+    @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'in-title .45 not built')
+    def test_helper_imports_exist_in_packaged_wine(self):
+        """Check static PE names only. Forwarder resolution and access need the console."""
+        import shutil
+        reader = shutil.which('llvm-readobj-18') or shutil.which('llvm-readobj')
+        if not reader and Path('/opt/homebrew/opt/llvm@18/bin/llvm-readobj').is_file():
+            reader = '/opt/homebrew/opt/llvm@18/bin/llvm-readobj'
+        hosts = ROOT / 'build/steam-online'
+        if not reader or not all((hosts / exe).is_file() for exe in ('steam.exe', 'steam-ceg.exe')):
+            self.skipTest('requires llvm-readobj and existing helper images')
+        package = json.loads((PACKAGE / 'package.json').read_text())
+        with zipfile.ZipFile(PACKAGE / package['zip']) as archive, tempfile.TemporaryDirectory() as work:
+            for exe, arch in [('steam.exe','x86_64-windows'), ('steam-ceg.exe','i386-windows')]:
+                imports = subprocess.check_output([reader, '--coff-imports', hosts / exe], text=True)
+                libraries = re.findall(r'Import \{\n(.*?)\n\}', imports, re.S)
+                self.assertTrue(libraries)
+                for section in libraries:
+                    dll = re.search(r'Name: (\S+)', section)[1].lower()
+                    symbols = set(re.findall(r'Symbol: (\S+)', section))
+                    self.assertTrue(symbols)
+                    path = Path(work) / 'module.dll'
+                    path.write_bytes(archive.read(f'pw-{VERSION}/win/wine/lib/wine/{arch}/{dll}'))
+                    exports = subprocess.check_output([reader, '--coff-exports', path], text=True)
+                    self.assertEqual(symbols - set(re.findall(r'Name: (\S+)', exports)), set(), (exe,dll))

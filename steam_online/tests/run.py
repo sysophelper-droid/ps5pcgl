@@ -102,7 +102,7 @@ def channel():
         work=Path(work).resolve()
         (work/'drive_c/ps5pcgl').mkdir(parents=True)
         run('cc','-std=gnu11','-pthread','-fsanitize=thread','-O1','-g','-I'+str(SO),
-            SO/'tests/channel_test.c',*sorted((SO/'runtime').glob('*.c')),'-o',work/'channel')
+            '-include',SO/'tests/title_libc.h',SO/'tests/channel_test.c',*sorted((SO/'runtime').glob('*.c')),'-o',work/'channel')
         run(work/'channel',work,cwd=work)
 
 def hosts(reuse=False):

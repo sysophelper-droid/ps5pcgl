@@ -200,6 +200,38 @@ class RuntimeLaunchTests(unittest.TestCase):
             for bad in ['STDOUT ' + line, line + ' extra', 'PW_ONLINE status=2 stage=14']:
                 self.assertEqual(self.classify(LOGS['clean'] + rec(7, bad))['name'], 'clean')
 
+    def test_online_startup_fault_before_and_after_game_release(self):
+        fault = 'PW_WINE64 fault signal=0x000000000000000b addr=0x0 rip=0x0\n'
+        text = report()
+        for seq,(word,code) in enumerate([('begin=1',220),('channel=0',221),('request=1',222),
+                                         ('spawned=1',223),('helper=0',224),('wait=1 ms=137',224)],1):
+            text += rec(seq,'PW_ONLINE '+word)
+            r = self.classify(text+fault)
+            self.assertEqual((r['name'],r['faults'],r['online_failure'],r['online_start_stage']),
+                             ('start-failed',1,0,code),r)
+        game = text+rec(7,'PW_ONLINE game=1')
+        r = self.classify(game+fault)
+        self.assertEqual((r['name'],r['online_start_stage']),('crash',0))
+        self.assertEqual(self.classify(game+rec(8,'PW_ONLINE end=1')+rec(9,'PW_WINE64 session_end reason=wine-exit'))['name'],'no-frame')
+        self.assertEqual(self.classify(report()+rec(1,'STDOUT PW_ONLINE begin=1')+fault)['name'],'crash')
+
+    def test_online_helper_status_and_host_codes_do_not_collide(self):
+        start = report()+rec(1,'PW_ONLINE begin=1')
+        for status,stage in [(3,225),(4,228),(5,230),(6,229),(7,227),(8,232),(9,226)]:
+            out=self.classify(start+rec(2,f'PW_ONLINE helper={status}')+rec(3,f'PW_ONLINE status={status} stage=0'))
+            self.assertEqual((out['online_failure'],out['online_start_stage']),(1,stage))
+        out=self.classify(start+rec(2,'PW_ONLINE channel=13')+rec(3,'PW_ONLINE helper=8')+rec(4,'PW_ONLINE status=8 stage=0'))
+        self.assertEqual(out['online_start_stage'],221)
+        out=self.classify(start+rec(2,'PW_ONLINE helper=0')+rec(3,'PW_ONLINE wait=5 ms=120000')+rec(4,'PW_ONLINE status=0 stage=0'))
+        self.assertEqual(out['online_start_stage'],231)
+        out=self.classify(start+rec(2,'PW_ONLINE helper=2')+rec(3,'PW_ONLINE status=2 stage=8'))
+        self.assertEqual((out['online_failure'],out['online_start_stage']),(9,0))
+        good=rec(2,'PW_ONLINE status=2 stage=8')
+        for bad in [good[:-1],good.replace('seq=2','seq='),good.replace('12.000000001','..'),
+                    good.replace('stage=8','stage=08'),good.replace('status=2','status=10'),
+                    good.replace('stage=8','stage=8\0'),good.replace('PW_ONLINE','WINE PW_ONLINE')]:
+            self.assertEqual(self.classify(start+bad)['online_failure'],0,bad)
+
     def test_session_log_classification(self):
         expect={'clean':'clean','crash':'crash','fault_top_only':'clean','no_frame':'no-frame','alive_only':'clean','timeout':'close-timeout',
                 'start_failed':'start-failed','done_failed':'start-failed','done_ok_cut':'unknown','unknown':'unknown',

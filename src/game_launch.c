@@ -3777,7 +3777,7 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     if(!j||!j->appid){errno=EINVAL;return -1;}
 #if PS5PCGL_STEAM_ONLINE
     if(game_id_steam_appid(j->appid)){
-        if(session&&session->online_failure)(void)online_forget(j->appid,NULL);
+        if(session&&(session->online_failure||session->online_start_stage))(void)online_forget(j->appid,NULL);
         online_startup();
     }
 #endif

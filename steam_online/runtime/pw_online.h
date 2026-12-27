@@ -5,8 +5,10 @@
 #include <pthread.h>
 /* Initialize once before either thread starts. Do not copy a live mutex. */
 #define PW_ONLINE_INIT { .lock=PTHREAD_MUTEX_INITIALIZER, .fd=-1 }
+enum { PW_ONLINE_PATH=1024, PW_ONLINE_FILES=6 };
 typedef struct {
     pthread_mutex_t lock;
+    char directory[PW_ONLINE_PATH],path[PW_ONLINE_FILES][PW_ONLINE_PATH];
     int fd,pressed;
     uint64_t next,seen,open,until;
     size_t offset;

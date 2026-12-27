@@ -240,6 +240,29 @@ static void check_platform(const char *base)
     test_close(root);
 }
 
+#ifdef SO_TEST_CWD
+/* Check what the title can see before handing argv to pw_child. Wine and
+ * the PE process still need the console's credential and path checks. */
+static void helper_paths(const PwHelperConfig *helper,const char *prefix,const char *parent,int ceg)
+{
+    char path[1024],expected[1024],wine[1024],overrides[256];
+    assert(!strncmp(helper->program,"Z:\\",3));
+    assert(!pw_wine_launch_host_dir(prefix,helper->program,path,sizeof(path)));
+    snprintf(expected,sizeof(expected),"%s/client/%s",parent,ceg?"steam-ceg.exe":"steam.exe");
+    assert(!strcmp(path,expected)&&!access(path,R_OK));
+    strcpy(strrchr(path,'/')+1,ceg?".slots32":".slots64");
+    assert(!access(path,R_OK));
+    assert(!pw_wine_launch_host_dir(prefix,helper->ready,path,sizeof(path)));
+    snprintf(expected,sizeof(expected),"%s/drive_c/ps5pcgl/steam-host.ready",prefix);
+    assert(!strcmp(path,expected));
+    snprintf(wine,sizeof(wine),"WINEPREFIX=%s",prefix);
+    char *env[]={wine,"PW_CHILDREN=1","PW_HELPER=Z:/test.exe","PW_HELPER_READY=1:test","WINEDEBUG=-all",NULL};
+    const char *child[16];
+    int count=pw_helper_env(env,child,16,overrides,sizeof(overrides));
+    assert(count==5&&!strcmp(child[0],wine)&&!strcmp(child[1],"WINEDEBUG=-all"));
+    assert(!strcmp(child[3],"PW_CHILD=1")&&!strcmp(child[4],"WINE_PS5_HEADLESS=1")&&!child[5]);
+}
+#endif
 static void check_launch(const char *base,const char *parent)
 {
     unsigned char buf[512];SteamWriter w;SoAccount a;
@@ -343,6 +366,9 @@ static void check_launch(const char *base,const char *parent)
 #endif
     PwHelperConfig helper;
     assert(pw_helper_parse(spec.env[1]+strlen("PW_HELPER="),spec.env[2]+strlen("PW_HELPER_READY="),&helper)==PW_HELPER_PARSE_OK);
+#ifdef SO_TEST_CWD
+    helper_paths(&helper,prefix,parent,0);
+#endif
     assert(helper.wait_s==90&&!strcmp(helper.ready,"C:\\ps5pcgl\\steam-host.ready"));
 #endif
     assert(!strstr(profile,session.token)&&!strstr(profile,"online-session.txt"));
@@ -381,6 +407,9 @@ static void check_launch(const char *base,const char *parent)
     assert(spec.env_count==5&&!strcmp(spec.env[4],"PW_DEBUG_REGS=1"));
 #ifdef SO_TEST_FORK
     assert(pw_helper_parse(spec.env[1]+strlen("PW_HELPER="),spec.env[2]+strlen("PW_HELPER_READY="),&helper)==PW_HELPER_PARSE_OK);
+#ifdef SO_TEST_CWD
+    helper_paths(&helper,prefix,parent,1);
+#endif
     assert(helper.wait_s==120);
     const char *child[16];char overrides[512];char *environment[]={spec.env[4],NULL};
     assert(pw_helper_env(environment,child,16,overrides,sizeof(overrides))>0&&!strcmp(child[0],"PW_DEBUG_REGS=1"));

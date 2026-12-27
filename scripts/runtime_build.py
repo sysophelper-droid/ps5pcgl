@@ -105,6 +105,7 @@ import make_template as mt  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
 import ps5  # noqa: E402  (the payload SDK check)
 import runtime_release as rr  # noqa: E402
+import native_imports  # noqa: E402
 
 PW_LOCK = ROOT / "third_party/prospero-win/UPSTREAM.json"
 GBE_LOCK = ROOT / "third_party/gbe_fork/UPSTREAM.json"
@@ -366,6 +367,23 @@ def run_title_container(mode: str, pw: dict) -> None:
            TITLE_IMAGE, "bash", "/scripts/build-title.sh", mode, check=True)
 
 
+def check_title_imports(directory: Path, *, child: bool = False) -> list[str]:
+    """Fail closed for both fork titles and the unpatched control build."""
+    prefix = "PW_CHILD" if child else "PW"
+    try:
+        imports = (directory / f"{prefix}_DYNAMIC_IMPORTS.txt").read_text().split()
+        exports = (directory / f"{prefix}_EXPORTS.txt").read_text().splitlines()
+        pairs = (row.split() for row in exports)
+        if child:
+            # Only the payload SDK stubs matching this ELF's DT_NEEDED.
+            # The payload CRT can select libkernel_web or libkernel_sys.
+            return native_imports.check_providers("pw_child.elf", imports, (symbol for _, symbol in pairs))
+        binary = "pw.bin" if directory.name == "intitle" else "PPSA99995/eboot.bin"
+        return native_imports.check_title_providers(binary, imports, pairs)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise BuildError(f"{directory.name} import check: {error}") from error
+
+
 def title_cmd(args) -> int:
     pw, _gbe = locks()
     problems = verify_tree()
@@ -374,9 +392,13 @@ def title_cmd(args) -> int:
     mode = "control" if args.control else "intitle" if getattr(args, "in_title", False) else "title"
     run_title_container(mode, pw)
     eboot = OUT / "title-build" / mode / "eboot.bin"
+    imports = check_title_imports(eboot.parent)
     digest = rm.sha256_file(eboot)
-    say(f"{mode} eboot.bin {digest}")
+    say(f"{mode} eboot.bin {digest} ({len(imports)} imports with title providers)")
+    # pw_child.elf is an elfldr payload. Its SDK CRT has additional kernel
+    # providers. Keep the payload CRT check separate from the title ABI.
     if not args.control and (eboot.parent / "pw_child.elf").is_file():
+        check_title_imports(eboot.parent, child=True)
         ps5.check_payload(eboot.parent / "pw_child.elf")
     pinned = pw["fork"].get("control_eboot_sha256" if args.control else "in_title_eboot_sha256" if mode == "intitle"
                             else "eboot_sha256")

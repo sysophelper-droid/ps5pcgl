@@ -120,6 +120,7 @@ typedef struct {
     uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
     uint8_t memory_offer;               /* 1.4.5: 1 = ask about the memory fix (game_launch_memory_offer) */
     uint8_t session_changes;            /* SESSION_CHANGE_* saved by game_launch_finish */
+    uint8_t online_start_stage;       /* validated or inferred title startup stage, separate from host codes */
     uint8_t online_failure;
     uint8_t launcher_exit;              /* Wine ended the launcher after the hand-off */
     uint8_t content;                    /* runtime reported a presented frame or completed loading */

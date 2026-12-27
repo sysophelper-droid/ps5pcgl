@@ -3634,6 +3634,7 @@ static int relaunch(void)
         {UI_OUTCOME_CRASH, SESSION_CHANGE_EXECUTABLE, 0, 1, 300, 1},
         {UI_OUTCOME_NO_FRAME, SESSION_CHANGE_ARGUMENTS, 0, 0, 20, 1},
         {UI_OUTCOME_START_FAILED, SESSION_CHANGE_WORKDIR, 0, 0, 20, 1},
+        {UI_OUTCOME_START_FAILED, 0, 0, 0, 0, 0},
         {UI_OUTCOME_CLOSE_TIMEOUT, SESSION_CHANGE_EPIC_ARGS, 0, 0, 20, 1},
         {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 1, 1, SESSION_MEMFIX_WINDOW_S - 1, 1},
         {UI_OUTCOME_CLEAN, SESSION_CHANGE_EXECUTABLE, 1, 1, SESSION_MEMFIX_WINDOW_S, 0},
@@ -3642,10 +3643,13 @@ static int relaunch(void)
         recover_report = (UiLaunchReport){.appid = appid, .outcome = cases[i].outcome, .session_changes = cases[i].saved,
                                           .launcher_exit = cases[i].launcher_exit, .content = cases[i].content,
                                           .started_at = 1761300000, .ended_at = 1761300000 + cases[i].seconds};
-        if(cases[i].outcome==UI_OUTCOME_START_FAILED)recover_report.online_failure=9;
+        if(cases[i].outcome==UI_OUTCOME_START_FAILED){
+            if(cases[i].saved)recover_report.online_failure=9;
+            else recover_report.online_start_stage=SO_STAGE_TITLE;
+        }
         UiBridge *b = ui_bridge_create(&o);
         const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
-        CHECK(m->launch.online_stage==(recover_report.online_failure?208:0)&&
+        CHECK(m->launch.online_stage==(recover_report.online_failure?208:recover_report.online_start_stage)&&
               m->last_launch_codes.online_stage==m->launch.online_stage,6319);
         CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.relaunch_changes == (cases[i].shown ? cases[i].saved : 0), 6320);
         CHECK(ui_bridge_intent(b, &other, clock_ms) == 1, 6321);
