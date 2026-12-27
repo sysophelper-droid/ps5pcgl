@@ -20,8 +20,10 @@ class IssueReportTests(unittest.TestCase):
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I", ROOT / "src",
                         ROOT / "tests/issue_report_harness.c", ROOT / "src/issue_report.c", "-o", cls.program], check=True)
 
-    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game", firmware=None, model=None, access=None):
-        env = {k: v for k, v in os.environ.items() if k not in ("ISSUE_FW", "ISSUE_MODEL", "ISSUE_ACCESS")}
+    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game", firmware=None, model=None, access=None, online=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("ISSUE_FW", "ISSUE_MODEL", "ISSUE_ACCESS", "ISSUE_ONLINE")}
+        if online is not None:
+            env["ISSUE_ONLINE"] = str(online)
         if access:
             env["ISSUE_ACCESS"] = "%d,%d" % access
         if firmware is not None:
@@ -41,6 +43,15 @@ class IssueReportTests(unittest.TestCase):
         query = parse_qs(u.query, keep_blank_values=True, strict_parsing=True, errors="strict")
         self.assertTrue(all(len(v) == 1 for v in query.values()))
         return int(flag), url, {k: v[0] for k, v in query.items()}
+
+    def test_online_stage_is_numeric_bounded_and_survives_qr_trimming(self):
+        for stage in (100, 120, 123, 129, 130, 200, 213):
+            for mode in (1, 3):
+                _, url, data = self.report(mode=mode, online=stage, name="X"*256, consent=1)
+                self.assertTrue(data["codes"].endswith(f" online={stage}"), url)
+                self.assertNotIn("steam-online", url)
+        for stage in (0, 99, 131, 199, 214, 255):
+            self.assertNotIn("online=", self.report(online=stage)[2]["codes"])
 
     def test_false_by_default_and_explicit_consent_encodes_utf8(self):
         title = 'Żółć &?+#=% ~_-. 世界'

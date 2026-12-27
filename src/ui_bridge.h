@@ -132,6 +132,7 @@ typedef struct {
     char reason[UI_LAUNCH_REASON];      /* deprecated: built-in Polish detail of the last failure, "" none */
     uint8_t note;                       /* UI_LAUNCH_NOTE_* of the last successful preflight/start */
     I18nCode reason_code;               /* the detail of the last failure as key + parameters, id 0 = none */
+    uint8_t online_stage;
 } UiLaunchProgress;
 
 /* Night 2026-11-15 L3 "Moje presety": one command for UiBridgeOps.preset_run (UI_PRESET_CMD_*) and its outcome. */

@@ -7,6 +7,7 @@
 #include "memory_budget.h"
 #include "diagnostics.h"
 #include "runtime_prospero.h"
+#include "../steam_online/tests/fs_shim.h"
 #include "steam_cloud.h"
 #include "steam_manifest.h"
 #include <errno.h>
@@ -152,7 +153,14 @@ int main(int argc,char **argv){
  if(!strcmp(argv[1],"options")&&argc==3)return cmd_options(argv[2]);
  if(!strcmp(argv[1],"spell")&&argc>=4)return cmd_spell(argc-2,argv+2);
  if(!strcmp(argv[1],"keep")&&argc==5)return cmd_keep(argv+2);
- if(!strcmp(argv[1],"link")&&argc==5)return cmd_link(argv+2);
+ if(!strcmp(argv[1],"link")&&argc>=5){
+  if(argc>5){shim_tracked=1;shim_symlink_errno=atoi(argv[5]);}
+  if(argc>6)runtime_fail_at_for_test((unsigned)atoi(argv[6]),EIO);
+  return cmd_link(argv+2);
+ }
+ if(!strcmp(argv[1],"unlink")&&argc==3){
+  printf("{\"rc\":%d}\n",runtime_prefix_steam_unlink(argv[2]));return 0;
+ }
  if(!strcmp(argv[1],"winpath")&&argc==4)return cmd_winpath(argv+2);
  if(!strcmp(argv[1],"render")&&argc==6)return cmd_render(argv+2);
  if(!strcmp(argv[1],"cloud")&&argc>=5)return cmd_cloud(argc-2,argv+2);

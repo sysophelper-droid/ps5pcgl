@@ -43,6 +43,8 @@ int runtime_json_put_string(char *out,size_t capacity,size_t *used,const char *t
  * final file mode (0666 for files the runtime title reads/writes). 0 written,
  * 1 identical content already present (untouched), -1 errno. */
 int runtime_write_atomic(const char *path,const void *data,size_t size,unsigned mode);
+/* Only for replaceable, non-secret install metadata on possibly mode-less media. */
+int runtime_write_game_cache(const char *path,const void *data,size_t size);
 /* Read a whole regular file (no links) of at most limit bytes into a
  * memory_budget buffer (+ NUL). 0, 1 absent, -1 errno (EFBIG over limit). */
 int runtime_read_file(const char *path,size_t limit,char **data,size_t *size);
@@ -278,11 +280,14 @@ int runtime_windows_path_at(const char *windows_dir,const char *relative,char *o
 /* L2 steamapps path (Playden #826): <prefix>/drive_c/Program Files (x86)/Steam/steamapps/common/<installdir> becomes a link to
  * game_dir (an older link to another folder - the game moved - is replaced; parents made 0777) and windows_dir gets
  * "C:\Program Files (x86)\Steam\steamapps\common\<installdir>". installdir: one Windows-safe name (appinfo config/installdir).
- * 0 ready, 1 not possible (a real folder/file of that name, links unsupported, bad name: the game keeps Z:\, windows_dir ""),
+ * 0 ready, 1 not possible (a real folder/file of that name, bad name: the game keeps Z:\, windows_dir ""),
  * -1 errno. Wine must not run (prepare stage). */
 #define RUNTIME_STEAM_COMMON "drive_c/Program Files (x86)/Steam/steamapps/common"
 #define RUNTIME_STEAM_COMMON_WINDOWS "C:\\Program Files (x86)\\Steam\\steamapps\\common"
 int runtime_prefix_steam_link(const char *prefix_dir,const char *installdir,const char *game_dir,char *windows_dir,size_t capacity);
+/* Only the online library may use Wine's virtual link fallback. */
+int runtime_prefix_steam_link_offline(const char *,const char *,const char *,char *,size_t);
+int runtime_prefix_steam_unlink(const char *prefix_dir);
 /* Profile id / file name for a game: its game_id_stem (steam-<appid>), <stem>.profile. -1 invalid game id. */
 int runtime_profile_id(uint32_t appid,char out[32]);
 /* 1 when the generator leaves the preset line out: a pad mode (xinput, dualsense) is the pad alone, so a

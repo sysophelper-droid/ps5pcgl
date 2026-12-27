@@ -107,7 +107,7 @@ int online_tile_locked(OnlineLaunch *x)
     SoOptions o={0};
     int rc=options_locked(x->owner,x->spec->appid,&o,0);
     if(!rc&&!o.keep)rc=SO_AUTH;
-    if(!rc)rc=record_locked(x->spec,x->owner);
+    if(!rc){so_stage(&x->launch,SO_STAGE_INDEX);rc=record_locked(x->spec,x->owner);}
     if(!rc)rc=so_prepare_tile(x->owner,&x->launch,x->spec);
     pthread_mutex_unlock(&journal);return rc;
 }

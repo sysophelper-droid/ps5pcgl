@@ -29,7 +29,7 @@ int fixture_renameat(int d,const char *from,int dest,const char *to)
         usleep(30000);
         assert(!atomic_load(&finished)); /* the tile still holds the journal */
     }
-    return renameat(d,from,dest,to);
+    return test_renameat(d,from,dest,to);
 }
 int fixture_finish_race(void)
 {
@@ -38,7 +38,7 @@ int fixture_finish_race(void)
 }
 int fixture_fstatat(int d,const char *name,struct stat *st,int flags)
 {
-    int rc=fstatat(d,name,st,flags);
+    int rc=test_fstatat(d,name,st,flags);
     if(!rc&&fixture_links!=1&&!strncmp(name,"pending-",8))st->st_nlink=fixture_links;
     return rc;
 }
@@ -50,9 +50,19 @@ int fixture_fsync(int fd)
         snprintf(dir,sizeof(dir),"%s/%s",prefix,fixture_sync==1?"drive_c/ps5pcgl":"drive_c/users/prospero/AppData/Local/Steam");
         if(!fstat(fd,&here)&&!stat(dir,&want)&&here.st_dev==want.st_dev&&here.st_ino==want.st_ino){errno=EIO;return -1;}
     }
-    return fsync(fd);
+    return test_fsync(fd);
 }
 
+/* Translate the temporary private root for the native PFS link-count check. */
+int console_links_valid(const char *,uint64_t);
+int settings_file_links_valid(const char *dir,uint64_t links)
+{
+    const char *root=app_paths_private_root();size_t len=strlen(root);
+    char mapped[1024];
+    if(!strncmp(dir,root,len)&&snprintf(mapped,sizeof(mapped),APP_PATHS_DATA_ROOT "%s",dir+len)<(int)sizeof(mapped))
+        dir=mapped;
+    return console_links_valid(dir,links);
+}
 static int sent;
 int steam_cm_send(SteamCM *cm,unsigned kind,SteamSlice body,uint64_t id,const char *method)
 {(void)cm;(void)kind;(void)body;(void)id;(void)method;++sent;return 0;}

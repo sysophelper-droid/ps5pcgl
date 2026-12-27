@@ -756,7 +756,7 @@ typedef struct {
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
                                 drawn with i18n_code_text (active language) */
     uint8_t memory_fix;      /* 1.4.5 RESULT: UI_MEMFIX_* - the memory fix question for this game (game_launch_memory_offer) */
-    uint8_t online_failure;
+    uint8_t online_failure,online_stage;
     uint8_t relaunch_changes; /* RESULT with saved hand-off changes: SESSION_CHANGE_* */
 } UiLaunch;
 static inline int ui_launch_upload_pending(const UiLaunch *launch){

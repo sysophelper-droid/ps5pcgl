@@ -831,7 +831,7 @@ int runtime_prefix_processors(const char *prefix_dir,const RuntimeCpu *cpu,unsig
     done:{int e=errno;memory_free(v);memory_free(keys);errno=e;}
     return rc;
 }
-int runtime_write_atomic(const char *path,const void *data,size_t size,unsigned mode)
+static int write_atomic(const char *path,const void *data,size_t size,unsigned mode,int game_cache)
 {
     char temporary[PATH];
     if(!path||path[0]!='/'||(!data&&size)){errno=EINVAL;return -1;}
@@ -839,20 +839,31 @@ int runtime_write_atomic(const char *path,const void *data,size_t size,unsigned 
     struct stat st;
     if(!lstat(path,&st)) {
         if(!S_ISREG(st.st_mode)){errno=S_ISLNK(st.st_mode)?ELOOP:EISDIR;return -1;}
-        if(same_file_content(path,data,size)){if((st.st_mode&0777)!=(mode&0777))(void)chmod(path,(mode_t)mode);return 1;}
+        if(same_file_content(path,data,size)){if(!game_cache&&(st.st_mode&0777)!=(mode&0777))(void)chmod(path,(mode_t)mode);return 1;}
     } else if(errno!=ENOENT) return -1;
     /* 1.4.5 review: a fresh temporary file - an entry left at its name (a hard link to another file) is unlinked, never
      * truncated through */
     if(unlink(temporary)&&errno!=ENOENT) return -1;
     int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,(mode_t)mode),rc=-1;
     if(fd<0) return -1;
-    if(fchmod(fd,(mode_t)mode)||checkpoint()||write_all(fd,data,size)||checkpoint()||fsync(fd)) goto done;
+    if((!game_cache&&fchmod(fd,(mode_t)mode))||checkpoint()||write_all(fd,data,size)||checkpoint()||fsync(fd)) goto done;
     if(close(fd)){fd=-1;goto done;}
     fd=-1;
-    if(checkpoint()||rename(temporary,path)||fsync_dir_of(path)) goto done;
+    if(checkpoint()||rename(temporary,path))goto done;
+    if(fsync_dir_of(path)&&!(game_cache&&(errno==EINVAL||errno==ENOTSUP||errno==EOPNOTSUPP)))goto done;
     rc=0;
     done:{int error=errno;if(fd>=0)close(fd);if(rc)(void)unlink(temporary);errno=error;}
     return rc;
+}
+int runtime_write_atomic(const char *path,const void *data,size_t size,unsigned mode)
+{
+    return write_atomic(path,data,size,mode,0);
+}
+int runtime_write_game_cache(const char *path,const void *data,size_t size)
+{
+    /* The fresh file is created with 0600. On exFAT there are no Unix
+     * modes, and syncing the parent may be unsupported. Never for secrets. */
+    return write_atomic(path,data,size,0600,1);
 }
 int runtime_read_file(const char *path,size_t limit,char **data,size_t *size)
 {
@@ -1060,30 +1071,166 @@ int runtime_windows_path_at(const char *windows_dir,const char *relative,char *o
     if(relative){if(!utf8_valid(relative)){out[0]=0;return RUNTIME_E_EXECUTABLE;}int rc=append_components(out,capacity,&used,relative,1,&count);if(rc){out[0]=0;return rc;}}
     return RUNTIME_OK;
 }
-static int make_parents(const char *root,const char *relative);
-int runtime_prefix_steam_link(const char *prefix_dir,const char *installdir,const char *game_dir,char *windows_dir,size_t capacity)
+/* Wine loads one bounded table on a failed lookup. The spelling is exact
+ * (pw_cwd_links_parse / find_link_locked), and the first matching row wins.
+ * game_lock serializes edits while Wine is stopped. */
+#define STEAM_LINK_TABLE ".pw-symlinks"
+#define STEAM_LINK_OWNER ".ps5pcgl-steam-link"
+enum { STEAM_LINK_BYTES=4096, STEAM_LINK_COUNT=64 };
+static int steam_link_name(const char *name)
 {
-    if(windows_dir&&capacity) windows_dir[0]=0;
-    if(!prefix_dir||prefix_dir[0]!='/'||!game_dir||game_dir[0]!='/'||!windows_dir||capacity<sizeof(RUNTIME_STEAM_COMMON_WINDOWS)+2){errno=EINVAL;return -1;}
-    size_t k=installdir?strlen(installdir):0;
-    if(!k||k>200||!utf8_valid(installdir)||!strcmp(installdir,".")||!strcmp(installdir,"..")||installdir[k-1]=='.'||installdir[k-1]==' ') return 1;
-    for(size_t i=0;i<k;++i) if(!windows_char_ok((unsigned char)installdir[i])||installdir[i]=='/') return 1;
-    char rel[PATH],link[PATH],have[PATH];
-    if(snprintf(rel,sizeof(rel),RUNTIME_STEAM_COMMON "/%s",installdir)>=(int)sizeof(rel)||snprintf(link,sizeof(link),"%s/%s",prefix_dir,rel)>=(int)sizeof(link)||
-       strlen(game_dir)>=sizeof(have)){errno=ENAMETOOLONG;return -1;}
-    if(make_parents(prefix_dir,rel)) return -1;
-    struct stat st;
-    if(!lstat(link,&st)) {
-        if(!S_ISLNK(st.st_mode)) return 1;   /* a real folder or file there (installed by the player?): never replaced */
-        ssize_t n=readlink(link,have,sizeof(have)-1);
-        if(n<0) return -1;
-        have[n]=0;
-        if(strcmp(have,game_dir)&&(unlink(link)||symlink(game_dir,link))) return errno==EPERM||errno==ENOTSUP||errno==EOPNOTSUPP?1:-1;
-    } else if(errno!=ENOENT) return -1;
-    else if(symlink(game_dir,link)) return errno==EPERM||errno==ENOTSUP||errno==EOPNOTSUPP?1:-1;
-    int w=snprintf(windows_dir,capacity,RUNTIME_STEAM_COMMON_WINDOWS "\\%s",installdir);
-    if(w<0||(size_t)w>=capacity||w>259){windows_dir[0]=0;errno=ENAMETOOLONG;return -1;}
+    size_t n=name?strlen(name):0;
+    if(!n||n>200||!utf8_valid(name)||name[n-1]=='.'||name[n-1]==' '||
+       !strcasecmp(name,STEAM_LINK_TABLE)||!strcasecmp(name,STEAM_LINK_TABLE ".ps5steam-tmp")||
+       !strcasecmp(name,STEAM_LINK_TABLE ".new"))return 0;
+    for(size_t i=0;i<n;++i)if(!windows_char_ok((unsigned char)name[i])||name[i]=='/')return 0;
+    return 1;
+}
+/* Do not create parents on removal, or descend through a substituted directory. */
+static int steam_common(const char *prefix,char common[PATH],int create)
+{
+    if(!prefix||*prefix!='/'||strpbrk(prefix,"\t\n")){errno=EINVAL;return -1;}
+    if(snprintf(common,PATH,"%s/" RUNTIME_STEAM_COMMON,prefix)>=PATH){errno=ENAMETOOLONG;return -1;}
+    char *root_end=common+strlen(prefix);
+    for(char *p=root_end;;p++){
+        if(*p&&*p!='/')continue;
+        char c=*p;*p=0;
+        struct stat st;
+        if(lstat(common,&st)){
+            if(errno!=ENOENT||!create)return errno==ENOENT?1:-1;
+            if(p==root_end||mkdir(common,0777)||chmod(common,0777))return -1;
+        }else if(!S_ISDIR(st.st_mode)){errno=ENOTDIR;return -1;}
+        if(!c)break;
+        *p=c;
+    }
     return 0;
+}
+/* Preserve even unrecognised foreign lines verbatim. A missing final LF is
+ * legal in Wine. Never feed its parser a truncated table or an embedded NUL. */
+static int steam_table(const char *common,const char *name,const char *remove_target,const char *add,const char *owner)
+{
+    char path[PATH],out[STEAM_LINK_BYTES+1],*in=NULL;
+    if(snprintf(path,sizeof(path),"%s/" STEAM_LINK_TABLE,common)>=PATH){errno=ENAMETOOLONG;return -1;}
+    struct stat st;
+    if(lstat(path,&st)){
+        if(errno!=ENOENT)return -1;
+        if(!add)return 0;
+    }else if(!S_ISREG(st.st_mode)||st.st_nlink>1){errno=EINVAL;return -1;}
+    size_t len=0,used=0,key=strlen(name);
+    if(runtime_read_file(path,STEAM_LINK_BYTES,&in,&len)<0)return -1;
+    if(len&&memchr(in,0,len)){memory_free(in);errno=EINVAL;return -1;}
+    unsigned rows=0;
+    for(size_t pos=0;pos<len;){
+        const char *line=in+pos,*lf=memchr(line,'\n',len-pos);
+        size_t n=lf?(size_t)(lf-line):len-pos,bytes=n+!!lf;
+        int match=n>key&&line[key]=='\t'&&!memcmp(line,name,key);
+        if(match&&remove_target)match=n-key-1==strlen(remove_target)&&!memcmp(line+key+1,remove_target,n-key-1);
+        if(!match){
+            memcpy(out+used,line,bytes);used+=bytes;
+            if(n&&memchr(line,'\t',n))++rows;
+        }
+        pos+=bytes;
+    }
+    memory_free(in);
+    if(add){
+        if(rows>=STEAM_LINK_COUNT){errno=ENOSPC;return -1;}
+        /* The 64 slots are shared with dosdevices. Put the game first
+         * and preserve a foreign final line even when it lacks a newline. */
+        size_t n=strlen(add);
+        if(used+key+n+2>STEAM_LINK_BYTES){errno=EFBIG;return -1;}
+        memmove(out+key+n+2,out,used);
+        memcpy(out,name,key);out[key]='\t';
+        memcpy(out+key+1,add,n);out[key+n+1]='\n';
+        used+=key+n+2;
+        /* Claim only a validated entry. Make cleanup possible even if the
+         * process stops immediately after the table rename. */
+        if(runtime_write_atomic(owner,out,key+n+1,0600)<0)return -1;
+    }else if(used==len)return 0;
+    if(!used)return unlink(path)||fsync_dir_of(path)?-1:0;
+    return runtime_write_atomic(path,out,used,0666)<0?-1:0;
+}
+/* The prefix is per game. Remember the exact pair outside common so reset
+ * (which carries Program Files forward) needs neither appinfo nor a mount.
+ * Never use a recorded target as a filesystem path. */
+static int steam_unpublish(const char *common,const char *owner,const char *next)
+{
+    char *record=NULL;size_t len;
+    struct stat st;
+    if(lstat(owner,&st))return errno==ENOENT?0:-1;
+    if(!S_ISREG(st.st_mode)||st.st_nlink>1){errno=EINVAL;return -1;}
+    int rc=runtime_read_file(owner,PATH+201,&record,&len);
+    if(rc)return rc<0?-1:0;
+    char *target=strchr(record,'\t');
+    if(!target||strlen(record)!=len||target[1]!='/'||strpbrk(target+1,"\t\n")){
+        memory_free(record);errno=EINVAL;return -1;
+    }
+    *target++=0;
+    if(!steam_link_name(record)){memory_free(record);errno=EINVAL;return -1;}
+    if(next&&!strcmp(record,next)){memory_free(record);return 0;}
+    char path[PATH],buf[PATH];
+    if(snprintf(path,sizeof(path),"%s/%s",common,record)>=PATH){errno=ENAMETOOLONG;rc=-1;}
+    else if(!lstat(path,&st)){
+        if(S_ISLNK(st.st_mode)){
+            ssize_t n=readlink(path,buf,sizeof(buf));
+            if(n<0)rc=-1;
+            else if((size_t)n==strlen(target)&&!memcmp(buf,target,(size_t)n))rc=unlink(path);
+        }
+    }else if(errno!=ENOENT)rc=-1;
+    if(!rc)rc=steam_table(common,record,target,NULL,NULL);
+    if(!rc)rc=unlink(owner);
+    int e=errno;memory_free(record);errno=e;return rc;
+}
+int runtime_prefix_steam_unlink(const char *prefix)
+{
+    char common[PATH],owner[PATH];
+    int rc=steam_common(prefix,common,0);if(rc)return rc<0?-1:0;
+    snprintf(owner,sizeof(owner),"%s/" STEAM_LINK_OWNER,prefix);
+    return steam_unpublish(common,owner,NULL);
+}
+static int steam_link(const char *prefix,const char *name,const char *game,char *windows,size_t capacity,int virtual_ok)
+{
+    if(windows&&capacity)windows[0]=0;
+    if(!windows||!capacity||!game||*game!='/'||strpbrk(game,"\t\n")){errno=EINVAL;return -1;}
+    if(!steam_link_name(name))return 1;
+    size_t win_len=sizeof(RUNTIME_STEAM_COMMON_WINDOWS)+strlen(name);
+    if(strlen(game)>=PATH||win_len>=capacity||win_len>259){errno=ENAMETOOLONG;return -1;}
+    char common[PATH],path[PATH],owner[PATH],record[PATH+202];
+    if(steam_common(prefix,common,1))return -1;
+    if(snprintf(path,sizeof(path),"%s/%s",common,name)>=PATH){errno=ENAMETOOLONG;return -1;}
+    snprintf(owner,sizeof(owner),"%s/" STEAM_LINK_OWNER,prefix);
+    snprintf(record,sizeof(record),"%s\t%s",name,game);
+    struct stat st;int linked=0,created=0;
+    if(!lstat(path,&st)){
+        if(!S_ISLNK(st.st_mode)){
+            /* Wine may already have loaded the table through a sibling. */
+            return steam_table(common,name,NULL,NULL,NULL)?-1:1;
+        }
+        char have[PATH];ssize_t n=readlink(path,have,sizeof(have));
+        if(n<0)return -1;
+        linked=(size_t)n==strlen(game)&&!memcmp(have,game,(size_t)n);
+        if(!linked&&unlink(path))return -1;
+    }else if(errno!=ENOENT)return -1;
+    if(!linked){
+        if(!symlink(game,path))linked=created=1;
+        else if(errno!=EPERM&&errno!=ENOTSUP&&errno!=EOPNOTSUPP&&errno!=ENOSYS)return -1;
+        else if(!virtual_ok)return 1;
+    }
+    if(steam_unpublish(common,owner,name)||
+       steam_table(common,name,NULL,linked?NULL:game,owner)||
+       (linked&&runtime_write_atomic(owner,record,strlen(record),0600)<0)){
+        int e=errno;if(created)(void)unlink(path);errno=e;return -1;
+    }
+    snprintf(windows,capacity,RUNTIME_STEAM_COMMON_WINDOWS "\\%s",name);
+    return 0;
+}
+int runtime_prefix_steam_link(const char *prefix,const char *name,const char *game,char *windows,size_t capacity)
+{
+    return steam_link(prefix,name,game,windows,capacity,1);
+}
+int runtime_prefix_steam_link_offline(const char *prefix,const char *name,const char *game,char *windows,size_t capacity)
+{
+    /* Fresh installs default to ON. Keep the existing Z: fallback in titles. */
+    return steam_link(prefix,name,game,windows,capacity,0);
 }
 int runtime_profile_id(uint32_t appid,char out[32])
 {

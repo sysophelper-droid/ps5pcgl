@@ -27,6 +27,7 @@ int so_dir(int base,const char *path,int create);
 int so_root(const char *trusted);
 int so_file(int dir,const char *name);
 int so_write(int fd,const void *data,size_t n);
+int so_game_atomic(int dir,const char *name,const void *data,size_t n);
 int so_atomic(int dir,const char *name,const void *data,size_t n);
 int so_remove(int dir,const char *name);
 int so_tree(int dir,const char *name,unsigned depth);

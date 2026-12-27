@@ -94,7 +94,8 @@ static int prepare(void *context,SteamNative *s)
         l.options.keep=current.keep;
     }
     int saved=remember_login(v,s->steamid);if(saved)return saved;
-    if(online_record(x->spec,x->owner))return SO_IO;
+    so_stage(&l,SO_STAGE_INDEX);
+    int recorded=online_record(x->spec,x->owner);if(recorded)return recorded;
     int rc=so_prepare(s,&l,x->spec);
     steam_secure_zero(&l.social,sizeof(l.social));
     return rc;

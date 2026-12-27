@@ -14,6 +14,51 @@
 
 Testy na hoście uruchamiają `python3 -m unittest tests.test_steam_online tests.test_runtime45` oraz `python3 steam_online/tests/run.py --toolchain .toolchain`. Opcja `--fork` przyjmuje także drzewo po 0165 i sprawdza wtedy gotowy kod tytułu.
 
+## System plików tytułu i start gry
+
+Próba na 13.60 dotarła do `library()` i pozostawiła ACF. Zapis sesji następuje dopiero po `prepare_game()`. Przy starcie z biblioteki i z kafelka z zachowaną sesją aplikacja najpierw tworzy [wpis w bibliotece Steam](STEAM_INSTALL_L2.md), a następnie usuwa starą konfigurację rejestru, przywraca Steam API i zapisuje identyfikatory gry. Nie wymaga to zmian w środowisku ani plikach PE.
+
+**Dlaczego gra pozostaje na Z:** `pw_wine_launch_parse` akceptuje obie litery dysków. W wersji .45 `native/wine64_main.c` przekazuje program do Wine i przelicza katalog roboczy za pomocą `pw_wine_launch_host_dir` z `src/pw_wine_launch.c`. C: staje się fizyczną ścieżką w `drive_c` prefiksu. Po nieudanym wyszukaniu tylko funkcje opakowane przez Wine sprawdzają `.pw-symlinks`. `pw_cwd_set` zapisuje ścieżkę po uproszczeniu składni. Natywne `pw_game_ini_cleanup` szuka później `runtime.ini` pod fizyczną ścieżką i może nie znaleźć pliku gry. Test z `--fork` uruchamia rzeczywiste funkcje mapowania oraz `pw_cwd_links_parse`/`pw_cwd_follow` na wygenerowanej tabeli. Potwierdza, że tylko Wine rozwiązuje ten alias na C:.
+
+- W profilu `windows_dir` pozostaje puste. Program, katalog roboczy, zapisy obok gry, reguły Cloud `GameInstall` i pliki ID odnoszą się do rzeczywistej instalacji. Valve korzysta z `libraryfolders.vdf` i zgodnego manifestu na C:. `PW_HELPER` prowadzi bezpośrednio do prywatnego klienta na Z:. Pliki gotowości i sesji znajdują się w `drive_c/ps5pcgl`.
+- Osobny mechanizm przekazania sterowania z programu startowego do gry potrzebuje dwóch wierszy środowiska. Tryb online rezerwuje cztery lub pięć z dostępnych pięciu. `dos_to_rel` przyjmuje wyłącznie Z:, a `game_launch_finish` pomija takie przekazanie po starcie online. `runtime_session_find` łączy nagłówek dziennika z wpisem startu według gry i czasu. Klasyfikacja awarii, argumenty powrotu i stan sesji korzystają z zapisów sesji, profilu i dziennika niezależnie od aliasu w bibliotece.
+
+### Audyt systemu plików
+
+`scripts/native_app.py` wybiera funkcje dla GPU. Dezasemblacja w `platform-shims.txt` pokazuje działanie funkcji zastępczych, a `platform/src/directory.c` z przypiętego SDK wyjaśnia rejestrację deskryptorów. Udany zapis konta, indeksu i manifestu potwierdza działanie odpowiednich operacji w pamięci wewnętrznej. Testy na hoście zakładają możliwość odmowy zmiany praw i synchronizacji katalogu na USB. Z samej dezasemblacji nie wynikają kody błędów konkretnego woluminu.
+
+| Wywołanie lub warunek | Działanie w tytule | Miejsce i obsługa |
+| --- | --- | --- |
+| `symlink` | Zwraca `EPERM` | `runtime_prospero.c` tworzy ograniczoną tabelę Wine dla trybu online. Offline zachowuje dotychczasowe dowiązanie lub ścieżkę zapasową. |
+| `readlink` | Błąd `lstat` lub `EINVAL` dla istniejącego obiektu | Tylko rzeczywisty `S_ISLNK` przy tworzeniu i usuwaniu. Aplikacja odrzuca nieczytelne dowiązanie i nie czyta tabeli przez dowiązanie. |
+| `link` | Zwraca `EOPNOTSUPP` | Opcjonalne `redist_pool.c` używa wtedy zmiany nazwy. Przywracanie Steam i zapis ID nie wymagają dowiązań twardych. |
+| `access` | `F_OK` przez stat, wykonanie według praw, odczyt i zapis przez prawa lub otwarcie | Start online sprawdza wyniki rzeczywistego otwarcia i zapisu. `psfwd_tile.c` sprawdza okładkę podczas osobnej operacji tworzenia kafelka. |
+| `statvfs`, `fstatvfs` | Po stat zwracają stałe 32 KiB na blok, 64 GiB łącznie i 16 GiB dostępne | Te wartości nie decydują o starcie. `release_fetch_space` i kontrola prefiksu używają `app_paths_free_bytes` i funkcji jądra `fstatfs`. |
+| `futimens`, `utimensat` | Zwykłe czasy tracą dokładność poniżej mikrosekundy. Dwa NOW lub null działają, mieszane wartości specjalne dają `ENOSYS`. | Brak wywołań. Cloud używa `futimes`. `online_refresh` sprawdza nagłówek i zmienia cyfry czasu przez `pread`/`pwrite` oraz synchronizację pliku. |
+| `posix_fallocate` | Rozszerza zwykły plik zerami po 16 KiB, zwraca numer błędu | Brak wywołań. `so_partial`, `so_range`, rozpakowanie i Warsztat sprawdzają wyniki zapisu strumieniowego. |
+| `openat`, `mkdirat`, `fstatat`, `renameat`, `unlinkat` | Odtwarzają ścieżki w buforze 1024 bajtów. Rejestr mieści 64 katalogi. Niezarejestrowana baza względna daje `ENOSYS`. Zmiana nazwy rozwiązuje obie bazy. | `storage.c` otwiera korzenie przez `AT_FDCWD` i przechodzi po komponentach. `client.c`, `ceg.c`, `session.c`, `steam_online_store.c`, Warsztat i `game_data.c` używają zarejestrowanych baz. Zwykłe `open` i `dup` nie służą jako bazy. Operacje odbywają się kolejno przy zatrzymanym Wine. |
+| `fdopendir`, `dirfd`, `closedir` | Strumień przejmuje deskryptor bez nowej rejestracji ścieżki. Zwykły plik daje `ENOTDIR`. | CEG, klient, Warsztat, częściowe pobrania, usuwanie drzew i odczyt dziennika korzystają z zarejestrowanych otwarć. Przy błędzie zamykamy deskryptor. `steamworks_restore` i Cloud na konsoli używają `getdents`. |
+| `O_NOFOLLOW`, `AT_SYMLINK_NOFOLLOW`, `fchmodat` | Otwarcie przekazuje flagi. Stat wybiera `lstat`. `fchmodat` ignoruje flagi i wywołuje `chmod`. | Nie używamy `fchmodat`. `so_dir` otwiera kolejne katalogi. Prefiks sprawdza rzeczywiste katalogi nadrzędne. Pliki prywatne odrzucają dowiązania. `steamworks_layer.c` ujednolica `EMLINK`/`ELOOP`. Reset i usuwanie danych nie rozpoznają celów z tabel. |
+| `st_nlink` | PFS może zwracać zero. Wielokrotne dowiązania są ryzykowne dla własnych plików. | `so_file`, `so_atomic`, `so_partial`, CEG, wykaz klienta, znaczniki pending/kept, odświeżanie i tabela Wine akceptują zero lub jeden. Większe wartości odrzucają lub pomijają. Kontrola ustawień dopuszcza zero tylko w prywatnym katalogu. Zwykłe pobieranie wydań wymagające jednego dowiązania leży poza tym torem. Online używa własnych plików częściowych i `release_fetch_unzip`. |
+| `fchmod`, `fsync` plików i katalogów | Próba potwierdza działanie użytych operacji w pamięci wewnętrznej. Błędów zapisu nie wolno ukrywać. | `private_dir`, `kept`, tworzenie sesji i prywatne pliki wymagają 0700/0600. Zmiana klienta, potwierdzenia, znaczniki, sprzątanie, rejestr, profile i dziennik startu nadal sprawdzają synchronizację. Nieudane usuwanie sesji zachowuje indeks do ponowienia. Steamworks i Cloud synchronizują dane i próbują synchronizować katalog. |
+| USB exFAT | Bez rozróżniania wielkości liter, dowiązań i praw uniksowych | Plik ID i znacznik tworzymy na wyłączność bez chmod. Zgodny plik dostarczony z grą pozostaje, obcy numer blokuje start. Usuwamy tylko oznaczony plik o identycznej treści. Pamięć podręczna instalacji i eksport Warsztatu nie wymagają zmiany praw. Dane logowania pozostają prywatne. |
+
+`steam_online_app.c` zleca operacje na plikach. Lista znajomych, menu, subskrypcje i rozpoznawanie interfejsów nie dodają baz dla ścieżek względnych. `game_online_originals` przywraca oryginały przed skanowaniem. `steamworks_restore` sprawdza oryginał, synchronizuje plik tymczasowy w tym samym katalogu i zmienia jego nazwę. Prefiks, rejestr, presety, profil, lista i dziennik startu pozostają w pamięci wewnętrznej. Po Cloud ponownie sprawdzamy konto. Anulowanie lub odmowa LoadExec wycofuje przekazanie. Odzyskiwanie usuwa dane logowania poza jawną zgodą tego samego właściciela. Indeks ID pozostaje do czasu sprzątania z aktualnym katalogiem gry.
+
+### Numery etapów awarii
+
+Ekran wskazuje Steam Online i przetłumaczoną przyczynę. Pole `codes` zgłoszenia zawiera ten sam `online=N` z `steam_online_stage.h`. Dodajemy tylko dozwolony numer. Do pola nie trafiają nazwy, identyfikatory, ścieżki ani swobodny tekst.
+
+| Kody | Operacje po kolei |
+| --- | --- |
+| 100–107 | Obsługa przez środowisko, odzyskiwanie, stare ID, oryginały, skan CEG, kontrola trybu, rezerwacja, instalacja klienta |
+| 108–115 | Wybór programu, prefiks, usuwanie Steam2, plan środowiska, logowanie, indeks pending, autoryzacja, znajomi |
+| 116–123 | Sprawdzenie klienta, sprzątanie, katalog sesji, biblioteka/ACF, **120 dowiązanie biblioteki**, **121 rejestr**, **122 przywracanie Steam API**, **123 pliki ID gry** |
+| 124–130 | Zaproszenia, zapis sesji, kafelek, profil, lista i kontrole startu, **129 odświeżenie po Cloud**, **130 uruchomienie środowiska** |
+| 200–213 | 200 plus sprawdzony etap awarii `PW_ONLINE` od 0 do 13. Przykładowo 208 oznacza odmowę logowania. |
+
+Uruchom `python3 -m unittest tests.test_steam_online tests.test_steam_install_l2 tests.test_steam_online_privacy tests.test_issue_report`. Test integracji podstawia konto, klienta i mechanizm uruchamiania. Obejmuje pamięć wewnętrzną i USB dla x64 oraz 32-bitowego CEG. Osobny zestaw z `--reuse-hosts` porównuje gotowe programy z przypiętymi sumami, a `--fork` dodaje test ścieżek na źródłach Wine. Archiwa Valve są tylko danymi wejściowymi. Na konsoli trzeba jeszcze sprawdzić wykrycie gry przez Valve, logowanie i gotowość pomocnika, rzeczywiste LoadExec, zapis obok gry i powrót z obu nośników.
+
 ## Wybór i zgodność klienta
 
 Przy pierwszej instalacji online i w wątku ustawień pobieramy `steam_client_win64` przez HTTPS z weryfikacją certyfikatu, ogólnym nagłówkiem User-Agent i bez danych konta. Czytamy tylko pierwszy kompletny obiekt `win64`. Decyzja gracza dotyczy dokładnie tego opisu `bins_win64`, który pokazano w oknie. Wspólny wątek wyklucza równoczesną aktualizację aplikacji lub runtime’u. Blokada gry wyklucza start i zadania Warsztatu. Suma wykazu plików trafia do prywatnego katalogu nadrzędnego poza folderem klienta. Sprawdzamy nowy katalog przed przeniesieniem starego. Po przerwaniu drugiej zmiany nazwy odzyskujemy starą wersję.

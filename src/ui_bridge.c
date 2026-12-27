@@ -2491,6 +2491,7 @@ static void launch_fail(UiBridge *b, int error)
     if(error!=UI_LAUNCH_E_CLOUD)abandon(b,l->appid);
     l->cloud_failed = error == UI_LAUNCH_E_CLOUD; l->wait_seconds = 0;
     b->model.last_launch_appid = l->appid;
+    l->online_stage=0;
     b->model.last_launch_codes = (IssueReportCodes){.stage=l->stage,.error=l->error};
     memset(l->reason, 0, sizeof(l->reason)); i18n_code_clear(&l->reason_code);
     pthread_mutex_lock(&b->lock); b->job_session = 0; pthread_mutex_unlock(&b->lock); /* drop late results */
@@ -2506,6 +2507,7 @@ static void launch_fail_job(UiBridge *b, int error)
     b->ops.launch_progress(b->ops.context, &p);
     if (p.stage < UI_LAUNCH_STAGE_COUNT) l->stage = p.stage;
     b->model.last_launch_codes.stage = l->stage;
+    b->model.last_launch_codes.online_stage=l->online_stage=(uint8_t)so_stage_code(p.online_stage);
     l->stage_done = l->stage_total = 0;
     p.reason[sizeof(p.reason) - 1] = 0;
     memcpy(l->reason, p.reason, sizeof(l->reason));
@@ -2704,6 +2706,8 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
         b->returned=1;l->online_failure=report.online_failure;
+        if(l->online_failure&&l->online_failure<=14)
+            m->last_launch_codes.online_stage=l->online_stage=(uint8_t)(SO_STAGE_HOST+l->online_failure-1);
         int early_handoff = l->outcome == UI_OUTCOME_CLEAN && report.launcher_exit && (!report.content || short_session);
         int saved_without_outcome = (l->outcome == UI_OUTCOME_NO_LOG || l->outcome == UI_OUTCOME_UNKNOWN) &&
                                     (report.session_changes & SESSION_CHANGE_EXECUTABLE);

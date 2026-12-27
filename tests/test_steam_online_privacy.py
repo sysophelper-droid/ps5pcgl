@@ -39,6 +39,8 @@ int main(void){
         assert(!reserved_cloud_path(BASE_PREFIX,files[i]));
         assert(reserved_cloud_path(BASE_GAME,files[i])==(i!=2));
     }
+    assert(reserved_cloud_path(BASE_PREFIX,"drive_c/Program Files (x86)/Steam/steamapps/common/.pw-symlinks"));
+    assert(reserved_cloud_path(BASE_PREFIX,"drive_c/Program Files (x86)/Steam/steamapps/common/Fixture/save.sav"));
     assert(reserved_cloud_path(BASE_PREFIX,"drive_c/ps5pcgl/online-session.txt"));
     assert(reserved_cloud_path(BASE_PREFIX,"drive_c/users/prospero/AppData/Local/Steam/anything"));
     assert(!reserved_cloud_path(BASE_PREFIX,"drive_c/users/prospero/Saved Games/test.sav"));

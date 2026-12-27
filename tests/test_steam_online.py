@@ -22,11 +22,19 @@ class OnlineLaunch(unittest.TestCase):
         cls.addClassCleanup(gl.GameLaunchTests.tearDownClass)
         cls.binary = Path(gl.GameLaunchTests.tmp.name) / 'integrated'
         sources = gl.SOURCES + ['steam_online_app.c', 'steam_online_store.c', 'steam_native.c']
+        sources.remove('settings_platform.c')
+        objects = []
+        for src, flags in [(SO / 'tests/fs_shim.c', []), (ROOT / 'src/settings_platform.c',
+                            ['-DPS5PCGL_NATIVE_APP=1', '-Dsettings_file_links_valid=console_links_valid'])]:
+            obj = cls.binary.with_suffix('.' + src.stem + '.o')
+            subprocess.run(['clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                            '-ffunction-sections', '-fdata-sections', *flags, '-c', src, '-o', obj], check=True)
+            objects.append(obj)
         module = ['ceg.c', 'menu.c', 'friends.c', 'storage.c', 'session.c', 'workshop.c', 'workshop_export.c', 'host/core/shc.c']
         subprocess.run(['clang', '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                         '-ffunction-sections', '-fdata-sections', '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections',
                         '-pthread', '-DAPP_PATHS_TEST', '-DGAME_FIXES_TEST', '-DGAME_LAUNCH_TEST', '-DPS5PCGL_STEAM_ONLINE=1',
-                        '-include', ROOT / 'tests/steam_online_faults.h',
+                        '-DSO_INTERPOSE', '-include', ROOT / 'tests/steam_online_faults.h', *objects,
                         '-I', ROOT / 'src', '-I', SO, '-I', ROOT / '.toolchain/mbedtls-3.6.7/include',
                         '-DMBEDTLS_CONFIG_FILE="tls_config.h"', '-idirafter', ROOT / 'third_party/libmspack/mspack',
                         ROOT / 'tests/game_launch_harness.c', ROOT / 'tests/steam_online_fixture.c',
@@ -105,6 +113,182 @@ class OnlineLaunch(unittest.TestCase):
 
     def launch(self, cmd='prepare', **kw):
         return self.g.run_launch(cmd, installdir='Fixture', presence=1, **kw)
+
+    @property
+    def common(self):
+        return self.prefix / 'drive_c/Program Files (x86)/Steam/steamapps/common'
+
+    def usb(self):
+        self.g.game = self.g.work / 'mnt/usb0/ps5pcgamelauncher/games/steam-220'
+
+    def console_cycle(self, usb, ceg):
+        g = self.g
+        if usb:
+            self.usb()
+        self.setup_game(caps=(*CAPS, 'debug_registers'))
+        self.options(mode=2 if ceg else 1)
+        if ceg:
+            exe = gl.make_test_pe.make_game(arch=32, imports=('kernel32.dll', 'steam_api.dll')).build()
+            (g.game / 'bin/Game.exe').write_bytes(exe + b'\0steam_drm_ipc\0')
+            (g.game / 'bin/steam_api64.dll').rename(g.game / 'bin/steam_api.dll')
+            self.assertEqual(g.h('record', g.game, 'bin/Game.exe', 'bin/steam_api.dll', 'data/level.pak')['rc'], 0)
+        save = g.game / 'bin/slot.sav'
+        save.write_bytes(b'player save')
+        now = 1900000600
+        out = self.launch('start', stale=1, now=now, fs=f'{g.game}=exfat' if usb else 'pfs', applangs='english')
+        self.assertTrue((g.game / '.ps5steam/appinfo.bin').is_file(), out)
+        self.assertTrue((g.game / '.ps5steam/languages.bin').is_file(), out)
+        self.assertEqual((out['prepare']['rc'],out['start']['rc'],out['launches']), (0,0,1), out)
+        self.assertEqual(out['prepare']['online_ceg'], ceg)
+        self.assertEqual(out['start']['online_stage'], 0)
+        profile = g.profile_text()
+        game = 'Z:' + str(g.game).replace('/', '\\')
+        self.assertIn(f'executable = {game}\\bin\\Game.exe\n', profile)
+        self.assertIn(f'working_directory = {game}\\bin\n', profile)
+        self.assertIn('/client/steam-ceg.exe' if ceg else '/client/steam.exe', profile)
+        self.assertNotIn('steamapps\\common', profile)
+        self.assertFalse((self.common / 'Fixture').is_symlink())
+        self.assertEqual((self.common / '.pw-symlinks').read_bytes(), f'Fixture\t{g.game}\n'.encode())
+        manifest = (self.common.parent / 'appmanifest_220.acf').read_text()
+        self.assertIn('"installdir" "Fixture"', manifest)
+        self.assertEqual('"checkguid"' in manifest, ceg)
+        for f in (self.token, self.token.with_name('online-launch.txt')):
+            self.assertEqual(f.read_text().splitlines()[0], f'written={now}')
+            self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        ids = [g.game / 'bin' / n for n in ('steam_appid.txt', '.ps5pcgl-online-appid')]
+        for f in ids:
+            self.assertEqual(f.read_text(), '220\n')
+        self.assertEqual(g.h('online-recover')['rc'], 0)
+        self.assertFalse(self.token.exists())
+        self.assertFalse((self.root / 'pending-220').exists())
+        self.assertEqual(g.h('release', 5, game=g.game)['rc'], 0)
+        self.assertFalse(any(f.exists() for f in ids))
+        self.assertFalse((self.root / 'ids-220').exists())
+        self.assertFalse((self.common / '.pw-symlinks').exists())
+        self.assertEqual(save.read_bytes(), b'player save')
+
+    def test_internal_x64(self):
+        self.console_cycle(False, False)
+
+    def test_usb_x64(self):
+        self.console_cycle(True, False)
+
+    def test_internal_ceg(self):
+        self.console_cycle(False, True)
+
+    def test_usb_ceg(self):
+        self.console_cycle(True, True)
+
+    def test_usb_originals_and_distinct_work_directory(self):
+        self.usb()
+        self.setup_game()
+        g = self.g
+        self.options(0)
+        self.assertEqual(self.launch()['prepare']['rc'],0)
+        self.assertNotEqual((g.game / 'bin/steam_api64.dll').read_bytes(),g.orig64)
+        self.assertEqual(g.h('override',working_dir='data')['rc'],0)
+        self.options()
+        out = self.launch('start')
+        self.assertEqual((out['prepare']['rc'],out['start']['rc']),(0,0),out)
+        self.assertEqual((g.game / 'bin/steam_api64.dll').read_bytes(),g.orig64)
+        self.assertIn('working_directory = Z:'+str(g.game / 'data').replace('/','\\'),g.profile_text())
+        for folder in ('bin','data'):
+            self.assertEqual((g.game / folder / 'steam_appid.txt').read_text(),'220\n')
+        self.assertEqual(g.h('release',5,game=g.game)['rc'],0)
+        for folder in ('bin','data'):
+            self.assertFalse((g.game / folder / '.ps5pcgl-online-appid').exists())
+            self.assertFalse((g.game / folder / 'steam_appid.txt').exists())
+
+    def test_usb_shipped_id_wrong_id_and_edited_id(self):
+        self.usb()
+        self.setup_game()
+        folder = self.g.game / 'bin'
+        shipped = folder / 'STEAM_APPID.TXT'
+        mark = folder / '.ps5pcgl-online-appid'
+        shipped.write_bytes(b'220\r\n')
+        out = self.launch('start', lnc=0x80020003)
+        self.assertEqual(out['prepare']['rc'], 0, out)
+        self.assertEqual(out['start']['online_stage'], 130)
+        self.assertEqual(shipped.read_bytes(), b'220\r\n')
+        self.assertFalse(mark.exists())
+        shipped.write_bytes(b'440\n')
+        out = self.launch()['prepare']
+        self.assertEqual(out['online_stage'], 123, out)
+        self.assertIn('conflicts', out['reason_en'])
+        self.assertIn('identyfikatora', out['reason_pl'])
+        self.assertEqual(shipped.read_bytes(), b'440\n')
+        self.assertFalse(mark.exists())
+        shipped.unlink()
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        (folder / 'steam_appid.txt').write_bytes(b'user edit')
+        self.assertEqual(self.g.h('release', 5, game=self.g.game)['rc'], 0)
+        self.assertEqual((folder / 'steam_appid.txt').read_bytes(), b'user edit')
+        self.assertFalse(mark.exists())
+
+    def test_real_directory_stops_at_link_with_safe_bilingual_reason(self):
+        self.setup_game()
+        (self.common / 'Fixture').mkdir(parents=True)
+        out = self.launch()
+        err = out['prepare']
+        self.assertEqual((err['rc'],err['online_stage']), (-1,120), out)
+        self.assertIn('Steam library', err['reason_en'])
+        self.assertIn('biblioteką Steam', err['reason_pl'])
+        for word in ('Fixture',str(self.g.game),'fixture-login',str(OWNER),'220'):
+            self.assertNotIn(word,err['reason_en']+err['reason_pl'])
+        self.assertTrue((self.common / 'Fixture').is_dir())
+        self.assertFalse(self.token.exists())
+        self.assertFalse((self.root / 'pending-220').exists())
+        self.assertFalse((self.root / 'ids-220').exists())
+
+    def test_bad_library_and_bad_registry_are_distinct(self):
+        self.setup_game()
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        acf = self.common.parent / 'appmanifest_220.acf'
+        acf.unlink()
+        acf.mkdir()
+        err = self.launch()['prepare']
+        self.assertEqual(err['online_stage'],119,err)
+        self.assertIn('manifest',err['reason_en'])
+        acf.rmdir()
+        (self.prefix / 'user.reg').write_bytes(b'broken')
+        err = self.launch()['prepare']
+        self.assertEqual(err['online_stage'],121,err)
+        self.assertIn('registry',err['reason_en'])
+        self.assertFalse(self.token.exists())
+
+    def test_offline_title_even_fresh_default_on_stays_on_z(self):
+        self.setup_game()
+        self.options(0)
+        for opts in ({}, {'options':'1'}, {'options':'2'}):
+            out = self.launch(**opts)
+            self.assertEqual(out['prepare']['rc'], 0, out)
+            self.assertIn('executable = Z:',self.g.profile_text())
+            self.assertFalse((self.common / '.pw-symlinks').exists())
+            self.assertFalse(self.token.exists())
+
+    def test_release_reset_purge_leave_foreign_links_and_target_alone(self):
+        self.setup_game()
+        table = self.common / '.pw-symlinks'
+        self.common.mkdir(parents=True)
+        save = self.g.game / 'bin/save.sav'
+        save.write_text('save')
+        foreign = f'Other\t{self.g.game}\n'
+        table.write_text(foreign)
+        for reason in (5,4):
+            self.assertEqual(self.launch()['prepare']['rc'],0)
+            self.assertEqual(self.g.h('release',reason,game=self.g.game)['rc'],0)
+            self.assertEqual(table.read_text(),foreign)
+        self.assertEqual(self.launch()['prepare']['rc'],0)
+        self.assertEqual(self.g.h('windows_reset')['rc'],0)
+        self.assertEqual((self.prefix.with_name('steam-220.reset-old') / table.relative_to(self.prefix)).read_text(),foreign)
+        self.options(0)
+        self.assertEqual(self.launch()['prepare']['rc'],0)
+        self.assertEqual(table.read_text(),foreign)
+        self.options()
+        self.assertEqual(self.launch()['prepare']['rc'],0)
+        self.assertEqual(self.g.h('purge')['rc'],0)
+        self.assertFalse(self.prefix.exists())
+        self.assertEqual(save.read_text(),'save')
 
     def test_risk_prompts_friends_and_workshop(self):
         self.setup_game()
@@ -186,11 +370,11 @@ class OnlineLaunch(unittest.TestCase):
 
     def test_cancel_capability_and_profile_conflict(self):
         self.setup_game(caps=('return', 'exit', 'child_processes'))
-        self.assertNotEqual(self.launch()['prepare']['rc'], 0)
+        self.assertEqual(self.launch()['prepare']['online_stage'], 100)
         self.g.runtime(caps=CAPS)
         self.assertEqual(self.launch(cancel_stage=4)['prepare']['error'], gl.E['CANCELLED'])
         self.g.h('override', env_a='PW_CHILDREN=0')
-        self.assertNotEqual(self.launch()['prepare']['rc'], 0)
+        self.assertEqual(self.launch()['prepare']['online_stage'], 111)
         self.assertFalse(self.token.exists())
 
     def test_original_exe_and_library_restored_before_online(self):
@@ -231,6 +415,7 @@ class OnlineLaunch(unittest.TestCase):
         result = self.launch('start', steamid_start=OWNER+1)
         self.assertEqual(result['prepare']['rc'], 0, result)
         self.assertEqual(result['launches'], 0)
+        self.assertEqual(result['start']['online_stage'], 129)
         self.assertFalse(self.token.exists())
 
     def test_refused_launch_rolls_back(self):

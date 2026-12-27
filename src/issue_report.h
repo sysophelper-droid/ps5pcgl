@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "qr_code.h"
+#include "steam_online_stage.h"
 
 #define ISSUE_REPORT_NAME_MAX 256u
 /* No free-form strings or identifiers in the profile projection. */
@@ -16,7 +17,7 @@ typedef struct {
     uint8_t sud,cpu_cores;   /* 1.4.5: GAME_SUD_*, GAME_CPU_CORES_* (lines only when set) */
 } IssueReportProfile;
 enum {ISSUE_REPORT_NONE,ISSUE_REPORT_PROBLEM,ISSUE_REPORT_WORKS,ISSUE_REPORT_BUG};
-typedef struct {uint8_t stage,error,outcome,session_reason;} IssueReportCodes;
+typedef struct {uint8_t stage,error,outcome,session_reason,online_stage;} IssueReportCodes;
 typedef struct {
     unsigned mode,include_name,provider,private_runtime,console_model;
     uint32_t target;

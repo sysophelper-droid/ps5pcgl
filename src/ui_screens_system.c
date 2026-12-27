@@ -2028,7 +2028,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     else (void)ui_text(c, UI_FONT_BODY, i18n_text(result ? I18N_SYS_LAUNCH_SESSION_ENDED : failed ? I18N_SYS_LAUNCH_FAILED :
                                    l->state == UI_LAUNCH_IDLE ? I18N_SYS_LAUNCH_FINISHED : I18N_SYS_LAUNCH_STARTING), 600, 410,
                   failed ? c->colors->danger : c->colors->text);
-    char line[160], detail[160];
+    char line[160], detail[256];
     if (result) {
         int launcher_exit = adjusted && l->outcome == UI_OUTCOME_CLEAN;
         const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
@@ -2038,16 +2038,22 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
                               stage==3?I18N_ONLINE_VERIFY_ERROR:stage==10?I18N_ONLINE_NETWORK_ERROR:
                               stage>=11?I18N_ONLINE_CEG_ERROR:I18N_ONLINE_HOST_ERROR);
         }
-        (void)ui_text_fit(c, UI_FONT_BODY, outcome[0] ? outcome : i18n_text(I18N_SYS_LAUNCH_OUTCOME_UNKNOWN), 600, 470, 1200,
-                          l->outcome == UI_OUTCOME_CLEAN && !launcher_exit ? c->colors->success : c->colors->warning);
-        char duration[32], date[32];
-        if (l->ended_at > l->started_at && l->started_at) {
-            ui_format_duration((uint32_t)(l->ended_at - l->started_at > UINT32_MAX - 1u ? UINT32_MAX - 1u : l->ended_at - l->started_at),
-                               duration);
-            I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_SESSION_TIME, I18N_ARG_STR("time", duration));
-        } else if (l->started_at && !game_details_date(l->started_at, date)) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_STARTED_AT, I18N_ARG_STR("date", date));
-        else snprintf(line, sizeof(line), "%s", i18n_text(I18N_SYS_LAUNCH_SESSION_TIME_UNKNOWN));
-        (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, 520, 1200, c->colors->muted);
+        if(l->online_stage){
+            I18N_FORMAT(line,sizeof(line),I18N_ONLINE_LAUNCH_FAILED,I18N_ARG_UINT("code",l->online_stage));
+            (void)ui_text_fit(c,UI_FONT_BODY,line,600,464,1200,c->colors->warning);
+            (void)ui_text_wrap(c,UI_FONT_SMALL,outcome,600,503,1200,2,34,c->colors->muted);
+        }else{
+            (void)ui_text_fit(c, UI_FONT_BODY, outcome[0] ? outcome : i18n_text(I18N_SYS_LAUNCH_OUTCOME_UNKNOWN), 600, 470, 1200,
+                              l->outcome == UI_OUTCOME_CLEAN && !launcher_exit ? c->colors->success : c->colors->warning);
+            char duration[32], date[32];
+            if (l->ended_at > l->started_at && l->started_at) {
+                ui_format_duration((uint32_t)(l->ended_at - l->started_at > UINT32_MAX - 1u ? UINT32_MAX - 1u : l->ended_at - l->started_at),
+                                   duration);
+                I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_SESSION_TIME, I18N_ARG_STR("time", duration));
+            } else if (l->started_at && !game_details_date(l->started_at, date)) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_STARTED_AT, I18N_ARG_STR("date", date));
+            else snprintf(line, sizeof(line), "%s", i18n_text(I18N_SYS_LAUNCH_SESSION_TIME_UNKNOWN));
+            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, 520, 1200, c->colors->muted);
+        }
         float upload_y = adjusted ? 571 : 594;
         step_marker(c, 616, upload_y - 14, l->after_cloud);
         const char *cloud_name = ui_cloud_name(l->appid);
@@ -2132,6 +2138,12 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             I18N_FORMAT(rt_line, sizeof(rt_line), rt == APP_RT_LINE_RECOVER ? I18N_RUNTIME_FETCH_LAUNCH_RECOVER : I18N_RUNTIME_FETCH_LAUNCH_FAILED,
                         I18N_ARG_STR("reason", reason));
             message = rt_line; color = c->colors->warning;
+        } else if (failed && l->online_stage) {
+            I18N_FORMAT(line,sizeof(line),I18N_ONLINE_LAUNCH_FAILED,I18N_ARG_UINT("code",l->online_stage));
+            message=line;color=c->colors->warning;
+            /* No free-form notes or profile fields on a Steam Online failure. */
+            second=i18n_code_ok(&l->reason_code)&&!l->reason_code.count?
+                i18n_text(i18n_code_key(&l->reason_code)):ui_launch_error_text(l->error);
         } else if (failed && l->error == UI_LAUNCH_E_NO_DATA && m->system.data_access.stage) {
             ui_data_access_text(&m->system.data_access, -1, rt_line, sizeof(rt_line));
             message = rt_line; color = c->colors->warning;
@@ -2161,7 +2173,9 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
                                           l->cloud_offline ? i18n_text(I18N_SYS_LAUNCH_NOTE_CLOUD_OFFLINE) :
                                           l->note == UI_LAUNCH_NOTE_CACHED_LICENCE ? i18n_text(I18N_SYS_LAUNCH_NOTE_CACHED_LICENCE) : "";
         if (*message) (void)ui_text_wrap(c, UI_FONT_SMALL, message, 600, 680, 1200, 2, 36, color);
-        if (*second) (void)ui_text_fit(c, UI_FONT_SMALL, second, 600, 752, 1200, c->colors->muted);
+        if (failed && l->online_stage)
+            (void)ui_text_wrap(c, UI_FONT_SMALL, second, 600, 714, 1200, 2, 34, c->colors->muted);
+        else if (*second) (void)ui_text_fit(c, UI_FONT_SMALL, second, 600, 752, 1200, c->colors->muted);
     }
     /* The way back from a game (runtime patch 0001: Options + Create held ~1 s), shown while it starts (backlog 2026-10-27). */
     if (!failed && !result && s->item_count < 2) {

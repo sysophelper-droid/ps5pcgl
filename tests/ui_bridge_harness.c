@@ -2664,6 +2664,13 @@ static int pipeline(void)
               !strcmp(pl, "niewspierane: SteamStub 2.1 (x86)") && i18n_code_builtin(I18N_LANG_EN, &m->launch.reason_code, en, sizeof(en)) > 0 &&
               strstr(en, "SteamStub 2.1 (x86)") && strcmp(en, pl), 4051);
     }
+    pthread_mutex_lock(&fake_lock);fake_progress.online_stage=SO_STAGE_LINK;
+    i18n_code_set(&fake_progress.reason_code,I18N_ONLINE_LIBRARY_LINK);pthread_mutex_unlock(&fake_lock);
+    preflight_error=UI_LAUNCH_E_STEAMWORKS;
+    in.kind=UI_INTENT_LAUNCH_RETRY;CHECK(!ui_bridge_intent(b,&in,clock_ms),4052);
+    m=launch_wait(b,UI_LAUNCH_FAILED);
+    CHECK(m->launch.online_stage==120&&m->last_launch_codes.online_stage==120&&
+          i18n_code_key(&m->launch.reason_code)==I18N_ONLINE_LIBRARY_LINK,4053);
     /* a retry starts clean; a Cloud failure never shows a stale detail */
     preflight_error = 0;
     in.kind = UI_INTENT_LAUNCH_RETRY; CHECK(!ui_bridge_intent(b, &in, clock_ms) && !ui_bridge_model(b)->launch.reason[0] &&
@@ -2672,7 +2679,7 @@ static int pipeline(void)
     CHECK(!m->launch.stage, 407);
     cloud_state.state = UI_CLOUD_FAILED;
     m = launch_wait(b, UI_LAUNCH_FAILED);
-    CHECK(m->launch.error == UI_LAUNCH_E_CLOUD && !m->launch.reason[0], 408);
+    CHECK(m->launch.error == UI_LAUNCH_E_CLOUD && !m->launch.reason[0] && !m->launch.online_stage && !m->last_launch_codes.online_stage, 408);
     /* the start step's failure detail (profiles.lst full) */
     pthread_mutex_lock(&fake_lock); memset(&fake_progress, 0, sizeof(fake_progress)); fake_progress.stage = UI_LAUNCH_STAGE_START;
     snprintf(fake_progress.reason, sizeof(fake_progress.reason), "Usuń nieużywane profile."); pthread_mutex_unlock(&fake_lock);
@@ -3635,8 +3642,11 @@ static int relaunch(void)
         recover_report = (UiLaunchReport){.appid = appid, .outcome = cases[i].outcome, .session_changes = cases[i].saved,
                                           .launcher_exit = cases[i].launcher_exit, .content = cases[i].content,
                                           .started_at = 1761300000, .ended_at = 1761300000 + cases[i].seconds};
+        if(cases[i].outcome==UI_OUTCOME_START_FAILED)recover_report.online_failure=9;
         UiBridge *b = ui_bridge_create(&o);
         const UiModel *m = launch_wait(b, UI_LAUNCH_RESULT);
+        CHECK(m->launch.online_stage==(recover_report.online_failure?208:0)&&
+              m->last_launch_codes.online_stage==m->launch.online_stage,6319);
         CHECK(m->launch.state == UI_LAUNCH_RESULT && m->launch.relaunch_changes == (cases[i].shown ? cases[i].saved : 0), 6320);
         CHECK(ui_bridge_intent(b, &other, clock_ms) == 1, 6321);
         if (cases[i].shown) {

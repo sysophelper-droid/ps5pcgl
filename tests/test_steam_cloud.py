@@ -220,21 +220,38 @@ class OfflineCloudPaths(CloudFixture):
                          {'%WinMyDocuments%' + n for n in ('steam_settings/slot.sav','ps5pcgl/slot.sav',
                                                              'local.vdf','original.sav','second.sav')})
 
+    def test_redirected_shell_rule_stops_before_entering_steam_common(self):
+        env = self.env
+        common = 'prefix/drive_c/Program Files (x86)/Steam/steamapps/common'
+        env.put('prefix/user.reg', (
+            '[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Explorer\\\\User Shell Folders]\n'
+            '"Personal"="C:\\\\Program Files (x86)\\\\Steam\\\\steamapps\\\\common\\\\Game"\n'
+        ).encode())
+        table = env.put(common + '/.pw-symlinks', f'Game\t{env.work}/game\n'.encode())
+        game = env.put('game/bin/slot.sav', b'player')
+        (table.parent / 'Game').symlink_to(env.work / 'game')
+        result = env.run('ufs\t1000000\t100','rule\tWinMyDocuments\tbin\t*\t1\t1\t0','check')
+        self.assertEqual(cmd(result,'check')['items'], [])
+        self.assertEqual(game.read_bytes(),b'player')
+
     def test_online_private_files_never_uploaded_overwritten_or_backed_up(self):
         env = self.env
         paths = ['game/bin/online-session.txt', 'game/bin/steam-host.ready.say', 'game/bin/steam_appid.txt',
                  'game/steam-online/online.account', 'game/steam_settings/mods.json',
+                 'game/bin/.pw-symlinks', 'game/bin/.pw-symlinks.new', 'game/bin/.ps5pcgl-online-appid',
+                 'prefix/drive_c/Program Files (x86)/Steam/steamapps/common/.pw-symlinks',
                  'prefix/drive_c/users/prospero/AppData/Local/Steam/local.vdf',
                  'prefix/drive_c/ps5pcgl/online-launch.txt']
         for path in paths:
             env.put(path, b'refresh_token=synthetic-secret')
         env.put('game/saves/test.sav', b'good')
         env.cloud([('%GameInstall%bin/ONLINE-session.txt', b'bad', 1),
+                   ('%GameInstall%bin/.PW-SYMLINKS', b'bad', 1),
                    ('%WinAppDataLocal%Steam/local.vdf', b'bad', 1)])
         result = env.run('ufs\t1000000\t100', 'rule\tgameinstall\t\t*\t1\t1\t0',
                          'rule\tWinAppDataLocal\t\t*\t1\t1\t0', 'check', 'resolve\t2\t1', 'apply')
         plan = cmd(result, 'check')
-        self.assertEqual((plan['unmapped'], plan['downloads']), (2, 0), plan)
+        self.assertEqual((plan['unmapped'], plan['downloads']), (3, 0), plan)
         self.assertEqual([x['name'] for x in plan['items']], ['%GameInstall%saves/test.sav'])
         for path in paths:
             self.assertEqual(env.read(path), b'refresh_token=synthetic-secret')

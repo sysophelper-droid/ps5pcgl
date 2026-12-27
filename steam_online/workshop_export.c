@@ -38,8 +38,8 @@ static int publish(int d,const char *file,Text *t,int remove)
     runtime_sha256(t->buf,t->len,raw);runtime_sha256_hex(raw,next);
     if(!strcmp(next,old))return 0;
     memcpy(pair,old,65);memcpy(pair+65,next,65);
-    if(so_atomic(d,marker,pair,sizeof(pair))||so_atomic(d,file,t->buf,t->len))return SO_IO;
-    memset(pair,0,65);return so_atomic(d,marker,pair,sizeof(pair));
+    if(so_game_atomic(d,marker,pair,sizeof(pair))||so_game_atomic(d,file,t->buf,t->len))return SO_IO;
+    memset(pair,0,65);return so_game_atomic(d,marker,pair,sizeof(pair));
 }
 static int compare(const void *a,const void *b)
 {

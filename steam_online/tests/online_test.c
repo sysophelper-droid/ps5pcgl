@@ -6,6 +6,10 @@
 #include "menu.h"
 #ifdef SO_TEST_FORK
 #include "pw_children_helper.h"
+#ifdef SO_TEST_CWD
+#include "pw_wine_cwd.h"
+#include "pw_wine_launch.h"
+#endif
 #endif
 #include "steam_cdn.h"
 #include <assert.h>
@@ -174,6 +178,68 @@ static SoFriends *friends(void)
     assert(n==1&&p->id==FRIEND&&!strcmp(p->name,"A B")&&p->lobby==1234);
     return f;
 }
+static void check_platform(const char *base)
+{
+    char path[512],target[512],buf[16];
+    snprintf(path,sizeof(path),"%s/mnt/usb0",base);
+    assert(!mkdir("mnt",0700)&&!mkdir("mnt/usb0",0700));
+    int usb=so_root(path);assert(usb>=0);
+    int f=test_openat(usb,"STEAM_APPID.TXT",O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
+    assert(f>=0&&!test_fsync(f));
+    assert(test_fchmod(f,0600)<0&&errno==EPERM);
+    assert(test_fchmodat(usb,"steam_appid.txt",0600,0)<0&&errno==EPERM);
+    assert(!test_close(f)&&test_fsync(usb)<0&&errno==EINVAL);
+    f=so_file(usb,"steam_appid.txt");assert(f>=0&&!test_close(f));
+    assert(test_openat(usb,"steam_appid.txt",O_CREAT|O_EXCL|O_WRONLY,0600)<0&&errno==EEXIST);
+    assert(!test_unlinkat(usb,"Steam_AppID.txt",0)&&!test_close(usb));
+    snprintf(path,sizeof(path),"%s/probe",base);
+    snprintf(target,sizeof(target),"%s/link",base);
+    int root=so_root(base);assert(root>=0&&!test_fchmod(root,0700)&&!test_fsync(root));
+    f=test_openat(root,"probe",O_RDWR|O_CREAT|O_EXCL,0600);assert(f>=0);
+    assert(test_symlink(path,target)<0&&errno==EPERM);
+    assert(test_link(path,target)<0&&errno==EOPNOTSUPP);
+    assert(test_readlink(target,buf,sizeof(buf))<0&&errno==ENOENT);
+    assert(test_readlink(path,buf,sizeof(buf))<0&&errno==EINVAL);
+    assert(!symlink(path,target)); /* hostile fixture outside the shim */
+    assert(test_readlink(target,buf,sizeof(buf))<0&&errno==EINVAL);
+    assert(test_openat(root,"link",O_RDONLY|O_NOFOLLOW)<0&&errno==EMLINK);
+    struct stat st;assert(!test_fstatat(root,"link",&st,AT_SYMLINK_NOFOLLOW)&&S_ISLNK(st.st_mode));
+    assert(!test_access(path,F_OK)&&!test_access(path,R_OK|W_OK));
+    assert(test_access(path,X_OK)<0&&errno==EACCES);
+    assert(!test_fchmodat(root,"link",0700,AT_SYMLINK_NOFOLLOW)&&!test_access(path,X_OK));
+    assert(!test_lstat(path,&st)&&!st.st_nlink);
+    assert(!test_unlink(target));
+    struct statvfs space;
+    assert(!test_statvfs(path,&space)&&space.f_bsize==32768&&space.f_blocks==2097152);
+    assert(!test_fstatvfs(f,&space)&&space.f_bavail==524288&&space.f_namemax==255);
+    assert(test_posix_fallocate(f,0,0)==EINVAL&&test_posix_fallocate(root,0,1)==ENODEV);
+    assert(test_write(f,"x",1)==1&&!test_posix_fallocate(f,8,16384));
+    assert(!test_fstat(f,&st)&&st.st_size==16392&&pread(f,buf,2,0)==2&&buf[0]=='x'&&!buf[1]);
+    struct timespec ts[2]={{1234567890,1234567},{1234567890,1234567}};
+    assert(!test_futimens(f,ts)&&!test_utimensat(root,"probe",ts,0));
+    assert(!test_fstat(f,&st)&&st.st_mtime==1234567890);
+    ts[0].tv_nsec=UTIME_OMIT;assert(test_futimens(f,ts)<0&&errno==ENOSYS);
+    ts[0].tv_nsec=ts[1].tv_nsec=UTIME_NOW;assert(!test_futimens(f,ts));
+    assert(!test_fdopendir(f)&&errno==ENOTDIR&&!test_close(f));
+    int copy=test_dup(root);DIR *d=test_fdopendir(copy);assert(d&&dirfd(d)==copy);
+    assert(test_fstatat(dirfd(d),"probe",&st,0)<0&&errno==ENOSYS);
+    assert(!test_closedir(d));
+    d=test_fdopendir(root);assert(d&&dirfd(d)==root);
+    assert(!test_fstatat(dirfd(d),"probe",&st,0)&&!test_closedir(d));
+    d=test_opendir(base);assert(d&&!test_unlinkat(dirfd(d),"probe",0)&&!test_closedir(d));
+    int opened[65],missing=0;
+    for(unsigned i=0;i<65;++i){opened[i]=so_root(base);assert(opened[i]>=0);}
+    for(unsigned i=0;i<65;++i){
+        if(test_fstatat(opened[i],".",&st,0)){assert(errno==ENOSYS);++missing;}
+        test_close(opened[i]);
+    }
+    assert(missing==1);
+    root=so_root(base);assert(root>=0);
+    char too_long[1024];memset(too_long,'a',1023);too_long[1023]=0;
+    assert(test_openat(root,too_long,O_RDONLY)<0&&errno==ENAMETOOLONG);
+    test_close(root);
+}
+
 static void check_launch(const char *base,const char *parent)
 {
     unsigned char buf[512];SteamWriter w;SoAccount a;
@@ -259,6 +325,22 @@ static void check_launch(const char *base,const char *parent)
     char profile[32768];size_t used;
     assert(!runtime_profile_render(&spec,l.caps,profile,sizeof(profile),&used)&&used&&strstr(profile,"PW_HELPER_READY=90:"));
 #ifdef SO_TEST_FORK
+    assert(!spec.windows_dir[0]&&strstr(profile,"executable = Z:")&&strstr(profile,"working_directory = Z:"));
+#ifdef SO_TEST_CWD
+    if(shim_tracked){
+        char common[512],via_c[1024],via_z[1024],resolved[1024],table[4096],windows[260];
+        snprintf(common,sizeof(common),"%s/" RUNTIME_STEAM_COMMON,prefix);
+        int fd=open("prefix/" RUNTIME_STEAM_COMMON "/.pw-symlinks",O_RDONLY|O_NOFOLLOW);
+        assert(fd>=0);ssize_t n=read(fd,table,sizeof(table));close(fd);
+        assert(n>0&&pw_cwd_links_parse(common,table,(size_t)n)==1);
+        assert(!pw_wine_launch_host_dir(prefix,RUNTIME_STEAM_COMMON_WINDOWS "\\Example\\foo.exe",via_c,sizeof(via_c)));
+        assert(access(via_c,F_OK)<0&&errno==ENOENT); /* native title sees no C: link */
+        assert(!pw_cwd_follow(via_c,1,resolved,sizeof(resolved)));
+        assert(!runtime_windows_path(spec.install_dir,"foo.exe",windows,sizeof(windows)));
+        assert(!pw_wine_launch_host_dir(prefix,windows,via_z,sizeof(via_z)));
+        assert(!strcmp(resolved,via_z)&&!access(via_z,R_OK));
+    }
+#endif
     PwHelperConfig helper;
     assert(pw_helper_parse(spec.env[1]+strlen("PW_HELPER="),spec.env[2]+strlen("PW_HELPER_READY="),&helper)==PW_HELPER_PARSE_OK);
     assert(helper.wait_s==90&&!strcmp(helper.ready,"C:\\ps5pcgl\\steam-host.ready"));
@@ -396,7 +478,7 @@ static void power_cuts(const char *base,const char *parent,const char *hosts)
     SoSubscriptions *l=NULL;assert(!so_subscriptions(&session,APP,&l));
     unsigned cuts=0;
     for(enum Operation op=REPLACE;op<=EXPORT;++op)cuts+=sweep(op,parent,hosts,&job,l);
-    printf("Recovered %u interrupted mutations (%s)\n",cuts,tracked?"tracked":"native");
+    printf("Recovered %u interrupted mutations (%s)\n",cuts,shim_tracked?"tracked":"native");
     so_subscriptions_free(l);
 }
 static void check_workshop(const char *base)
@@ -827,7 +909,7 @@ static void trials(const char *base,const char *hosts)
         if(!WEXITSTATUS(status)){assert(step>2);cuts+=step-1;break;}
         assert(step<219);
     }
-    printf("Recovered %u trial mutations (%s)\n",cuts,tracked?"tracked":"native");
+    printf("Recovered %u trial mutations (%s)\n",cuts,shim_tracked?"tracked":"native");
     char root[360],zip[420],list[420];struct stat st;
     snprintf(root,sizeof(root),"%s/large",base);assert(!mkdir(root,0700));
     snprintf(zip,sizeof(zip),"%s/synthetic/large.zip",hosts);
@@ -843,7 +925,7 @@ static void trials(const char *base,const char *hosts)
 }
 int main(int argc,char **argv)
 {
-    assert(argc==7||argc==9);manifest=argv[6];tracked=!strcmp(argv[3],"tracked");package=argv[4];synthetic=!strcmp(argv[5],"synthetic");session.cancelled=&cancel;
+    assert(argc==7||argc==9);manifest=argv[6];shim_tracked=!strcmp(argv[3],"tracked");package=argv[4];synthetic=!strcmp(argv[5],"synthetic");session.cancelled=&cancel;
     session.steamid=OWNER;session.cm=(SteamCM *)&session;session.status.state=3;
     unsigned char *token;size_t len;file("token",0,8192,&token,&len);strcpy(session.token,(char *)token);memory_free(token);
     char parent[256];snprintf(parent,sizeof(parent),"%s/online",argv[1]);
@@ -861,7 +943,8 @@ int main(int argc,char **argv)
     put("online/file","x");assert(!link("online/file","online/hard"));
     assert(so_file(dir,"file")<0&&so_atomic(dir,"file","z",1)==SO_CONFLICT);
     test_close(dir);
-    if(tracked){
+    if(shim_tracked){
+        check_platform(argv[1]);
         int root=so_root(parent),copy=dup(root);assert(root>=0&&copy>=0);
         assert(test_openat(copy,".",O_RDONLY|O_DIRECTORY)<0&&errno==ENOSYS);close(copy);test_close(root);
         int untracked=open(parent,O_RDONLY|O_DIRECTORY);assert(untracked>=0);
@@ -890,7 +973,7 @@ int main(int argc,char **argv)
     if(rc)fprintf(stderr,"install returned %d\n",rc);assert(!rc);
     assert(!so_client_check(parent,&client));
     assert(!strcmp(client.version,parsed.version));
-    if(!synthetic&&!tracked)pe_tests(&client,parent);
+    if(!synthetic&&!shim_tracked)pe_tests(&client,parent);
     if(!synthetic){
         char path[128];snprintf(path,sizeof(path),"online/.incompatible-%s",client.version);
         client_result(parent,&client,'a');assert(!so_client_recover(parent));

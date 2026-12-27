@@ -176,12 +176,14 @@ static void code_field(Query *q,const IssueReport *r)
     unsigned error=codes->error<UI_LAUNCH_E_COUNT?codes->error:0;
     unsigned outcome=codes->outcome<UI_OUTCOME_COUNT?codes->outcome:0;
     unsigned reason=codes->session_reason<SESSION_REASON_COUNT?codes->session_reason:0;
-    if(!(stage||error||outcome||reason||access_failure(r))) return;
+    unsigned online=so_stage_code(codes->online_stage);
+    if(!(stage||error||outcome||reason||online||access_failure(r))) return;
     char value[96]="";size_t used=0;
     if(stage) used+=(size_t)snprintf(value+used,sizeof(value)-used,"stage=%u ",stage);
     if(error) used+=(size_t)snprintf(value+used,sizeof(value)-used,"error=%u ",error);
     if(outcome) used+=(size_t)snprintf(value+used,sizeof(value)-used,"outcome=%u ",outcome);
     if(reason) used+=(size_t)snprintf(value+used,sizeof(value)-used,"session=%u ",reason);
+    if(online) used+=(size_t)snprintf(value+used,sizeof(value)-used,"online=%u ",online);
     if(access_failure(r)) used+=(size_t)snprintf(value+used,sizeof(value)-used,"lapy=%u errno=%d ",r->lapy_stage,r->lapy_errno);
     value[used-1]=0;field(q,"codes",value);
 }

@@ -590,12 +590,12 @@ static void runtime_launch(void)   /* the start of the installed game 1006 faile
     model.launch_feature = UI_FEATURE_READY; model.runtime = UI_RUNTIME_MISSING; shell.runtime_for = 1006; shell.runtime_seq = 0;
     nav_open(&nav, NAV_LAUNCH);
 }
-#define VIEW_STEPS 212   /* the Polish views; VIEW_TOTAL below adds the English pass */
+#define VIEW_STEPS 214   /* the Polish views; VIEW_TOTAL below adds the English pass */
 /* docs/I18N.md: the English pass - these steps again with the app language English, named "<view>-en" (goldens of the English
  * texts: start, library, details and Opis, search keyboard, downloads, Ustawienia, Konta, Steam/Epic/GOG sign-in, game profile,
  * Sterowanie, launch with errors, questions, Pomoc, Cloud). Step numbers = positions in VIEWS of tests/test_ui_screens.py. */
 static const int en_steps[] = {0, 1, 2, 82, 6, 7, 105, 8, 9, 10, 11, 12, 41, 13, 14, 15, 16, 17, 24, 25, 26, 28, 29, 31, 32, 36, 61, 45,
-                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208};
+                               90, 91, 77, 70, 71, 112, 113, 120, 121, 108, 54, 161, 23, 80, 172, 178, 179, 187, 191, 194, 196, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 212, 213};
 #define EN_TOTAL ((int)(sizeof(en_steps) / sizeof(en_steps[0])))
 #define VIEW_TOTAL (VIEW_STEPS + EN_TOTAL)
 static uint64_t transition_mid;   /* views(): a transition step's golden frame, ms after its start (0: settled view) */
@@ -1318,6 +1318,20 @@ static int views(const char *dir)
             static const char *const themes[] = {"theme-steam", "theme-epic", "theme-gog", "theme-christmas"};
             name = themes[step-208]; full_state(); open_group(APP_GROUP_GENERAL); focus_item = APP_ITEM_SET_THEME;
             model.prefs.ext_flags = (uint32_t)(step-208) << UI_EXT_THEME_SHIFT;
+        }
+        else if (step==212 || step==213) {
+            UiLaunch *l=&model.launch;
+            l->appid=1006;l->session=7;snprintf(l->name,sizeof(l->name),"%s",names[6]);
+            if(step==212){
+                name="launch-online";l->state=UI_LAUNCH_FAILED;l->steps[0]=UI_STEP_FAILED;
+                l->error=UI_LAUNCH_E_STEAMWORKS;l->online_stage=SO_STAGE_LINK;
+                i18n_code_set(&l->reason_code,I18N_ONLINE_LIBRARY_LINK);
+            }else{
+                name="launch-online-host";l->state=UI_LAUNCH_RESULT;l->outcome=UI_OUTCOME_START_FAILED;
+                l->online_failure=9;l->online_stage=SO_STAGE_HOST+8;
+                l->steps[0]=l->steps[1]=l->steps[2]=UI_STEP_DONE;
+            }
+            model.launch_feature=UI_FEATURE_READY;nav_open(&nav,NAV_LAUNCH);
         }
         if (view_lang) { snprintf(en_name, sizeof(en_name), "%s-en", name); name = en_name; }
         /* list views need their items: one app_shell pass builds them */

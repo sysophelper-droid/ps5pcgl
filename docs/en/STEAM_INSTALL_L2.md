@@ -63,25 +63,14 @@ rewritten), `download.state 4270` / `depot.failed 4270`. Epic/GOG games are out 
 
 ## 3. The `C:\Program Files (x86)\Steam\steamapps\common\<installdir>` path
 
-Some games/launchers expect to live in a Steam library (Playden #826). With "Steam path" on for the game:
+Steam Online publishes the folder from appinfo in the prefix's Steam library. The manifest uses the same single Windows-safe component. The game and its working directory stay on `Z:`. See [the launch and filesystem audit](STEAM_ONLINE_INTEGRATION.md#title-filesystem-and-startup).
 
-- at start (`game_launch.c`, stage 7, after the prefix and "Reset Windows") `runtime_prefix_steam_link` makes
-  `drive_c/Program Files (x86)/Steam/steamapps/common/<installdir>` in the prefix a **symbolic link** to the game folder
-  (parents 0777; an older link elsewhere — the game moved to USB — is replaced; a real folder/file of that name is never touched
-  → `Z:\` stays);
-- the `.profile` gets `executable`/`working_directory` below `C:\…\steamapps\common\<installdir>\…` (`RuntimeLaunchSpec.windows_dir`,
-  `runtime_windows_path_at`); the title's parser accepts any drive letter (contract test). No new runtime capability.
-- `<installdir>` = the appinfo's `config/installdir` (one sanitized component). Missing / unsafe name / error → `Z:\<folder>`
-  stays; diagnostics `runtime.stage 883` (1 steamapps, 2 not possible, 3 off, 4 no installdir), `runtime.failed 883` = errno.
+- On a host that supports links, the launcher reuses or replaces the actual symlink and removes duplicate Wine entries. A physical file or directory always wins. The launcher drops a conflicting table entry and refuses the online launch.
+- In the GPU title, `ps5_symlink` returns `EPERM`. On that error, `ENOTSUP`/`EOPNOTSUPP` or `ENOSYS`, `runtime_prefix_steam_link` publishes `name<TAB>absolute game path<LF>` in `steamapps/common/.pw-symlinks`. Other errors stop preparation. Wine can resolve this link outside the prefix, including on USB.
+- Under the game lock, before Wine starts, read at most 4,096 bytes. Reject NUL, an oversized table, a nonregular table or reported multiple hard links. Keep foreign lines byte for byte. Replace all rows of the exact name with one row at the front. Reject tabs and newlines in the target, paths of 1,024 bytes or more and more than 64 link rows. The game goes first because each Wine module also uses its 64 slots for other directories. Publish by file sync, rename in the same directory and directory sync.
+- The per-prefix `.ps5pcgl-steam-link` records the name and target. Move and uninstall release that pair. Reset removes it before carrying `Program Files (x86)` forward. Purge and data cleanup remove files and native links without resolving their contents. Cloud excludes the Steam library, table files and launch metadata from scanning, mapping and backup. A normal return can reuse the library. A moved game gets an updated target on its next online start.
 
-**Default:** new Steam installs (first install after this version) write `steam_path = ON`; older installs (no `options.bin`)
-have `UNSET` = off — nothing changes for them. **Switch:** "Manage…" → "Steam path (steamapps): On/Off" (`download_set_steam_path`,
-written by the download thread; notice "The game's path changes at its next start"). Decision: the switch is in "Manage…", not in
-"Game profile", because it is install (game folder) state — the game profile format stays unchanged (item L3 works on it in
-parallel).
-
-Link safety: prefix removal ("Remove game and data", "Reset Windows", data cleanup) uses `lstat` and removes the link itself,
-never entering the game folder; the Cloud save scan does not cover `Program Files`.
+**Offline** keeps the original switch in Manage. New installations can already have `steam_path = ON`. Older installations without options default to off. With the switch on, a real symlink still enables a C: profile on supporting hosts. On the console the existing Z: fallback remains in effect, even with that fresh-install default. The offline path does not create a Wine table. Diagnostics 883 still mean 1 for a native link, 2 for unavailable, 3 for off and 4 for missing metadata.
 
 ## 4. Steam Cloud folders before launch
 
@@ -139,8 +128,8 @@ peak memory < 64 MiB.
 
 ## 8. Still open
 
-- Console trials (verification file): DLC off/on of a real game, a game with `Content/content`, starting from the steamapps path
-  (does the title/Wine on the PS5 follow a link to `/data` and `/mnt/usbN`), Cloud folders.
+- Console trials (verification file): DLC off/on of a real game, a game with `Content/content`, Valve client lookup through Wine's table
+  (both `/data` and `/mnt/usbN`), Cloud folders.
 - One spelling and DLC management are Steam only (Epic/GOG have their own engines; Epic already removes DLC packages that left).
 - A choice written a split second before the app closes may be lost (§1.6).
 - The DLC menu has ≤ 38 rows (`UI_DLC_MAX`); games with more owned DLC with depots show the first 38.

@@ -227,6 +227,16 @@ static int library(int p,int r,const SoLaunch *l,const RuntimeLaunchSpec *s)
 done:
     memory_free(a.buf);return rc;
 }
+/* These two files contain only a public number. exFAT cannot enforce
+ * modes. Never use the private writer or replace an existing spelling. */
+static int create_id(int d,const char *name,const char *value,size_t n)
+{
+    int fd=openat(d,name,O_WRONLY|O_EXCL|O_NOFOLLOW|O_CREAT,0644);
+    if(fd<0)return errno==EEXIST?SO_CONFLICT:SO_IO;
+    int bad=so_write(fd,value,n)||fsync(fd);
+    if(close(fd)||bad){so_remove(d,name);return SO_IO;}
+    return 0;
+}
 /* SteamAPI_Init checks the working directory. Some launchers change it to
  * the directory of the loaded Steam API. Never replace a shipped file. */
 static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
@@ -259,13 +269,11 @@ static int appid_at(int root,const char *path,int file,uint32_t app,int clear)
     }else if(errno!=ENOENT)rc=SO_CONFLICT;
     else if(!clear){
         if(m>=0&&!ours)rc=SO_CONFLICT;
-        else if(so_atomic(d,mark,value,n))rc=SO_IO;
         else{
-            fd=openat(d,name,O_WRONLY|O_EXCL|O_NOFOLLOW|O_CREAT,0644);
-            if(fd<0)rc=SO_IO;
-            else{
-                if(so_write(fd,value,n)||fsync(fd))rc=SO_IO;
-                close(fd);if(rc)so_remove(d,name);
+            if(!ours)rc=create_id(d,mark,value,(size_t)n);
+            if(!rc){
+                rc=create_id(d,name,value,(size_t)n);
+                if(rc)so_remove(d,mark);
             }
         }
     }
@@ -280,7 +288,10 @@ int so_game_ids(const RuntimeLaunchSpec *s,int clear)
     char (*paths)[STEAMWORKS_PATH_MAX]=memory_calloc(STEAMWORKS_FOUND_MAX,sizeof(*paths));
     unsigned count=0;int rc=SO_LIMIT;
     if(!paths)goto done;
-    if(steamworks_find(s->install_dir,paths,STEAMWORKS_FOUND_MAX,&count))goto done;
+    if(steamworks_find(s->install_dir,paths,STEAMWORKS_FOUND_MAX,&count)){
+        if(errno!=E2BIG&&errno!=ENAMETOOLONG)rc=SO_IO;
+        goto done;
+    }
     rc=appid_at(root,s->executable,1,s->appid,clear);
     if(!rc&&(s->working_dir_root||*s->working_dir))
         rc=appid_at(root,s->working_dir_root?"":s->working_dir,0,s->appid,clear);
@@ -291,9 +302,18 @@ done:
 static int prepare_game(const SoLaunch *l,RuntimeLaunchSpec *s)
 {
     SteamworksResult restore;
-    if(runtime_prefix_steam_link(l->prefix,l->installdir,s->install_dir,s->windows_dir,sizeof(s->windows_dir))||
-       runtime_prefix_steamclient(l->prefix,NULL,NULL,0)<0||
-       steamworks_restore(s->install_dir,NULL,&restore)!=STEAMWORKS_OK)return SO_CONFLICT;
+    /* Valve sees the library on C:. Native title-side consumers of the
+     * working directory do not resolve Wine tables. Keep the game on Z:. */
+    char library_dir[sizeof(s->windows_dir)];
+    s->windows_dir[0]=0;
+    so_stage(l,SO_STAGE_LINK);
+    int link=runtime_prefix_steam_link(l->prefix,l->installdir,s->install_dir,library_dir,sizeof(library_dir));
+    if(link)return link>0?SO_CONFLICT:errno==EFBIG||errno==ENOSPC?SO_LIMIT:SO_IO;
+    so_stage(l,SO_STAGE_REGISTRY);
+    if(runtime_prefix_steamclient(l->prefix,NULL,NULL,0)<0)return SO_IO;
+    so_stage(l,SO_STAGE_RESTORE);
+    if(steamworks_restore(s->install_dir,NULL,&restore)!=STEAMWORKS_OK)return SO_CONFLICT;
+    so_stage(l,SO_STAGE_IDS);
     return so_game_ids(s,0);
 }
 /* A Home tile can reuse a previous opt-in without passing a token to the UI
@@ -304,9 +324,14 @@ int so_prepare_tile(uint64_t owner,const SoLaunch *l,RuntimeLaunchSpec *spec)
     if(!l||!spec||!l->prefix||!l->parent||!so_person(owner)||!l->options.keep||
        l->options.mode==SO_OFF||l->social.count||l->social.join_friend)return SO_AUTH;
     RuntimeLaunchSpec copy=*spec;
+    so_stage(l,SO_STAGE_PLAN);
     int rc=so_plan(&copy,l);if(rc)return rc;
     SoClient client;
-    if((rc=so_cleanup(l->prefix,l->parent,owner))||(rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel)))return rc;
+    so_stage(l,SO_STAGE_CLEAN);
+    if((rc=so_cleanup(l->prefix,l->parent,owner)))return rc;
+    so_stage(l,SO_STAGE_VERIFY);
+    if((rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel)))return rc;
+    so_stage(l,SO_STAGE_TILE);
     int p=so_root(l->prefix);if(p<0)return SO_IO;
     int d=so_dir(p,SO_SESSION,0);close(p);if(d<0)return SO_AUTH;
     int f=so_file(d,"online-session.txt");if(f<0){close(d);return SO_AUTH;}
@@ -331,6 +356,7 @@ int so_prepare_tile(uint64_t owner,const SoLaunch *l,RuntimeLaunchSpec *spec)
     steam_secure_zero(text,sizeof(text));ShcWipeSession(&hand);
     if(rc)return rc;
     if(!ok)return so_cleanup(l->prefix,l->parent,0)?SO_IO:SO_AUTH;
+    so_stage(l,SO_STAGE_LIBRARY);
     p=so_root(l->prefix);int r=so_root(l->parent);
     rc=p>=0&&r>=0?library(p,r,l,&copy):SO_IO;
     if(p>=0)close(p);
@@ -349,25 +375,35 @@ int so_prepare(SteamNative *s,const SoLaunch *l,RuntimeLaunchSpec *spec)
         return clean_rc?clean_rc:ids;
     }
     RuntimeLaunchSpec copy=*spec;
+    so_stage(l,SO_STAGE_PLAN);
     int rc=so_plan(&copy,l);if(rc)return rc;
+    so_stage(l,SO_STAGE_AUTH);
     const SoAccount *a=l->account;uint64_t id=0;
     if(!s||!a||!so_person(a->owner)||a->owner!=s->steamid||steam_native_ready(s)||s->playing_blocked||
        !clean(a->name,sizeof(a->name))||!clean(s->token,sizeof(s->token))||
        steam_native_token_identity(s->token,&id)||id!=a->owner||steam_native_owns_app(s,spec->appid)!=1)return SO_AUTH;
     char social[768],text[12288];SoClient client;
-    if((rc=so_social(l->friends,id,spec->appid,&l->social,social,sizeof(social)))||
-       (rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel?l->cancel:s->cancelled))||(rc=so_cleanup(l->prefix,l->parent,0)))return rc;
+    so_stage(l,SO_STAGE_SOCIAL);
+    if((rc=so_social(l->friends,id,spec->appid,&l->social,social,sizeof(social))))return rc;
+    so_stage(l,SO_STAGE_VERIFY);
+    if((rc=so_client_verify(l->parent,&client,l->options.mode,l->cancel?l->cancel:s->cancelled)))return rc;
+    so_stage(l,SO_STAGE_CLEAN);
+    if((rc=so_cleanup(l->prefix,l->parent,0)))return rc;
+    so_stage(l,SO_STAGE_SESSION_DIR);
     int p=so_root(l->prefix),r=so_root(l->parent),d=-1;
     rc=SO_IO;
     if(p<0||r<0||(d=so_dir(p,SO_SESSION,1))<0||fchmod(d,0700))goto done;
+    so_stage(l,SO_STAGE_LIBRARY);
     if((rc=library(p,r,l,&copy)))goto done;
     if((rc=prepare_game(l,&copy)))goto done;
     rc=SO_IO;
     if(*social){
+        so_stage(l,SO_STAGE_INVITES);
         time_t now=time(NULL);if(now<=0)goto done;
         int n=snprintf(text,sizeof(text),"written=%" PRIu64 "\n%s",(uint64_t)now,social);
         if(n<0||n>=(int)sizeof(text)||so_atomic(d,"online-launch.txt",text,n))goto done;
     }
+    so_stage(l,SO_STAGE_HANDOFF);
     static const char *const invites[]={"off","join","ask","show"};
     SoOptions o=l->options;
     time_t issued=time(NULL);

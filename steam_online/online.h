@@ -3,6 +3,7 @@
 #define PS5PCGL_ONLINE_H
 #include "runtime_prospero.h"
 #include "steam_native.h"
+#include "steam_online_stage.h"
 
 /* Standalone, single writer on the Steam worker. No UI, logging or global session.
  * The caller owns all plain structs. Zero-initialise options (offline) and snapshots. */
@@ -86,7 +87,12 @@ typedef struct {
     uint32_t caps;
     int debug_registers; /* set only for a runtime with the companion patch */
     atomic_int *cancel; /* optional UI cancellation while validating the handoff */
+    uint8_t *stage; /* optional per-launch diagnostic, owned by the caller */
 } SoLaunch;
+static inline void so_stage(const SoLaunch *l,uint8_t code)
+{
+    if(l&&l->stage)*l->stage=code;
+}
 /* Before publishing a profile. Preserves the spec on failure. Restores the game's
  * original Steam API. Offline callers continue the existing pipeline unchanged. */
 int so_prepare(SteamNative *,const SoLaunch *,RuntimeLaunchSpec *);

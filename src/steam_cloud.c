@@ -274,10 +274,14 @@ static int build_mapping(const SteamAppInstallInfo *info,uint32_t appid,uint64_t
  * and the Steamworks layer's steam_settings/ (account name and SteamID). */
 static int reserved_cloud_path(int base,const char *rel){
  static const char *const roots[]={"drive_c/ps5pcgl",USER_DIR "/AppData/Local/Steam","drive_c/Program Files (x86)/Steam/steamapps"};
+ static const char *const tables[]={".pw-symlinks",".pw-symlinks.new",".pw-symlinks.ps5steam-tmp"};
  static const char *const game_files[]={"steam_settings","steam_appid.txt",".ps5pcgl-online-appid",".ps5pcgl-workshop"};
  if(base==BASE_PREFIX)for(unsigned i=0;i<sizeof(roots)/sizeof(roots[0]);++i){
   size_t n=strlen(roots[i]);if(strlen(rel)>=n&&ieqn(rel,roots[i],n)&&(!rel[n]||rel[n]=='/'))return 1;}
  for(const char *part=rel;*part;){const char *end=strchr(part,'/');size_t n=end?(size_t)(end-part):strlen(part);
+  /* A Wine table is metadata, including in a wildcard GameInstall rule. */
+  for(unsigned i=0;i<sizeof(tables)/sizeof(tables[0]);++i)
+   if(n==strlen(tables[i])&&ieqn(part,tables[i],n))return 1;
   if(steam_private_component(part,n))return 1;
   if(base==BASE_GAME){
    if(part==rel&&n==9&&ieqn(part,".ps5steam",9))return 1;
@@ -440,9 +444,8 @@ static int valid_location(const SteamCloudLocation *l){
 typedef struct {SteamCloudPlan *plan;const Rule *rule;char rel[PATH];unsigned depth;size_t dir_len;int error;} Scan;
 static int scan_visit(void *ctx,const char *name){
  Scan *s=ctx;SteamCloudPlan *p=s->plan;size_t keep=strlen(s->rel);char rel[PATH],full[PATH];if(join(rel,sizeof(rel),s->rel,name))return 0;
- if(base_path(p,s->rule->base,rel,full,sizeof(full)))return 0;struct stat st;if(lstat(full,&st))return 0;
+ if(reserved_cloud_path(s->rule->base,rel)||base_path(p,s->rule->base,rel,full,sizeof(full)))return 0;struct stat st;if(lstat(full,&st))return 0;
  if(name[0]=='.'&&strlen(name)>sizeof(TEMP_SUFFIX)&&!strcmp(name+strlen(name)-(sizeof(TEMP_SUFFIX)-1),TEMP_SUFFIX)){if(S_ISREG(st.st_mode))(void)unlink(full);return 0;} /* our interrupted write */
- if(reserved_cloud_path(s->rule->base,rel))return 0;   /* the app's own files in the game folder */
  if(S_ISDIR(st.st_mode)){if(!s->rule->recursive||s->depth>=16)return 0;memcpy(s->rel,rel,strlen(rel)+1);++s->depth;char d[PATH];int rc=base_path(p,s->rule->base,s->rel,d,sizeof(d))?0:list_dir(d,scan_visit,s);--s->depth;s->rel[keep]=0;
   if(rc&&(errno==EACCES||errno==ENOENT||errno==ENOTDIR))rc=0;return rc;}
  if(!S_ISREG(st.st_mode)||!steam_cloud_glob(s->rule->pattern,name)||!safe_path(rel))return 0;
@@ -456,7 +459,7 @@ static int scan_visit(void *ctx,const char *name){
 }
 static int scan_local(SteamCloudPlan *p,size_t cloud_items,int *failure){
  Scan *s=memory_calloc(1,sizeof(*s));if(!s){*failure=STEAM_CLOUD_E_LOCAL_IO;return -1;}s->plan=p;s->dir_len=cloud_items;int rc=0;
- for(unsigned i=0;i<p->map.count&&!rc;++i){const Rule *r=&p->map.rule[i];if(r->base==BASE_GAME&&!*p->game_root)continue;char d[PATH];if(base_path(p,r->base,r->dir,d,sizeof(d)))continue;
+ for(unsigned i=0;i<p->map.count&&!rc;++i){const Rule *r=&p->map.rule[i];if((r->base==BASE_GAME&&!*p->game_root)||reserved_cloud_path(r->base,r->dir))continue;char d[PATH];if(base_path(p,r->base,r->dir,d,sizeof(d)))continue;
   s->rule=r;memcpy(s->rel,r->dir,strlen(r->dir)+1);s->depth=0;rc=list_dir(d,scan_visit,s);if(rc&&!s->error&&(errno==ENOENT||errno==ENOTDIR||errno==EACCES))rc=0;}
  if(rc)*failure=s->error?s->error:STEAM_CLOUD_E_LOCAL_IO;memory_free(s);return rc;
 }

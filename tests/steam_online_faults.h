@@ -2,6 +2,11 @@
 /* Host-only integration fault injection. No special code paths in the app. */
 #pragma once
 #include <assert.h>
+#include "../steam_online/tests/fs_shim.h"
+#undef read /* libmspack has a read field. Hash cancellation is tested in the standalone suite. */
+#undef fstatat
+#undef renameat
+#undef fsync
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <stdio.h>

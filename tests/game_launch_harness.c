@@ -382,6 +382,7 @@ static void print_report(const char *key, int rc, const GameLaunchReport *r)
 {
     printf("\"%s\":{\"rc\":%d,\"stage\":%d,\"error\":%d,\"errno\":%d,", key, rc, r->stage, r->error, r->sys_errno);
 #if PS5PCGL_STEAM_ONLINE
+    printf("\"online_stage\":%u,",r->online_stage);
     printf("\"online_ceg\":%u,\"online_scan_hint\":%u,",r->online_ceg,r->online_scan_hint);
 #endif
     json_text("reason", r->reason);
@@ -585,6 +586,9 @@ int main(int argc, char **argv)
 {
     if (argc < 3) return 2;
     setvbuf(stdout, NULL, _IOLBF, 0);
+#if PS5PCGL_STEAM_ONLINE
+    shim_tracked=(int)num(argc,argv,"console",1);
+#endif
     char legacy[1024], data[1024], homebrew[1024], prospero[1024], app0[1024];
     snprintf(legacy, sizeof(legacy), "%s/download0/ps5steam", argv[1]);
     snprintf(data, sizeof(data), "%s/data/ps5steam", argv[1]);
@@ -816,7 +820,8 @@ int main(int argc, char **argv)
             snprintf(path,sizeof(path),"%s/drive_c/ps5pcgl/online-session.txt",prefix);
             int fd=open(path,O_WRONLY);assert(fd>=0&&pwrite(fd,"1600000000",10,8)==10&&!close(fd));
             snprintf(path,sizeof(path),"%s/drive_c/ps5pcgl/online-launch.txt",prefix);
-            FILE *social=fopen(path,"w");assert(social);fputs("written=1600000000\ninvite=42\n",social);fclose(social);
+            const char social[]="written=1600000000\ninvite=42\n";
+            assert(runtime_write_atomic(path,social,sizeof(social)-1,0600)>=0);
         }
         printf("\"raced\":%d,\"warning\":%d,\"option_errors\":%d,",fixture_finish_race(),online_warning(),option_errors);
 #endif

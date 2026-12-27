@@ -50,7 +50,8 @@ int main(int argc,char **argv)
     IssueReport r={.mode=(unsigned)strtoul(argv[1],NULL,10),.include_name=(unsigned)strtoul(argv[2],NULL,10),.name=argv[6],
         .provider=(unsigned)strtoul(argv[4],NULL,10),.target=(uint32_t)strtoul(argv[5],NULL,10),
         .runtime_version="0.2.0-ps5pcgl.38",.console_model=SESSION_STATE_MODEL_PRO,
-        .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,UI_OUTCOME_NO_FRAME,SESSION_REASON_NO_FRAME}};
+        .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,UI_OUTCOME_NO_FRAME,SESSION_REASON_NO_FRAME,0}};
+    const char *online=getenv("ISSUE_ONLINE");if(online)r.codes.online_stage=(uint8_t)atoi(online);
     const char *fw=getenv("ISSUE_FW");if(fw)r.firmware=(uint32_t)strtoul(fw,NULL,16);
     const char *access=getenv("ISSUE_ACCESS");
     if(access)assert(sscanf(access,"%u,%d",&r.lapy_stage,&r.lapy_errno)==2);
@@ -67,7 +68,7 @@ int main(int argc,char **argv)
         r.mode=ISSUE_REPORT_PROBLEM;p.sud=GAME_SUD_ON;p.cpu_cores=GAME_CPU_CORES_6;r.profile=issue_report_profile(&p);fuzz_private_fields(&p,url,cap,&r);   /* + 1.4.5's lines */
     }else if(r.mode==8){
         r.mode=ISSUE_REPORT_PROBLEM;r.runtime_version="0.2.0-ps5steam.1234";r.console_model=255;
-        r.codes=(IssueReportCodes){255,254,253,252};
+        r.codes=(IssueReportCodes){255,254,253,252,251};
     }else if(r.mode==7){
         r.mode=ISSUE_REPORT_PROBLEM;p.runtime.env_count=GAME_PROFILE_ENV;
         memcpy(p.runtime.env[3],"PW_PS5_VIRTUAL_LIMIT=1",sizeof("PW_PS5_VIRTUAL_LIMIT=1"));

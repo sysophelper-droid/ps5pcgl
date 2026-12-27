@@ -105,10 +105,10 @@ def channel():
             SO/'tests/channel_test.c',*sorted((SO/'runtime').glob('*.c')),'-o',work/'channel')
         run(work/'channel',work,cwd=work)
 
-def hosts():
-    run(SO/'build_hosts.sh')
+def hosts(reuse=False):
+    if not reuse:run(SO/'build_hosts.sh')
     first=[(BUILD/name).read_bytes() for name in ('steam.exe','steam-ceg.exe')]
-    run(SO/'build_hosts.sh')
+    if not reuse:run(SO/'build_hosts.sh')
     for image,name in zip(first,('steam.exe','steam-ceg.exe')):
         assert image==(BUILD/name).read_bytes()
         assert hashlib.sha256(image).hexdigest() in (SO/'client.c').read_text()
@@ -151,11 +151,17 @@ def build(tools, fork):
         native = fork.resolve() / 'native'
         flags += ['-DSO_TEST_FORK', '-I'+str(native)]
         inputs.append(native/'pw_children_helper.c')
+        cwd, launch = fork.resolve()/'wine/ps5', fork.resolve()/'src'
+        if (cwd/'pw_wine_cwd.c').is_file():
+            flags += ['-DSO_TEST_CWD', '-I'+str(cwd), '-I'+str(launch)]
+            inputs += [cwd/'pw_wine_cwd.c', launch/'pw_wine_launch.c']
     synthetic=fixture_client()
     objects=[]
     for src in ours+inputs+[synthetic]:
         extra=[]
-        if src in ours or src==synthetic or src.name=='release_fetch.c':
+        if src.name=='pw_wine_cwd.c' and sys.platform=='darwin':
+            extra+=['-Dst_mtim=st_mtimespec','-Dst_ctim=st_ctimespec']
+        if src in ours or src==synthetic or src.name in ('release_fetch.c','runtime_prospero.c','steamworks_layer.c','app_paths.c'):
             extra+=['-DSO_INTERPOSE','-include',SO/'tests/fs_shim.h']
         if src.name=='client.c':extra+=['-Drelease_fetch_space=fake_space']
         if src.name=='workshop_download.c':
@@ -211,6 +217,7 @@ def suite(tracked, pair, upgrade):
 if __name__ == '__main__':
     args = argparse.ArgumentParser()
     args.add_argument('--toolchain', type=Path, default=ROOT/'.toolchain')
+    args.add_argument('--reuse-hosts', action='store_true', help='check existing pinned PE images without rebuilding them')
     args.add_argument('--valve', nargs=2, type=Path, metavar=('VDF','ZIP'))
     args.add_argument('--second', nargs=2, type=Path, metavar=('VDF','ZIP'))
     args.add_argument('--wine', type=Path, help='pristine Wine tree patched through 1306')
@@ -221,7 +228,7 @@ if __name__ == '__main__':
     os.environ['UBSAN_OPTIONS']='halt_on_error=1:print_stacktrace=1'
     os.environ['ASAN_OPTIONS']='detect_leaks=0'
     with ThreadPoolExecutor(max_workers=5) as pool:
-        tasks=[pool.submit(build,a.toolchain.resolve(),a.fork),pool.submit(hosts),pool.submit(channel)]
+        tasks=[pool.submit(build,a.toolchain.resolve(),a.fork),pool.submit(hosts,a.reuse_hosts),pool.submit(channel)]
         if a.wine:tasks.append(pool.submit(run,sys.executable,SO/'tests/wine_test.py',a.wine))
         if a.fork:tasks.append(pool.submit(helper,a.fork.resolve(),a.toolchain.resolve()))
         for t in tasks:t.result()

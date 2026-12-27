@@ -31,20 +31,23 @@ int so_dir(int base,const char *path,int create)
 {
     char part[256];
     if(!path||!*path||strlen(path)>=SO_PATH){errno=EINVAL;return -1;}
-    int fd=openat(base,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+    /* Each openat(base,".") costs two bytes in the title's reconstructed
+     * path. Borrow base for the first component and own only its children. */
+    int fd=base;
     while(fd>=0){
         size_t n=strcspn(path,"/");
-        if(!n||n>=sizeof(part)){close(fd);errno=EINVAL;return -1;}
+        if(!n||n>=sizeof(part)){errno=EINVAL;break;}
         memcpy(part,path,n);part[n]=0;
-        if(!so_part(part)){close(fd);errno=EINVAL;return -1;}
-        if(create&&mkdirat(fd,part,0700)&&errno!=EEXIST){int e=errno;close(fd);errno=e;return -1;}
-        int next=openat(fd,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW),e=errno;
-        close(fd);fd=next;
-        if(fd<0){errno=e;return -1;}
+        if(!so_part(part)){errno=EINVAL;break;}
+        if(create&&mkdirat(fd,part,0700)&&errno!=EEXIST)break;
+        int next=openat(fd,part,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);
+        if(next<0)break;
+        if(fd!=base)close(fd);
+        fd=next;
         if(!path[n])return fd;
         path+=n+1;
     }
-    return -1;
+    int e=errno;if(fd!=base)close(fd);errno=e;return -1;
 }
 int so_file(int dir,const char *name)
 {
@@ -72,7 +75,7 @@ int so_remove(int dir,const char *name)
     if(!so_part(name))return SO_FORMAT;
     return !unlinkat(dir,name,0)||errno==ENOENT?0:SO_IO;
 }
-int so_atomic(int dir,const char *name,const void *data,size_t size)
+static int atomic_file(int dir,const char *name,const void *data,size_t size,int private_file)
 {
     char temp[256];struct stat st;
     if(!so_part(name)||snprintf(temp,sizeof(temp),".%s.new",name)>=(int)sizeof(temp))return SO_FORMAT;
@@ -82,9 +85,18 @@ int so_atomic(int dir,const char *name,const void *data,size_t size)
     if(so_remove(dir,temp))return SO_IO;
     int fd=openat(dir,temp,O_CREAT|O_EXCL|O_WRONLY|O_NOFOLLOW,0600);
     if(fd<0)return SO_IO;
-    int bad=fchmod(fd,0600)||so_write(fd,data,size)||fsync(fd);
+    int bad=(private_file&&fchmod(fd,0600))||so_write(fd,data,size)||fsync(fd);
     if(close(fd)||bad||renameat(dir,temp,dir,name)){so_remove(dir,temp);return SO_IO;}
     return 0;
+}
+int so_atomic(int dir,const char *name,const void *data,size_t size)
+{
+    return atomic_file(dir,name,data,size,1);
+}
+/* Non-secret Workshop metadata in the game's steam_settings (possibly exFAT). */
+int so_game_atomic(int dir,const char *name,const void *data,size_t size)
+{
+    return atomic_file(dir,name,data,size,0);
 }
 /* Only for an owned staging directory or an item carrying our marker. */
 int so_tree(int dir,const char *name,unsigned depth)

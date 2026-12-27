@@ -1342,7 +1342,10 @@ enum {
     I18N_ONLINE_FALLBACK,   /* online.fallback */
     I18N_ONLINE_FRIEND,   /* online.friend */
     I18N_ONLINE_FRIENDS,   /* online.friends */
+    I18N_ONLINE_HANDOFF,   /* online.handoff */
     I18N_ONLINE_HOST_ERROR,   /* online.host_error */
+    I18N_ONLINE_ID_CONFLICT,   /* online.id_conflict */
+    I18N_ONLINE_IDS,   /* online.ids */
     I18N_ONLINE_INCOMPLETE,   /* online.incomplete */
     I18N_ONLINE_INVISIBLE,   /* online.invisible */
     I18N_ONLINE_INVITE,   /* online.invite */
@@ -1351,10 +1354,14 @@ enum {
     I18N_ONLINE_JOIN,   /* online.join */
     I18N_ONLINE_JOIN_NOW,   /* online.join_now */
     I18N_ONLINE_KEEP,   /* online.keep */
+    I18N_ONLINE_LAUNCH_FAILED,   /* online.launch_failed */
+    I18N_ONLINE_LIBRARY_DATA,   /* online.library_data */
+    I18N_ONLINE_LIBRARY_LINK,   /* online.library_link */
     I18N_ONLINE_LIMIT_ERROR,   /* online.limit_error */
     I18N_ONLINE_LOCAL,   /* online.local */
     I18N_ONLINE_LOGIN,   /* online.login */
     I18N_ONLINE_MODE,   /* online.mode */
+    I18N_ONLINE_MODE_MISMATCH,   /* online.mode_mismatch */
     I18N_ONLINE_NETWORK_ERROR,   /* online.network_error */
     I18N_ONLINE_NEXT,   /* online.next */
     I18N_ONLINE_NO,   /* online.no */
@@ -1364,6 +1371,7 @@ enum {
     I18N_ONLINE_ON,   /* online.on */
     I18N_ONLINE_ONCE,   /* online.once */
     I18N_ONLINE_OPTIONS_UNREADABLE,   /* online.options_unreadable */
+    I18N_ONLINE_ORIGINALS,   /* online.originals */
     I18N_ONLINE_PACKAGE_GONE,   /* online.package_gone */
     I18N_ONLINE_PAGE,   /* online.page */
     I18N_ONLINE_PREFIX,   /* online.prefix */
@@ -1372,6 +1380,8 @@ enum {
     I18N_ONLINE_PROGRESS,   /* online.progress */
     I18N_ONLINE_READY,   /* online.ready */
     I18N_ONLINE_REFRESH,   /* online.refresh */
+    I18N_ONLINE_REFRESH_FAILED,   /* online.refresh_failed */
+    I18N_ONLINE_REGISTRY,   /* online.registry */
     I18N_ONLINE_REMOVE,   /* online.remove */
     I18N_ONLINE_REPORT,   /* online.report */
     I18N_ONLINE_RETRY,   /* online.retry */

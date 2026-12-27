@@ -68,6 +68,9 @@ class GameDataTests(unittest.TestCase):
         keep = self.work / 'outside'; keep.mkdir(); (keep / 'precious.txt').write_bytes(b'x' * 1000)
         size = self.prefix('steam-220')
         p = self.pw / 'prefixes' / 'steam-220'
+        common = p / 'drive_c/Program Files (x86)/Steam/steamapps/common'
+        common.mkdir(parents=True)
+        size += (common / '.pw-symlinks').write_text(f'Game\t{keep}\n')
         (p / 'drive_c' / 'outside').symlink_to(keep); (p / 'file-link').symlink_to(keep / 'precious.txt')
         (p / 'deep' / 'a' / 'b' / 'c').mkdir(parents=True); size += self.write(p / 'deep' / 'a' / 'b' / 'c' / 'x.bin', 64)
         size += self.write(self.pw / 'profiles' / 'steam-220.profile', 300)

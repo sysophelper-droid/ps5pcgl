@@ -64,26 +64,14 @@ pisownię kanoniczną, więc kolejne aktualizacje porównują się z nią. Dzien
 
 ## 3. Ścieżka `C:\Program Files (x86)\Steam\steamapps\common\<installdir>`
 
-Niektóre gry/launchery zakładają, że leżą w bibliotece Steam (Playden #826). Gdy dla gry włączona jest „Ścieżka Steam”:
+Steam Online udostępnia folder z appinfo w bibliotece Steam w prefiksie. Manifest używa tej samej jednoczłonowej nazwy dozwolonej w Windows. Gra i jej katalog roboczy pozostają na `Z:`. Szczegóły zawiera [audyt startu i systemu plików](STEAM_ONLINE_INTEGRATION.md#system-plików-tytułu-i-start-gry).
 
-- przy starcie (`game_launch.c`, etap 7, po prefiksie i „Reset Windows”) `runtime_prefix_steam_link` tworzy w prefiksie
-  `drive_c/Program Files (x86)/Steam/steamapps/common/<installdir>` jako **dowiązanie** do folderu gry (rodzice 0777; stare
-  dowiązanie do innego miejsca — gra przeniesiona na USB — jest podmieniane; prawdziwy folder/plik o tej nazwie nigdy nie jest
-  ruszany → zostaje `Z:\`);
-- `.profile` dostaje `executable`/`working_directory` pod `C:\…\steamapps\common\<installdir>\…` (`RuntimeLaunchSpec.windows_dir`,
-  `runtime_windows_path_at`); parser tytułu przyjmuje dowolną literę dysku (test kontraktu). Bez nowej możliwości runtime.
-- `<installdir>` = `config/installdir` z appinfo (oczyszczony jeden komponent). Brak (appinfo bez niego) / nazwa niebezpieczna /
-  błąd → zostaje `Z:\<folder>`; dziennik `runtime.stage 883` (1 steamapps, 2 niemożliwe, 3 wyłączone, 4 brak installdir),
-  `runtime.failed 883` = errno.
+- Na hoście z obsługą dowiązań aplikacja zachowuje lub zastępuje rzeczywiste dowiązanie symboliczne i usuwa powielone wpisy Wine. Istniejący plik lub katalog ma pierwszeństwo. Aplikacja usuwa sprzeczny wpis w tabeli i zatrzymuje start online.
+- W tytule GPU funkcja `ps5_symlink` zwraca `EPERM`. Po tym błędzie, `ENOTSUP`/`EOPNOTSUPP` lub `ENOSYS` funkcja `runtime_prefix_steam_link` zapisuje `nazwa<TAB>bezwzględna ścieżka gry<LF>` w `steamapps/common/.pw-symlinks`. Inne błędy zatrzymują przygotowanie. Wine może odczytać cel poza prefiksem, także na USB.
+- Pod blokadą gry, przed startem Wine, aplikacja czyta najwyżej 4096 bajtów. Odrzuca bajt NUL, zbyt dużą tabelę, plik inny niż zwykły lub wykryte wielokrotne dowiązania twarde. Zachowuje obce wiersze bajt po bajcie. Wszystkie wpisy o dokładnie tej nazwie zastępuje jednym na początku. Odrzuca tabulator i znak końca wiersza w celu, ścieżki od 1024 bajtów i ponad 64 wpisy. Gra trafia na początek, bo każdy moduł Wine dzieli 64 miejsca między różne katalogi. Zapis kończy się synchronizacją pliku, zmianą nazwy w tym samym katalogu i synchronizacją katalogu.
+- Plik `.ps5pcgl-steam-link` w prefiksie przechowuje nazwę i cel. Przenoszenie i odinstalowanie usuwają tę parę. Reset usuwa ją przed przeniesieniem zawartości `Program Files (x86)`. Usuwanie prefiksu i sprzątanie danych kasują pliki i dowiązania bez wchodzenia do celu. Cloud wyklucza bibliotekę Steam, tabele i metadane startu ze skanowania, mapowania i kopii. Po zwykłym powrocie można ponownie użyć biblioteki. Po zmianie położenia gry następny start online aktualizuje cel.
 
-**Domyślnie:** nowe instalacje Steam (pierwsza instalacja po tej wersji) zapisują `steam_path = ON`; instalacje starsze (bez
-`options.bin`) mają `UNSET` = wyłączone — nic się dla nich nie zmienia. **Przełącznik:** „Zarządzaj…” → „Ścieżka Steam
-(steamapps): Włączona/Wyłączona” (`download_set_steam_path`, zapis przez wątek pobierania; komunikat „Ścieżka gry zmieni się
-przy następnym uruchomieniu”). Decyzja: przełącznik jest w „Zarządzaj…”, a nie w „Profilu gry”, bo to stan instalacji
-(folderu gry) — format profilu gry zostaje bez zmian (równolegle pracuje nad nim pozycja L3).
-
-Bezpieczeństwo dowiązania: usuwanie prefiksu („Usuń grę i dane”, „Reset Windows”, sprzątanie danych) używa `lstat` i usuwa samo
-dowiązanie, nigdy nie wchodzi do folderu gry; skan zapisów Cloud nie obejmuje `Program Files`.
+**Offline** zachowuje przełącznik w menu „Zarządzaj”. Nowa instalacja może już mieć `steam_path = ON`. W starszej instalacji bez ustawień opcja jest domyślnie wyłączona. Po włączeniu na hoście z obsługą rzeczywistych dowiązań profil nadal może wskazywać C:. Na konsoli pozostaje dotychczasowe Z:, również przy domyślnym ustawieniu nowej instalacji. Start offline nie tworzy tabeli Wine. Kod 883 nadal ma wartości 1 dla rzeczywistego dowiązania, 2 dla braku takiej możliwości, 3 dla wyłączonej opcji i 4 dla braku metadanych.
 
 ## 4. Foldery Steam Cloud przed startem
 
@@ -141,8 +129,8 @@ zadaniu), a brak pamięci kończy się jak dotąd `DL_ERR_MEMORY` (ponawiane, po
 
 ## 8. Co zostaje otwarte
 
-- Próby na konsoli (plik weryfikacji): wyłączenie/włączenie DLC prawdziwej gry, gra z `Content/content`, uruchomienie ze
-  ścieżki steamapps (czy tytuł/Wine na PS5 idzie za dowiązaniem do `/data` i `/mnt/usbN`), foldery Cloud.
+- Próby na konsoli (plik weryfikacji): wyłączenie/włączenie DLC prawdziwej gry, gra z `Content/content`, odczyt gry przez
+  klienta Valve za pomocą tabeli Wine (na `/data` i `/mnt/usbN`), foldery Cloud.
 - Jedna pisownia i zarządzanie DLC tylko dla Steam (Epic/GOG mają własne silniki; Epic już usuwa pakiety DLC, których nie ma).
 - Wybór zapisany w ułamku sekundy przed zamknięciem aplikacji może przepaść (§1.6).
 - Menu DLC ma ≤ 38 wierszy (`UI_DLC_MAX`); gry z większą liczbą posiadanych DLC z depotami pokażą pierwsze 38.

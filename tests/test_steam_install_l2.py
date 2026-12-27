@@ -5,6 +5,7 @@ plans that never delete a path another depot lists, the steamapps\\common link i
 .profile, Steam Cloud save folders before a launch and manifests larger than 16 MB. The C harness
 (tests/steam_install_l2_harness.c) runs the production modules under ASan/UBSan; the managed memory counter must return
 to 0. The end-to-end DLC on/off through the download queue is in tests/test_download_manager.py (test_l2_*)."""
+import errno
 import json
 import os
 from pathlib import Path
@@ -32,10 +33,17 @@ class SteamInstallL2Tests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.exe = Path(cls.tmp.name) / 'l2'
+        shim = ROOT / 'steam_online/tests'
+        obj = Path(cls.tmp.name) / 'runtime.o'
+        subprocess.run(['/usr/bin/clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-DAPP_PATHS_TEST', '-DRUNTIME_PROSPERO_TEST',
+                        '-DSO_INTERPOSE', '-include', shim / 'fs_shim.h', '-I', ROOT / 'src',
+                        '-c', ROOT / 'src/runtime_prospero.c', '-o', obj], check=True)
         subprocess.run(['/usr/bin/clang', '-std=gnu11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                         '-fno-sanitize-recover=undefined', '-DAPP_PATHS_TEST', '-DRUNTIME_PROSPERO_TEST', '-I', str(ROOT / 'src'),
                         '-I', str(ROOT / '.toolchain/mbedtls-3.6.7/include'), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
-                        str(ROOT / 'tests/steam_install_l2_harness.c'), *[str(ROOT / 'src' / s) for s in SOURCES],
+                        str(ROOT / 'tests/steam_install_l2_harness.c'), obj, shim / 'fs_shim.c',
+                        *[str(ROOT / 'src' / s) for s in SOURCES if s != 'runtime_prospero.c'],
                         str(ROOT / '.toolchain/tls/host/libmbedtls.a'), '-o', str(cls.exe)], check=True)
 
     @classmethod
@@ -136,6 +144,90 @@ class SteamInstallL2Tests(unittest.TestCase):
             with self.subTest(name=bad):
                 self.assertEqual(self.run_h('link', prefix, bad, game)['rc'], 1)
         self.assertEqual(self.run_h('link', 'relative', 'X', game)['rc'], -1)
+
+    def test_title_virtual_link_ownership_and_native_reconciliation(self):
+        prefix = self.dir / 'prefix'
+        common = prefix / COMMON
+        common.mkdir(parents=True)
+        table = common / '.pw-symlinks'
+        foreign = b'Other\t../other\n# preserved\nAlias\t/original\n'
+        table.write_bytes(foreign + b'Game\t/stale\nGame\t/duplicate\n')
+        for error in (errno.EPERM, errno.ENOTSUP, errno.ENOSYS):
+            target = f'/mnt/usb0/games/steam-{error}'
+            for _ in range(2):
+                out = self.run_h('link', prefix, 'Game', target, error)
+                self.assertEqual((out['rc'], out['windows']), (0, WIN_COMMON + '\\Game'))
+                self.assertFalse((common / 'Game').is_symlink())
+                self.assertEqual(table.read_bytes().replace(f'Game\t{target}\n'.encode(), b''), foreign)
+        self.assertEqual(self.run_h('unlink', prefix)['rc'], 0)
+        self.assertEqual(table.read_bytes(), foreign)
+        table.write_bytes(foreign.rstrip(b'\n'))
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/original', errno.EPERM)['rc'], 0)
+        self.assertEqual(table.read_bytes(),b'Game\t/original\n'+foreign.rstrip(b'\n'))
+        self.assertEqual(self.run_h('unlink', prefix)['rc'], 0)
+        self.assertEqual(table.read_bytes(),foreign.rstrip(b'\n'))
+        table.write_bytes(foreign + b'Game\t/wrong\n')
+        (common / 'Game').symlink_to('/original')
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/original')['rc'], 0)
+        self.assertEqual(table.read_bytes(), foreign)
+        self.assertEqual(os.readlink(common / 'Game'), '/original')
+        self.assertEqual(self.run_h('unlink', prefix)['rc'], 0)
+        self.assertFalse((common / 'Game').is_symlink())
+        table.write_bytes(foreign + b'Game\t/stale\n')
+        (common / 'Game').mkdir()
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/new', errno.EPERM)['rc'], 1)
+        self.assertTrue((common / 'Game').is_dir())
+        self.assertEqual(table.read_bytes(), foreign)
+
+    def test_title_table_atomic_limits_and_no_follow(self):
+        prefix = self.dir / 'prefix'
+        common = prefix / COMMON
+        common.mkdir(parents=True)
+        table = common / '.pw-symlinks'
+        add = b'Game\t/game\n'
+        rows = b''.join(f'k{i}\t/t\n'.encode() for i in range(64))
+        full = b''.join(f'{i}\t/'.encode()+b'x'*1018+b'\n' for i in range(4))
+        for prior in (rows, full, b'x'*4097, b'Game\t/a\0b\n'):
+            table.write_bytes(prior)
+            self.assertLess(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+            self.assertEqual(table.read_bytes(), prior)
+            self.assertFalse((prefix / '.ps5pcgl-steam-link').exists())
+        prior = full[:4096-len(add)-1]+b'\n'
+        table.write_bytes(prior)
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+        self.assertEqual(table.stat().st_size, 4096)
+        prior = rows.split(b'k63\t')[0]+b'Game\t/old\n'
+        table.write_bytes(prior)
+        # Marker already matches, so failures below are in the table write.
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+        table.write_bytes(prior)
+        for step in (1, 2, 3):
+            self.assertLess(self.run_h('link', prefix, 'Game', '/game', errno.EPERM, step)['rc'], 0)
+            self.assertEqual(table.read_bytes(), prior)
+            self.assertFalse((common / '.pw-symlinks.ps5steam-tmp').exists())
+        self.assertEqual(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+        good = table.read_bytes()
+        self.assertEqual(len(good.splitlines()), 64)
+        self.assertIn(add, good)
+        for bad in ('/foo\tbar', '/x\nOther\t/escape', '/'+'x'*1023):
+            self.assertNotEqual(self.run_h('link', prefix, 'Game', bad, errno.EPERM)['rc'], 0)
+        for bad in ('.pw-symlinks', '.pw-symlinks.new', '.pw-symlinks.ps5steam-tmp', 'bad\nname', 'bad\tname'):
+            self.assertNotEqual(self.run_h('link', prefix, bad, '/game', errno.EPERM)['rc'], 0)
+        self.assertLess(self.run_h('link', prefix, 'Game', '/game', errno.EIO)['rc'], 0)
+        self.assertEqual(table.read_bytes(), good)
+        table.unlink()
+        victim = self.dir / 'victim'
+        victim.write_bytes(b'precious')
+        for kind in (os.symlink, os.link):
+            kind(victim, table)
+            self.assertLess(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+            self.assertEqual(victim.read_bytes(), b'precious')
+            table.unlink()
+        common.rmdir()
+        common.symlink_to(self.dir)
+        self.assertLess(self.run_h('link', prefix, 'Game', '/game', errno.EPERM)['rc'], 0)
+        self.assertLess(self.run_h('unlink', prefix)['rc'], 0)
+        self.assertFalse((self.dir / '.pw-symlinks').exists())
 
     def test_windows_paths_below_the_steam_folder(self):
         o = self.run_h('winpath', WIN_COMMON + '\\Game', 'bin/Win64/game.exe')

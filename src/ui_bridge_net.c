@@ -774,6 +774,7 @@ static int net_profile_reset(void *context, uint32_t appid)
 /* ---------- launch pipeline (game_launch.c) ---------- */
 _Static_assert(GAME_LAUNCH_STAGE_COUNT == UI_LAUNCH_STAGE_COUNT && GAME_LAUNCH_STAGE_PREFIX == UI_LAUNCH_STAGE_PREFIX &&
                GAME_LAUNCH_STAGE_START == UI_LAUNCH_STAGE_START, "launch stage codes");
+_Static_assert(DL_OP_MOVE == 5, "game_launch_release expects DL_OP_MOVE == 5");
 _Static_assert(DL_OP_UNINSTALL == 4, "game_launch_release expects DL_OP_UNINSTALL == 4");
 static int launch_error(int e)
 {
@@ -978,6 +979,7 @@ static void publish_failure(NetOps *o, const GameLaunchReport *r)
     o->progress.stage = (uint8_t)(r->stage > 0 && r->stage < UI_LAUNCH_STAGE_COUNT ? r->stage : 0);
     o->progress.done = o->progress.total = 0;
     snprintf(o->progress.reason, sizeof(o->progress.reason), "%s", r->reason);
+    o->progress.online_stage = r->online_stage;
     o->progress.reason_code = r->reason_code;   /* resolved in the active language by the screens (i18n_code_text) */
     pthread_mutex_unlock(&o->progress_lock);
 }
