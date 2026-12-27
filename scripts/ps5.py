@@ -137,6 +137,43 @@ def llvm_path():
     return Path(prefix.stdout.strip()) / "bin"
 
 
+PAYLOAD_LOCK = LOCK["payload_sdk"]
+PAYLOAD_SDK = TOOLS / f"payload-sdk-{PAYLOAD_LOCK['revision'][:12]}" / "ps5-payload-sdk"
+
+
+def payload_clang(config):
+    """prospero-clang of the payload SDK (toolchain.lock.json "payload_sdk"), built from its source once a revision."""
+    clang, marker = PAYLOAD_SDK / "bin/prospero-clang", PAYLOAD_SDK.parent / "revision"
+    revision = PAYLOAD_LOCK["revision"]
+    if clang.is_file() and marker.is_file() and marker.read_text().strip() == revision:
+        return clang
+    TOOLS.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="payload-sdk-", dir=TOOLS) as directory:
+        source, staging = Path(directory) / "source", Path(directory) / "install"
+        run(["git", "init", "-q", source])
+        run(["git", "-C", source, "fetch", "-q", "--depth", "1", PAYLOAD_LOCK["repository"] + ".git", revision])
+        run(["git", "-C", source, "checkout", "-q", "--detach", "FETCH_HEAD"])
+        if run(["git", "-C", source, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() != revision:
+            raise RuntimeError("SDK payloadow: pobrano inna rewizje niz w toolchain.lock.json.")
+        table = (source / "crt/kernel.c").read_text()
+        for firmware in PAYLOAD_LOCK["firmware"]:
+            if f"case 0x{firmware.replace('.', '')}0000:" not in table:
+                raise RuntimeError(f"SDK payloadow nie zna firmware {firmware}.")
+        (staging / "ps5-payload-sdk").mkdir(parents=True)
+        run(["make", "-C", source, f"DESTDIR={staging / 'ps5-payload-sdk'}", "install", f"LLVM_CONFIG={config}"], capture_output=True)
+        (staging / "revision").write_text(revision + "\n")
+        shutil.rmtree(PAYLOAD_SDK.parent, ignore_errors=True)
+        staging.replace(PAYLOAD_SDK.parent)
+    return clang
+
+
+def check_payload(path):
+    """The crt linked into an elfldr/pldmgr payload has the newest kernel's table; an older crt ends before main() there."""
+    offset = int(PAYLOAD_LOCK["rootvnode_offset"], 16)
+    if struct.pack("<I", offset) not in Path(path).read_bytes():
+        raise RuntimeError(f"{Path(path).name}: crt bez obslugi firmware {PAYLOAD_LOCK['firmware'][-1]} (toolchain.lock.json payload_sdk).")
+
+
 def environment():
     llvm = llvm_path()
     config = llvm / "llvm-config"

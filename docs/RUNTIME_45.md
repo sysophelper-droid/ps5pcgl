@@ -33,16 +33,16 @@ python3 scripts/runtime_deploy.py --host "$PS5_HOST" --lock ".toolchain/runtime/
 
 ## 4. Pakiet
 
-Względem .44 zmieniły się `ntdll.prx` i program tytułu. Szablon Windows ma te same pliki.
+Względem .44 zmieniły się `ntdll.prx`, program tytułu i `pw_child.elf`. Szablon Windows ma te same pliki.
 
 | Plik | SHA-256 |
 |---|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `c42946a0f262793b6527598fb8a352a6f77c100e39fbc8a2f66eb416816bbfad` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `ecb7bfd5beeb60064d4e5234f7dd5c4f860804529683dc29399ab9203104f424` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
-| `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
+| `ps5pcgl-runtime.json` | `0239ad1956d12af55ab07de869f88d9a889b06fd0409fd74c2058b6ef4159583` |
 | `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
 
-Archiwum wydania w `dist/release/runtime-0.2.0-ps5pcgl.45/` ma 385 414 663 bajty. Nie zawiera
+Archiwum wydania w `dist/release/runtime-0.2.0-ps5pcgl.45/` ma 385 416 791 bajty. Nie zawiera
 `lapy.elf` ani `pw.bin`. Pośredni ZIP w `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
 zawiera jeszcze `pw.bin` i inny manifest. Oba archiwa zawierają `pw_child.elf`.
 Zmiana tego pliku zmieniłaby sumę archiwum wydania. `tests.test_runtime45` sprawdza przypięcie
@@ -50,8 +50,13 @@ oraz bajty i zawartość lokalnego ZIP-a wydania, jeśli jest dostępny.
 
 ## 5. Pliki wykonywalne a zgłoszenia #22, #23, #24 i #26
 
-Ocena dotyczy zależności od kodu startowego SDK w wersji 1.5.0 i runtime .45. Nie testowaliśmy
-na konsoli firmware 14.00–14.42. Awaria pomocnika może ograniczyć funkcje działającego tytułu.
+Przyczyna: `lapy.elf` zbudowany SDK v0.42 kończył się na 14.x przed startem, bo kod startowy SDK znał jądra tylko do 13.60. Aplikacja
+nie dostawała praw do `/data` ani dysków (Lapy 201, errno 54). Tak samo naprawiły to Playden 0.14.0 i PC5.
+
+Od 1.5.0 pliki oznaczone „Tak” (poza narzędziami deweloperskimi `hello`, `performance` i `native-probe`) buduje osobne SDK z
+`toolchain.lock.json` → `payload_sdk`: rewizja `dfcd88c5`, firmware do 14.42, budowane ze źródeł. `ps5.check_payload` sprawdza przy każdej
+budowie, czy gotowy plik zawiera tablicę jądra 14.x. Aplikacja, kafelek i `pw.bin` zostają na dotychczasowym SDK.
+Nie testowaliśmy na konsoli firmware 14.00–14.42. Awaria pomocnika może ograniczyć funkcje działającego tytułu.
 
 | Plik | Sposób startu | Zależny od kodu startowego SDK payloadów |
 |---|---|---|

@@ -82,7 +82,8 @@ pobierane w kontenerze po identyfikatorze commita i sprawdzane (`git rev-parse`)
 | prospero-win (wydanie) | v0.2.0, `prospero-win-v0.2.0.zip` | `7585efc6…51626ca` (147 168 457 B) | LGPL-2.1-or-later (tytuł z boilerplate: GPL-3.0) |
 | prospero-win (źródła forka) | tag v0.2.0 = `644e32e400c555e340d507383398c5d21b39b0b0` | patches: niżej | LGPL-2.1-or-later |
 | ps5-native-app-boilerplate (foundation) | `9c0b994a048521af6fb84c73ded364504fe250e9` | `libc.prx` = `e6ff45d1…fb3ba0036` (odtworzony) | GPL-3.0-or-later |
-| ps5-payload-sdk (tytuł i Lapy) | v0.42 | `8cfbc7cd…23ec02da` | GPL-3.0 |
+| ps5-payload-sdk (tytuł) | v0.42 | `8cfbc7cd…23ec02da` | GPL-3.0 |
+| ps5-payload-sdk (Lapy, `pw_child.elf`, payloady aplikacji) | `dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0`, firmware do 14.42 | — (git) | GPL-3.0 |
 | zlib (narzędzie hosta foundation) | 1.3.2 | `bb329a0a…0119d16` | Zlib |
 | Wine (Wine hosta, szablon) | `490f6d5dcbb2a5047345b8af88d114bbcaad69a8` + 88 łatek z `wine/patches` v0.2.0 | — (git) | LGPL-2.1-or-later |
 | prospero-win (moduły Wine PS5) | v0.2.0 + `083d450b153f187ae38afb6639ae40cb70f23730` (#688) + łatki forka 0001–0005 → 92 łatki Wine (seria `5225538d…dcf10`) | łatka `fb91f4d6…bc9f62`; 7 modułów w `wine_ps5.modules_sha256` (np. `ntdll.prx` `73cff687…92080`) | LGPL-2.1-or-later |
@@ -155,11 +156,11 @@ Kod i dane są identyczne. Wynik forka: `eboot.bin` 147 337 B,
 
 ## Helper Lapy dla PPSA99587
 
-`tools/build_owned_daemon.py --elf-helper --title PPSA99587` z Lapy `b48b7d7`, SDK v0.42,
+`tools/build_owned_daemon.py --elf-helper --title PPSA99587` z Lapy `b48b7d7`, SDK `dfcd88c5`,
 klient logów `native/ps5log` z prospero-win v0.2.0 (jak w Playden). Wynik:
-`.toolchain/runtime/lapy/PPSA99587/lapy.elf` (155 032 B,
-`7d52677d4b3b50e5363109e454dcd50829bf3252848a7041d107dc7422985752`, build ID
-`50caf785…4d16`), `lapy-manifest.json` (tryb `elf-helper`, cecha `root_layout_probe_retry`,
+`.toolchain/runtime/lapy/PPSA99587/lapy.elf` (155 856 B,
+`ef448796a3c0f5526e6584b1991caf525665822d8c72dc5d494c27b7197bf736`, build ID
+`b75ecb57…29d0`), `lapy-manifest.json` (tryb `elf-helper`, cecha `root_layout_probe_retry`,
 `protocol_sha256` = `bb02c4aa…` jak w wydaniu i w `src/lapy_client.h`), `manifest.json`.
 Kontrolnie zbudowany wariant `PPSA99995` ma inną sumę niż wydanie (`5d809952…` vs `43fab6d8…`,
 155 032 vs 155 120 B): build ID helpera to skrót ścieżek wejść, a wydanie powstało w innym

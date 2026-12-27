@@ -4,5 +4,22 @@
   "sdk_sha256": "4d06eab777bb135705b5a6816688c9132efb246093fe606ac488ab6cf65ca5b0",
   "llvm_formula": "llvm@18",
   "llvm_version": "18.1.8",
-  "target": "x86_64-sie-ps5"
+  "target": "x86_64-sie-ps5",
+  "payload_sdk": {
+    "repository": "https://github.com/ps5-payload-dev/sdk",
+    "revision": "dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0",
+    "license": "GPL-3.0-or-later",
+    "firmware": [
+      "13.60",
+      "14.00",
+      "14.10",
+      "14.20",
+      "14.22",
+      "14.23",
+      "14.40",
+      "14.42"
+    ],
+    "rootvnode_offset": "0x315b510",
+    "note": "Every ELF that elfldr or pldmgr starts through the SDK's crt. v0.44 (the app, the forwarder title) stops at 13.60 there."
+  }
 }

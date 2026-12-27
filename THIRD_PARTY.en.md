@@ -250,6 +250,8 @@ the 26.09 import from the upstream Wine tree.
 Built by `scripts/runtime_build.py` in Docker (images `ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac`);
 pins in `third_party/prospero-win/UPSTREAM.json`:
 
+- [ps5-payload-sdk `dfcd88c5`](https://github.com/ps5-payload-dev/sdk/tree/dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0) (GPL-3.0-or-later): startup code of the programs elfldr or pldmgr starts
+  (`lapy.elf`, `pw_child.elf`, the app's payloads), from 1.5.0. Built from source, `toolchain.lock.json` → `payload_sdk`.
 - **prospero-win v0.2.0** — [mpereiraesaa/prospero-win](https://github.com/mpereiraesaa/prospero-win)
   `644e32e400c555e340d507383398c5d21b39b0b0`, LGPL-2.1-or-later; release `prospero-win-v0.2.0.zip`
   (SHA-256 `7585efc624c2f8077c0d579a045ef808129a7b0bc525a9dd9c5c6db0c51626ca`). **Our fork** `0.2.0-ps5steam.1` (eboot SHA-256 `49ae1f91e704f356cf42566590af98b5c95286cfd573171a773251efee248431`)

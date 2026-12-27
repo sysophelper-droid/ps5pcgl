@@ -40,7 +40,7 @@ fetch() { # fetch DIR REPOSITORY COMMIT: a clean checkout of exactly COMMIT
     [[ $(git -C "$dir" rev-parse HEAD) == "$commit" ]] || fail "$repo: checkout is not $commit"
 }
 
-# The SDK the foundation and the Lapy helper pin (v0.42), from the local
+# The SDK the foundation pins (v0.42), from the local
 # download checked against the pin, never fetched by the build itself.
 sdk_ready() {
     local sdk=/work/sdk/ps5-payload-sdk
@@ -50,6 +50,29 @@ sdk_ready() {
     fi
     [[ -x $sdk/bin/prospero-lld ]] || fail "SDK incomplete"
     echo "$sdk"
+}
+
+# The SDK of what elfldr starts (lapy.elf, pw_child.elf): its crt knows the kernels to 14.42, v0.42's stops at 13.60
+# and such a payload ends before main() on a newer console. From source at the pinned commit, never a zip.
+payload_sdk_ready() {
+    local sdk=/work/payload-sdk/$PAYLOAD_SDK_COMMIT
+    if [[ ! -f $sdk/.ready ]]; then
+        fetch /work/payload-sdk-source "$PAYLOAD_SDK_REPOSITORY" "$PAYLOAD_SDK_COMMIT"
+        rm -rf "$sdk"; mkdir -p "$sdk"
+        CC=clang-18 make -C /work/payload-sdk-source DESTDIR="$sdk" install > /out/payload-sdk.log 2>&1 || fail "payload SDK"
+        [[ -x $sdk/bin/prospero-clang && -f $sdk/target/lib/crt1.o ]] || fail "payload SDK incomplete"
+        touch "$sdk/.ready"
+    fi
+    echo "$sdk"
+}
+
+# The fork's own command for pw_child.elf (tools/build_native.sh), run again with the payload SDK. The title stays as built.
+child_loader() { # child_loader TREE DIST
+    local root=$1 dist=$2 sdk command
+    sdk=$(payload_sdk_ready)
+    command=$(sed -n '/^"$sdk\/bin\/prospero-clang" /,/pw_child\.elf"$/p' "$root/tools/build_native.sh")
+    [[ $command == *pw_child.c* && $command == *'-o "$dist/pw_child.elf"' ]] || fail "pw_child.elf: command not found in build_native.sh"
+    (cd "$root" && eval "$command") || fail "pw_child.elf with the payload SDK"
 }
 
 foundation_ready() {
@@ -80,7 +103,7 @@ build_title() { # build_title OUTDIR [patches...]
         bash tools/build_native.sh) > "$out/build_native.log" 2>&1 || { tail -30 "$out/build_native.log" >&2; fail "title build failed"; }
     cp "$dist/$binary" "$out/eboot.bin"
     # PEERS C39 (children, fork patches with Wine 1160-1162): the loader of programs a game starts, beside the eboot
-    if [[ -f $dist/pw_child.elf ]]; then cp "$dist/pw_child.elf" "$out/pw_child.elf"; fi
+    if [[ -f $dist/pw_child.elf ]]; then child_loader "$tree" "$dist"; cp "$dist/pw_child.elf" "$out/pw_child.elf"; fi
     cp "$tree/build/native/PW_DYNAMIC_IMPORTS.txt" "$out/" 2>/dev/null || true
     git -C "$tree" log --format='%H %s' "$PW_COMMIT..HEAD" > "$out/patches.txt"
     git -C "$tree" rev-parse HEAD > "$out/build_id.txt"
@@ -123,6 +146,7 @@ build_title() { # build_title OUTDIR [patches...]
         echo "foundation: $FOUNDATION_REPOSITORY $FOUNDATION_COMMIT"
         echo "sdk: $SDK_ZIP $SDK_SHA256"
         echo "clang: $(clang-18 --version | head -1)"
+        echo "pw_child.elf sdk: $PAYLOAD_SDK_REPOSITORY $PAYLOAD_SDK_COMMIT"
         echo "build_id: $(cat "$out/build_id.txt")"
     } > "$out/PROVENANCE.txt"
 }
@@ -152,7 +176,7 @@ control)
     ;;
 lapy)
     : "${LAPY_REPOSITORY:?}" "${LAPY_COMMIT:?}" "${LAPY_TITLE:?}"
-    sdk=$(sdk_ready)
+    sdk=$(payload_sdk_ready)
     fetch /work/prospero-win "$PW_REPOSITORY" "$PW_COMMIT"   # ps5log client (native/ps5log)
     fetch /work/lapy "$LAPY_REPOSITORY" "$LAPY_COMMIT"
     rm -rf /out/lapy; mkdir -p /out/lapy
@@ -168,7 +192,7 @@ lapy)
     {
         echo "lapy: $LAPY_REPOSITORY $LAPY_COMMIT"
         echo "logging client: $PW_REPOSITORY $PW_COMMIT native/ps5log"
-        echo "sdk: $SDK_ZIP $SDK_SHA256"
+        echo "sdk: $PAYLOAD_SDK_REPOSITORY $PAYLOAD_SDK_COMMIT"
         echo "clang: $(clang-18 --version | head -1)"
     } > /out/lapy/PROVENANCE.txt
     log "lapy: $(tr '\n' ' ' < /out/lapy/SHA256SUMS)"

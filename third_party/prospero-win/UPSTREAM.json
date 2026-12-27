@@ -55,7 +55,7 @@
     ],
     "eboot_sha256": "bc046cb1784a51833197f3d6d5fe8e54430a6157237a5be4f31becc14294ce52",
     "eboot_build_id": "7f743dd1c4b886920e935f02b23c0394ab3be34f",
-    "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05",
+    "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -1416,9 +1416,16 @@
         "sha256": "43fab6d8045b525403f025a7b15e313aeaeac174bba6bff19a32b0000293c647"
       },
       "target_title": "PPSA99587",
-      "helper_sha256": "7d52677d4b3b50e5363109e454dcd50829bf3252848a7041d107dc7422985752",
-      "helper_build_id": "50caf7859ed3e4670254e5c55196674772f110f03a3b6c2467b9742dab944d16",
-      "protocol_sha256": "bb02c4aa814eaba7a7a423a31b29ff41f786212c2953678cf29434e85fa0f869"
+      "helper_sha256": "ef448796a3c0f5526e6584b1991caf525665822d8c72dc5d494c27b7197bf736",
+      "helper_build_id": "b75ecb57970595c6815b47a34806e6d96e49559050786ffb582495a75af029d0",
+      "protocol_sha256": "bb02c4aa814eaba7a7a423a31b29ff41f786212c2953678cf29434e85fa0f869",
+      "sdk": {
+        "repository": "https://github.com/ps5-payload-dev/sdk",
+        "revision": "dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0"
+      },
+      "previous_helper_sha256": {
+        "1.4.9 (SDK v0.42, firmware to 13.60)": "7d52677d4b3b50e5363109e454dcd50829bf3252848a7041d107dc7422985752"
+      }
     },
     "template": {
       "method": "cross (docker/runtime/build-host-wine-cross.sh + build-host-dbt.sh), wineboot in linux/amd64 under Rosetta",

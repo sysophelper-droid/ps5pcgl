@@ -374,11 +374,12 @@ def build_presence(env, tls_source, tls_archive):
     work = WORK / "presence"
     work.mkdir(parents=True, exist_ok=True)
     output = work / "presence.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", "-ffunction-sections",
              "-fdata-sections", "-Wl,--gc-sections", f"-ffile-prefix-map={ROOT}=.", "-DPS5PCGL_NATIVE_APP=1",
              "-I", ps5.BUILD, "-I", ROOT / "src", "-I", tls_source / "include", '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
              "-o", output, ROOT / "console/presence_payload.c", *[ROOT / "src" / name for name in PRESENCE_SOURCES],
              tls_archive, "-lSceNet"], env=env, cwd=ROOT)
+    ps5.check_payload(output)
     data = output.read_bytes()
     if data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", data, 16) != (3, 62):
         raise RuntimeError("Payload obecnosci: nieoczekiwany typ ELF.")
@@ -398,9 +399,10 @@ def build_remover(env):
     work = WORK / "remover"
     work.mkdir(parents=True, exist_ok=True)
     output = work / "tile_remover.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", f"-ffile-prefix-map={ROOT}=.",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-Os", "-Wall", "-Wextra", "-Werror", f"-ffile-prefix-map={ROOT}=.",
              "-I", ROOT / "src", "-o", output, ROOT / "console/tile_remover_payload.c",
              "-lSceIpmi", "-lSceAppInstUtil", "-lSceUserService", "-lSceSystemService"], env=env, cwd=ROOT)
+    ps5.check_payload(output)
     data = output.read_bytes()
     if data[:7] != b"\x7fELF\x02\x01\x01" or struct.unpack_from("<HH", data, 16) != (3, 62):
         raise RuntimeError("Payload usuwania kafelka: nieoczekiwany typ ELF.")
@@ -592,10 +594,11 @@ def build_forwarder(llvm, env, tool, libc):
         revision, inputs = prepare_forwarder(work)
         template = work / "template"
         (template / "sce_module").mkdir(parents=True)
-        ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+        ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
                  f"-DLAUNCHER_PORT={PSFWD_PORT}", f"-ffile-prefix-map={work}=.",
                  "-o", "template/launcher.elf", "launcher/launcher.c", "-lSceSystemService", "-lSceUserService"],
                 cwd=work, env=env)
+        ps5.check_payload(template / "launcher.elf")
         ps5.run([sys.executable, "forwarder/embed_payload.py", "template/launcher.elf",
                  "forwarder/src/launcher_payload.inc"], cwd=work)
         flags = [*native_compile_flags(), f"-ffile-prefix-map={work}=.", f"-DPSFWD_LAUNCHER_PORT={PSFWD_PORT}",
@@ -771,11 +774,12 @@ def build(log_host="", seconds=20, performance_probe=False, gpu=False, gpu_probe
     (ps5.DIST / "native-build-info.json").write_text(json.dumps(package, indent=2) + "\n")
     embedded = write_install_data(WORK / "install_data.h", APP, files)
     installer = ps5.DIST / "ps5pcgl-install-screen.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I", ps5.BUILD, "-I", WORK, "-I", ROOT / "src", "-o", installer,
              ROOT / "console/install_screen.c", ROOT / "src/diagnostics.c", *CONSOLE_LANG_SOURCES,
              "-lSceSystemService"], env=env)
     ps5.verify(installer)
+    ps5.check_payload(installer)
     manifest = {**base, "elf": installer.name, "sha256": ps5.sha256(installer), "kind": "first-install-only",
                 "target": f"/data/homebrew/{TITLE}", "package": package, "embedded_bytes": embedded,
                 "bytes": installer.stat().st_size}
@@ -811,11 +815,12 @@ def build_repair(log_host):
     write_install_data(work / "install_data.h", APP, list(package["files_sha256"]))
     _, env = ps5.environment()
     artifact = ps5.DIST / "ps5pcgl-repair-screen.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I", work, "-I", ROOT / "src", "-o", artifact,
              ROOT / "console/repair_screen.c", ROOT / "src/diagnostics.c", *CONSOLE_LANG_SOURCES,
              "-lSceSystemService"], env=env)
     ps5.verify(artifact)
+    ps5.check_payload(artifact)
     manifest = {"build_id": build_id, "sha256": ps5.sha256(artifact), "source_sha256": sources,
                 "kind": "verify-and-repair-permissions", "package": package}
     path = ps5.DIST / "repair-build-info.json"
@@ -881,11 +886,12 @@ def build_update(log_host, full=False):
     kept = kept_files(deployed / "package", APP, plan, installed)
     _, env = ps5.environment()
     artifact = ps5.DIST / "ps5pcgl-update-screen.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
              "-I", work, "-I", ROOT / "src", "-o", artifact,
              ROOT / "console/update_screen.c", ROOT / "src/diagnostics.c", *CONSOLE_LANG_SOURCES,
              "-lSceSystemService"], env=env)
     ps5.verify(artifact)
+    ps5.check_payload(artifact)
     manifest = {"build_id": build_id, "sha256": ps5.sha256(artifact), "source_sha256": sources,
                 "kind": "verified-package-update", "previous_package": old, "package": new,
                 "added_files": [name for name, present in plan if not present], "kept_files": kept,
@@ -976,11 +982,12 @@ def build_reregister(log_host, mode):
     embedded = write_reregister_data(work / "reregister_data.h", folder, package)
     _, env = ps5.environment()
     artifact = ps5.DIST / "ps5pcgl-reregister-screen.elf"
-    ps5.run([ps5.SDK / "bin/prospero-clang", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
+    ps5.run([ps5.payload_clang(env["LLVM_CONFIG"]), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
              f"-DREREGISTER_MODE={REREGISTER_MODES[mode]}", "-I", work, "-I", ROOT / "src", "-o", artifact,
              ROOT / "console/reregister_screen.c", ROOT / "src/diagnostics.c", *CONSOLE_LANG_SOURCES,
              "-lSceSystemService"], env=env)
     ps5.verify(artifact)
+    ps5.check_payload(artifact)
     manifest = {"build_id": build_id, "sha256": ps5.sha256(artifact), "source_sha256": sources,
                 "kind": "home-tile-reregistration", "mode": mode, "package": package,
                 "embedded_bytes": embedded, "bytes": artifact.stat().st_size}

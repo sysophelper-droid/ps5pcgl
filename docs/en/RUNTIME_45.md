@@ -33,16 +33,16 @@ python3 scripts/runtime_deploy.py --host "$PS5_HOST" --lock ".toolchain/runtime/
 
 ## 4. Package
 
-Compared with .44, `ntdll.prx` and the title program changed. The Windows template has the same files.
+Compared with .44, `ntdll.prx`, the title program and `pw_child.elf` changed. The Windows template has the same files.
 
 | File | SHA-256 |
 |---|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `c42946a0f262793b6527598fb8a352a6f77c100e39fbc8a2f66eb416816bbfad` |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.45.zip` | `ecb7bfd5beeb60064d4e5234f7dd5c4f860804529683dc29399ab9203104f424` |
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
-| `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
+| `ps5pcgl-runtime.json` | `0239ad1956d12af55ab07de869f88d9a889b06fd0409fd74c2058b6ef4159583` |
 | `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
 
-The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,414,663 bytes. It omits
+The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,416,791 bytes. It omits
 `lapy.elf` and `pw.bin`. The intermediate ZIP in `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
 still includes `pw.bin` and a different manifest. Both archives include `pw_child.elf`.
 Replacing that file would change the release archive digest. `tests.test_runtime45` checks the pin
@@ -50,8 +50,13 @@ and verifies the bytes and contents of the local release ZIP when available.
 
 ## 5. Executables and issues #22, #23, #24 and #26
 
-This assessment covers startup dependencies in app 1.5.0 and runtime .45. We have not tested
-firmware 14.00–14.42 on a console. A failed helper can limit features in a running title.
+Cause: `lapy.elf` built with SDK v0.42 ended before it started on 14.x, because the SDK startup code knew kernels only up to 13.60. The app
+got no rights to `/data` or the drives (Lapy 201, errno 54). Playden 0.14.0 and PC5 fixed it the same way.
+
+From 1.5.0 the files marked "Yes" (except the development tools `hello`, `performance` and `native-probe`) are built with a separate SDK from
+`toolchain.lock.json` → `payload_sdk`: revision `dfcd88c5`, firmware up to 14.42, built from source. `ps5.check_payload` checks at every
+build that the finished file holds the 14.x kernel table. The app, the tile and `pw.bin` stay on their present SDK.
+We have not tested firmware 14.00–14.42 on a console. A failed helper can limit features in a running title.
 
 | File | How it starts | Depends on payload SDK startup code |
 |---|---|---|

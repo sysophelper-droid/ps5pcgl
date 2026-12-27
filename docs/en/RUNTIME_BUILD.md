@@ -82,7 +82,8 @@ fetched inside the container by commit ID and checked (`git rev-parse`).
 | prospero-win (release) | v0.2.0, `prospero-win-v0.2.0.zip` | `7585efc6…51626ca` (147 168 457 B) | LGPL-2.1-or-later (title with boilerplate: GPL-3.0) |
 | prospero-win (fork sources) | tag v0.2.0 = `644e32e400c555e340d507383398c5d21b39b0b0` | patches: below | LGPL-2.1-or-later |
 | ps5-native-app-boilerplate (foundation) | `9c0b994a048521af6fb84c73ded364504fe250e9` | `libc.prx` = `e6ff45d1…fb3ba0036` (reproduced) | GPL-3.0-or-later |
-| ps5-payload-sdk (title and Lapy) | v0.42 | `8cfbc7cd…23ec02da` | GPL-3.0 |
+| ps5-payload-sdk (title) | v0.42 | `8cfbc7cd…23ec02da` | GPL-3.0 |
+| ps5-payload-sdk (Lapy, `pw_child.elf`, app payloads) | `dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0`, firmware up to 14.42 | — (git) | GPL-3.0 |
 | zlib (foundation host tool) | 1.3.2 | `bb329a0a…0119d16` | Zlib |
 | Wine (host Wine, template) | `490f6d5dcbb2a5047345b8af88d114bbcaad69a8` + 88 patches from `wine/patches` v0.2.0 | — (git) | LGPL-2.1-or-later |
 | prospero-win (PS5 Wine modules) | v0.2.0 + `083d450b153f187ae38afb6639ae40cb70f23730` (#688) + fork patches 0001–0005 → 92 Wine patches (series `5225538d…dcf10`) | patch `fb91f4d6…bc9f62`; 7 modules in `wine_ps5.modules_sha256` (e.g. `ntdll.prx` `73cff687…92080`) | LGPL-2.1-or-later |
@@ -155,11 +156,11 @@ Code and data are identical. Fork output: `eboot.bin` 147 337 B,
 
 ## Lapy helper for PPSA99587
 
-`tools/build_owned_daemon.py --elf-helper --title PPSA99587` from Lapy `b48b7d7`, SDK v0.42,
+`tools/build_owned_daemon.py --elf-helper --title PPSA99587` from Lapy `b48b7d7`, SDK `dfcd88c5`,
 log client `native/ps5log` from prospero-win v0.2.0 (as in Playden). Output:
 `.toolchain/runtime/lapy/PPSA99587/lapy.elf` (155 032 B,
-`7d52677d4b3b50e5363109e454dcd50829bf3252848a7041d107dc7422985752`, build ID
-`50caf785…4d16`), `lapy-manifest.json` (mode `elf-helper`, feature `root_layout_probe_retry`,
+`ef448796a3c0f5526e6584b1991caf525665822d8c72dc5d494c27b7197bf736`, build ID
+`b75ecb57…29d0`), `lapy-manifest.json` (mode `elf-helper`, feature `root_layout_probe_retry`,
 `protocol_sha256` = `bb02c4aa…` as in the release and in `src/lapy_client.h`), `manifest.json`.
 A `PPSA99995` variant built as a control has a different checksum than the release (`5d809952…` vs `43fab6d8…`,
 155 032 vs 155 120 B): the helper's build ID is a hash of the input paths, and the release was made in a different

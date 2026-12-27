@@ -103,6 +103,7 @@ sys.path.insert(0, str(DOCKER_DIR))
 import runtime_manifest as rm  # noqa: E402
 import make_template as mt  # noqa: E402
 sys.path.insert(0, str(ROOT / "scripts"))
+import ps5  # noqa: E402  (the payload SDK check)
 import runtime_release as rr  # noqa: E402
 
 PW_LOCK = ROOT / "third_party/prospero-win/UPSTREAM.json"
@@ -347,7 +348,9 @@ def title_env(pw: dict) -> list[str]:
            "SDK_ZIP": build["payload_sdk"]["file"], "SDK_SHA256": build["payload_sdk"]["sha256"],
            "ZLIB_TARBALL": build["zlib"]["file"],
            "LAPY_REPOSITORY": build["lapy"]["repository"] + ".git", "LAPY_COMMIT": build["lapy"]["revision"],
-           "LAPY_TITLE": build["lapy"]["target_title"]}
+           "LAPY_TITLE": build["lapy"]["target_title"],
+           "PAYLOAD_SDK_REPOSITORY": build["lapy"]["sdk"]["repository"] + ".git",
+           "PAYLOAD_SDK_COMMIT": build["lapy"]["sdk"]["revision"]}
     return [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
 
 
@@ -373,6 +376,8 @@ def title_cmd(args) -> int:
     eboot = OUT / "title-build" / mode / "eboot.bin"
     digest = rm.sha256_file(eboot)
     say(f"{mode} eboot.bin {digest}")
+    if not args.control and (eboot.parent / "pw_child.elf").is_file():
+        ps5.check_payload(eboot.parent / "pw_child.elf")
     pinned = pw["fork"].get("control_eboot_sha256" if args.control else "in_title_eboot_sha256" if mode == "intitle"
                             else "eboot_sha256")
     if pinned and digest != pinned:
@@ -413,6 +418,7 @@ def lapy_cmd(_args) -> int:
             manifest.get("elf_sha256") != rm.sha256_file(built / "lapy.elf") or \
             "root_layout_probe_retry" not in manifest.get("features", []):
         raise BuildError("the Lapy helper's manifest does not describe its ELF")
+    ps5.check_payload(built / "lapy.elf")
     if manifest["elf_sha256"] != pw["build"]["lapy"].get("helper_sha256", manifest["elf_sha256"]) or \
             manifest.get("protocol_sha256") != pw["build"]["lapy"].get("protocol_sha256", manifest.get("protocol_sha256")):
         raise BuildError(f"Lapy helper {manifest['elf_sha256']} or its protocol is not the locked one; review and "

@@ -36,8 +36,8 @@ tego narzędzi.
 ## Wymagania
 
 - PS5 z jailbreakiem pozwalającym na homebrew i programem rejestrującym kafelki z folderów `/data/homebrew/`
-  (np. ShadowMount+). Testowaliśmy firmware 13.60 z Relapse. Nie testowaliśmy wersji 14.00–14.42.
-  Gracze zgłaszają na tych wersjach brak dostępu do `/data`. Jeśli wszystkie dyski są niedostępne,
+  (np. ShadowMount+). Testowaliśmy firmware 13.60 z Relapse. Od 1.5.0 pomocnicy znają też 14.00, 14.10, 14.20,
+  14.22, 14.23, 14.40 i 14.42. Nie mamy konsoli z 14.x i nie testowaliśmy ich. Jeśli wszystkie dyski są niedostępne,
   przed zmianami na dyskach sprawdź wersję firmware, etap Lapy i errno w **Ustawienia → Runtime**.
 - Połączenie z internetem do pierwszego pobrania runtime'u, korzystania ze sklepów i aktualizacji.
 - Wolne miejsce na gry (pamięć konsoli albo dysk USB exFAT) i miejsce na runtime w pamięci konsoli. Do pobrania jest
