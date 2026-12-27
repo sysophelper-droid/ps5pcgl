@@ -416,8 +416,9 @@ class BuildUpdateTests(unittest.TestCase):
             out=Path(str(args[args.index('-o')+1]));out.write_bytes(b'ELF');return subprocess.CompletedProcess(args,0)
         self.patches=[mock.patch.object(native_app,'ROOT',r),mock.patch.object(native_app,'APP',self.app),
                       mock.patch.object(native_app,'WORK',r/'build/native'),mock.patch.object(native_app.ps5,'DIST',r/'dist'),
-                      mock.patch.object(native_app.ps5,'TOOLS',r/'.toolchain'),mock.patch.object(native_app.ps5,'environment',lambda:(None,{})),
-                      mock.patch.object(native_app.ps5,'run',run),mock.patch.object(native_app.ps5,'verify',lambda p:None)]
+                      mock.patch.object(native_app.ps5,'TOOLS',r/'.toolchain'),mock.patch.object(native_app.ps5,'environment',lambda:(None,{'LLVM_CONFIG':'llvm-config'})),
+                      mock.patch.object(native_app.ps5,'run',run),mock.patch.object(native_app.ps5,'verify',lambda p:None),
+                      mock.patch.object(native_app.ps5,'payload_clang',lambda config:'prospero-clang'),mock.patch.object(native_app.ps5,'check_payload',lambda p:None)]
         for p in self.patches:p.start()
         self.root=r
     def tearDown(self):
