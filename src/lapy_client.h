@@ -63,6 +63,7 @@ typedef struct {
     int data_before,elevated_before,helper_completed,helper_errno,data_after,elevated_after;
     unsigned waited_ms,settled_ms;        /* settled_ms: LAPY_DATA_STABLE_POLLS x LAPY_DATA_STABLE_MS when it settled at once, at most LAPY_DATA_SETTLE_MS */
     uint32_t status;                      /* last Lapy status (LAPY_*) or 0xffffffff none */
+    unsigned failure_stage;               /* runtime.failed code, 0 on success */
 } LapyResult;
 /* Whole /data grant like prospero-win pw_data_mount: reuse an existing
  * elevation, else send the helper (helper_path, e.g. <app0>/lapy.elf),

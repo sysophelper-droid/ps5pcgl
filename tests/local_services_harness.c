@@ -30,6 +30,12 @@ static int p_shutdown(void *c,int fd){(void)c;return local_net_default()->shutdo
 static void p_close(void *c,int fd){(void)c;local_net_default()->close(NULL,fd);}
 static void p_sleep(void *c,unsigned ms){(void)c;slept+=ms;}
 static const LocalNetOps net={NULL,remap_connect,p_send,p_recv,p_shutdown,p_close,p_sleep};
+/* Offline fault fixture. Discard output and return EOF on the first read. */
+static int fake_connect(void *c,unsigned p,unsigned t){(void)c;(void)p;(void)t;return 1;}
+static int discard_send(void *c,int fd,const void *d,size_t n,unsigned t){(void)c;(void)fd;(void)d;(void)n;(void)t;return 0;}
+static long early_eof(void *c,int fd,void *d,size_t n,unsigned t){(void)c;(void)fd;(void)d;(void)n;(void)t;return 0;}
+static void fake_close(void *c,int fd){(void)c;(void)fd;}
+static const LocalNetOps disconnected={NULL,fake_connect,discard_send,early_eof,NULL,fake_close,p_sleep};
 
 /* Fake console for the /data grant. */
 static int visible0,elevated0,grant_after=-1,prepare_fail,prepared;
@@ -73,10 +79,11 @@ int main(int argc,char **argv)
         unsigned wait=argc>=8?(unsigned)atoi(argv[7]):LAPY_DATA_WAIT_MS;
         LapyHostOps host={NULL,f_visible,f_elevated,f_prepare,f_pid,f_usable};
         if(getenv("LAPY_FLAP"))flap=atoi(getenv("LAPY_FLAP"));
-        LapyResult r;errno=0;int rc=lapy_grant_data(&net,&host,argv[2],wait,&r);int error=rc?errno:0;
-        printf("{\"rc\":%d,\"errno\":%d,\"data_before\":%d,\"elevated_before\":%d,\"helper_completed\":%d,\"helper_errno\":%d,"
+        const LocalNetOps *ops=getenv("LAPY_TEST_EOF")?&disconnected:&net;
+        LapyResult r;errno=0;int rc=lapy_grant_data(ops,&host,argv[2],wait,&r);int error=rc?errno:0;
+        printf("{\"rc\":%d,\"errno\":%d,\"failure_stage\":%u,\"data_before\":%d,\"elevated_before\":%d,\"helper_completed\":%d,\"helper_errno\":%d,"
                "\"data_after\":%d,\"elevated_after\":%d,\"waited\":%u,\"settled\":%u,\"status\":%u,\"prepared\":%d,\"slept\":%u,\"managed_end\":%llu}\n",
-               rc,error,r.data_before,r.elevated_before,r.helper_completed,r.helper_errno,r.data_after,r.elevated_after,r.waited_ms,r.settled_ms,
+               rc,error,r.failure_stage,r.data_before,r.elevated_before,r.helper_completed,r.helper_errno,r.data_after,r.elevated_after,r.waited_ms,r.settled_ms,
                r.status,prepared,slept,managed());
         return 0;
     }

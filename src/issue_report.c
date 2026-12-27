@@ -165,18 +165,24 @@ static const char *runtime_version(const IssueReport *report)
     }
     return "\xe2\x80\x94";
 }
-static void code_field(Query *q,const IssueReportCodes *codes)
+static int access_failure(const IssueReport *r)
 {
+    return r->lapy_stage>=200&&r->lapy_stage<=203&&r->lapy_errno>0&&r->lapy_errno<=255;
+}
+static void code_field(Query *q,const IssueReport *r)
+{
+    const IssueReportCodes *codes=&r->codes;
     unsigned stage=codes->stage<UI_LAUNCH_STAGE_COUNT?codes->stage:0;
     unsigned error=codes->error<UI_LAUNCH_E_COUNT?codes->error:0;
     unsigned outcome=codes->outcome<UI_OUTCOME_COUNT?codes->outcome:0;
     unsigned reason=codes->session_reason<SESSION_REASON_COUNT?codes->session_reason:0;
-    if(!(stage||error||outcome||reason)) return;
-    char value[80]="";size_t used=0;
+    if(!(stage||error||outcome||reason||access_failure(r))) return;
+    char value[96]="";size_t used=0;
     if(stage) used+=(size_t)snprintf(value+used,sizeof(value)-used,"stage=%u ",stage);
     if(error) used+=(size_t)snprintf(value+used,sizeof(value)-used,"error=%u ",error);
     if(outcome) used+=(size_t)snprintf(value+used,sizeof(value)-used,"outcome=%u ",outcome);
     if(reason) used+=(size_t)snprintf(value+used,sizeof(value)-used,"session=%u ",reason);
+    if(access_failure(r)) used+=(size_t)snprintf(value+used,sizeof(value)-used,"lapy=%u errno=%d ",r->lapy_stage,r->lapy_errno);
     value[used-1]=0;field(q,"codes",value);
 }
 static int bcd(unsigned v){return (v>>4)<10u&&(v&15u)<10u?(int)((v>>4)*10u+(v&15u)):-1;}
@@ -230,6 +236,7 @@ int issue_report_url(const IssueReport *report,char *url,size_t capacity)
         field(&q,"app-version",PS5PCGL_VERSION " (" PS5PCGL_BUILD_ID ")");
         field(&q,"runtime-version",runtime_version(report));
         if(console&&attempt<3) field(&q,"console",console);
+        else if(access_failure(report)&&firmware[0]) field(&q,"console",firmware);
         if(!bug){
             field(&q,"game",game?game:"");
             field(&q,"result",works?"Works":"Works with problems");
@@ -238,7 +245,7 @@ int issue_report_url(const IssueReport *report,char *url,size_t capacity)
             if(omitted) field(&q,"profile","profile omitted \xe2\x80\x94 add it by hand");
             else if(profile_ok) field(&q,"profile",profile);
         }
-        code_field(&q,&report->codes);
+        code_field(&q,report);
         if(!q.full) return (omitted?ISSUE_REPORT_PROFILE_OMITTED:0)|(game?ISSUE_REPORT_NAME_INCLUDED:0);
     }
     url[0]=0;return -1;

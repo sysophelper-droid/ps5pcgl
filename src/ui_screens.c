@@ -1279,8 +1279,11 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     const UiGameDetail *d = &m->detail;
     ui_scrim(c, UI_ALPHA_SCRIM);
     unsigned rows = m->target_count < UI_TARGET_MAX ? m->target_count : UI_TARGET_MAX;
-    float visible = (float)(rows ? (rows < 6 ? rows : 6) : 2);
-    float w = 1040, h = 236 + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
+    const UiDataAccess *access = &m->system.data_access;
+    unsigned limit = access->stage ? 5 : 6;
+    float warning = access->stage ? 116 : 0;
+    float visible = (float)(rows ? (rows < limit ? rows : limit) : 2);
+    float w = 1040, h = 236 + warning + visible * 100.0f, x = 0.5f * (DL_VIRTUAL_WIDTH - w), y = 0.5f * (940 - h) + 40;
     ui_panel(c, dl_make_rect(x, y, w, h), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
     (void)ui_text(c, UI_FONT_POLISH, i18n_text(s->offline_pick.id ? I18N_OFFLINE_INSTALL : s->install_move ? I18N_INSTALL_TITLE_MOVE : I18N_INSTALL_TITLE), x + 48, y + 84, c->colors->text);
     (void)ui_text_fit(c, UI_FONT_BODY, s->offline_pick.id ? s->offline_pick.name : d->game.name[0] ? d->game.name : i18n_text(I18N_UI_UNTITLED), x + 48, y + 138, w - 96, c->colors->muted);
@@ -1293,13 +1296,18 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
                   d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
     (void)ui_text(c, UI_FONT_SMALL, need, x + 48, y + 186, c->colors->muted);
-    DlRect list = dl_make_rect(x + 32, y + 212, w - 64, visible * 100.0f);
+    if (access->stage) {
+        char problem[192];
+        ui_data_access_text(access, -1, problem, sizeof(problem));
+        (void)ui_text_wrap(c, UI_FONT_SMALL, problem, x + 48, y + 230, w - 96, 3, 36, c->colors->warning);
+    }
+    DlRect list = dl_make_rect(x + 32, y + 212 + warning, w - 64, visible * 100.0f);
     unsigned focus = in->nav->exit_choice;
     if (!m->storage_ready) ui_message(c, list, i18n_text(I18N_INSTALL_CHECKING), NULL, 1);
     else if (!rows) ui_message(c, list, i18n_text(I18N_INSTALL_NO_DRIVES), i18n_text(I18N_INSTALL_NO_DRIVES_BODY), 0);
     else {
-        unsigned first = focus >= 6 ? focus - 5 : 0;
-        for (unsigned i = first; i < rows && i < first + 6; ++i) {
+        unsigned first = focus >= limit ? focus + 1 - limit : 0;
+        for (unsigned i = first; i < rows && i < first + limit; ++i) {
             const UiTarget *t = &m->targets[i];
             DlRect r = dl_make_rect(list.x, list.y + (float)(i - first) * 100.0f + 6, list.w, 88);
             int focused = i == focus, ready = t->status == 0;
@@ -1310,7 +1318,8 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
             if (t->is_default) I18N_FORMAT(label, sizeof(label), I18N_INSTALL_DRIVE_DEFAULT, I18N_ARG_STR("drive", t->label));
             else snprintf(label, sizeof(label), "%s", t->label);
             (void)ui_text_fit(c, UI_FONT_BODY, label, r.x + 28, r.y + 42, 520, ready ? c->colors->text : c->colors->muted);
-            const char *status = !ready ? storage_text(t->status) : !fits ? i18n_text(I18N_INSTALL_TOO_SMALL) : s->install_move &&
+            const char *status = t->access_denied ? i18n_text(I18N_STATE_STORAGE_DENIED) :
+                                 !ready ? storage_text(t->status) : !fits ? i18n_text(I18N_INSTALL_TOO_SMALL) : s->install_move &&
                                  t->id == d->target_id ? i18n_text(I18N_INSTALL_CURRENT) : storage_text(0);
             (void)ui_text(c, UI_FONT_SMALL, status, r.x + 28, r.y + 76, ready && fits ? c->colors->success : c->colors->warning);
             if (t->total_bytes) {
@@ -1379,13 +1388,18 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const UiPresets *ps = &m->presets;
     if ((s->menu_kind == APP_MENU_PRESET || (s->menu_kind == APP_MENU_PRESET_EXPORT && s->preset_export)) && ps->appid == s->game_appid &&
         s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX) name = ps->entries[s->preset_index].name;
-    if (APP_MENU_IS_SYSTEM(s->menu_kind)) {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji": the row's state */
+    float rows_y = 236;
+    if (m->system.data_access.stage && (APP_MENU_IS_SYSTEM(s->menu_kind) || s->menu_kind == APP_MENU_PRESET_EXPORT)) {
+        char problem[192];
+        ui_data_access_text(&m->system.data_access, -1, problem, sizeof(problem));
+        rows_y += 36 * ui_text_wrap(c, UI_FONT_SMALL, problem, 1240, 204, 600, 6, 36, c->colors->warning);
+    } else if (APP_MENU_IS_SYSTEM(s->menu_kind)) {   /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji": the row's state */
         char state[96];
         if (s->menu_kind == APP_MENU_RUNTIME) app_shell_runtime_text(m, state, sizeof(state)); else app_shell_update_text(m, state, sizeof(state));
         (void)ui_text_fit(c, UI_FONT_SMALL, state, 1240, 196, 600, c->colors->muted);
     } else if (s->game_appid && name[0]) (void)ui_text_fit(c, UI_FONT_SMALL, name, 1240, 196, 600, c->colors->muted);
     else if (!s->game_appid && s->menu_kind != APP_MENU_OFFLINE) (void)ui_text(c, UI_FONT_SMALL, i18n_text(I18N_START_TILE_LIBRARY), 1240, 196, c->colors->muted);
-    draw_menu_rows(c, in, 1240, 236, 620, 1080, 74, in->nav->exit_choice, 1);
+    draw_menu_rows(c, in, 1240, rows_y, 620, 1080, 74, in->nav->exit_choice, 1);
     UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
     finish(c, in, hints, 2);
 }

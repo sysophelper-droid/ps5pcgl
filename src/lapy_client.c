@@ -208,13 +208,17 @@ int lapy_grant_data(const LocalNetOps *net,const LapyHostOps *host,const char *h
     char *elf=NULL;size_t size=0;int rc=runtime_read_file(helper_path,LAPY_HELPER_LIMIT,&elf,&size);
     if(rc||!size) {
         r->helper_errno=rc==1||(!rc&&!size)?ENOENT:errno;memory_free(elf);
-        diag_emit(DIAG_RUNTIME_FAILED,200,r->helper_errno);errno=r->helper_errno;return -1;
+        r->failure_stage=200;
+        diag_emit(DIAG_RUNTIME_FAILED,r->failure_stage,r->helper_errno);errno=r->helper_errno;return -1;
     }
     errno=0;
     rc=lapy_request(net,(const unsigned char *)elf,size,host->pid(host->context),host->prepare,host->context,&r->status);
     if(rc) r->helper_errno=errno?errno:EIO;
     memory_free(elf);
-    if(rc) {diag_emit(DIAG_RUNTIME_FAILED,201,r->status!=0xffffffffu?(int)r->status:r->helper_errno);errno=r->helper_errno;return -1;}
+    if(rc) {
+        r->failure_stage=201;
+        diag_emit(DIAG_RUNTIME_FAILED,r->failure_stage,r->status!=0xffffffffu?(int)r->status:r->helper_errno);errno=r->helper_errno;return -1;
+    }
     r->helper_completed=1;
     for(;;) {
         int visible=host->data_visible(host->context),elevated=!host->elevated||host->elevated(host->context);
@@ -233,6 +237,7 @@ int lapy_grant_data(const LocalNetOps *net,const LapyHostOps *host,const char *h
         if(r->waited_ms>=max_wait_ms) break;
         net->sleep_ms(net->context,LAPY_DATA_POLL_MS);r->waited_ms+=LAPY_DATA_POLL_MS;
     }
-    diag_emit(DIAG_RUNTIME_FAILED,202,(int)r->waited_ms);
+    r->failure_stage=202;
+    diag_emit(DIAG_RUNTIME_FAILED,r->failure_stage,(int)r->waited_ms);
     errno=ETIMEDOUT;return -1;
 }

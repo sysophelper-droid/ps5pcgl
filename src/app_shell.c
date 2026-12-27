@@ -187,7 +187,7 @@ static void push_update_items(AppShell *s,const UiModel *m)
     else{
         push(s,APP_ITEM_UPD_CHECK,!y->busy&&y->up_state!=UI_UPD_UNAVAILABLE&&!y->restart_requested);
         if(y->up_state==UI_UPD_AVAILABLE&&y->up_version[0])push(s,APP_ITEM_UPD_INSTALL,!y->busy);
-        if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy);
+        if(y->up_prev[0])push(s,APP_ITEM_UPD_ROLLBACK,!y->busy&&y->up_state!=UI_UPD_UNAVAILABLE);
     }
     if(y->restart_pending||y->version_mismatch)push(s,APP_ITEM_UPD_RESTART,!y->busy);   /* last: a later check never moves it under the focus */
 }
@@ -543,7 +543,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
     }
     if(value&&capacity&&it->item==APP_ITEM_PRESET_TARGET&&m&&it->index<m->target_count&&it->index<UI_TARGET_MAX){
         const UiTarget *t=&m->targets[it->index];
-        if(t->status)put(value,capacity,I18N_COMMON_UNAVAILABLE);
+        if(t->status)put(value,capacity,t->access_denied?I18N_STATE_STORAGE_DENIED:I18N_COMMON_UNAVAILABLE);
         else{char size[32];app_shell_size_text(t->free_bytes,size);I18N_FORMAT(value,capacity,I18N_SHELL_VALUE_PRESET_FREE,I18N_ARG_STR("size",size));}
         return label;
     }
@@ -749,7 +749,7 @@ void app_shell_runtime_text(const UiModel *m,char *out,size_t capacity)
     case UI_RTF_MISSING:app_shell_size_text(y->rt_zip,size);I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_MISSING,I18N_ARG_STR("size",size));break;
     case UI_RTF_CORRUPT:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CORRUPT);break;
     case UI_RTF_OTHER:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_OTHER);break;
-    case UI_RTF_UNAVAILABLE:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_UNAVAILABLE);break;
+    case UI_RTF_UNAVAILABLE:put(out,capacity,y->data_access.stage?I18N_STATE_STORAGE_NO_DATA:I18N_RUNTIME_FETCH_VALUE_UNAVAILABLE);break;
     case UI_RTF_CANCELLED:put(out,capacity,I18N_RUNTIME_FETCH_VALUE_CANCELLED);break;
     case UI_RTF_FAILED:app_shell_system_error(y->rt_error_class,y->rt_error,reason,sizeof(reason));
         I18N_FORMAT(out,capacity,I18N_RUNTIME_FETCH_VALUE_FAILED,I18N_ARG_STR("reason",reason));break;
@@ -847,7 +847,7 @@ void app_shell_update_text(const UiModel *m,char *out,size_t capacity)
     if(((y->restart_pending&UI_RESTART_APP)||y->version_mismatch)&&y->up_installed[0]&&!y->busy&&y->up_state!=UI_UPD_AVAILABLE){
         I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_RESTART,I18N_ARG_STR("version",y->up_installed));return;}
     switch(y->up_state){
-    case UI_UPD_UNAVAILABLE:put(out,capacity,I18N_APP_UPDATE_VALUE_UNAVAILABLE);break;
+    case UI_UPD_UNAVAILABLE:put(out,capacity,y->data_access.stage?I18N_STATE_STORAGE_NO_DATA:I18N_APP_UPDATE_VALUE_UNAVAILABLE);break;
     case UI_UPD_CHECKING:put(out,capacity,I18N_APP_UPDATE_VALUE_CHECKING);break;
     case UI_UPD_CURRENT:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_CURRENT,I18N_ARG_STR("version",y->up_current[0]?y->up_current:PS5PCGL_VERSION));break;
     case UI_UPD_AVAILABLE:I18N_FORMAT(out,capacity,I18N_APP_UPDATE_VALUE_AVAILABLE,I18N_ARG_STR("version",y->up_version));break;

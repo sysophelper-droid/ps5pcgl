@@ -459,6 +459,10 @@ static void setup_location(StorageTarget *t,unsigned index){
  if(n<0||(size_t)n>=sizeof(t->mount))t->mount[0]=0;
  t->status=STORAGE_STATUS_ABSENT;
 }
+int storage_data_access(void){
+ StorageTarget t;setup_location(&t,0);
+ return probe(&t,0);
+}
 static void setup(StorageTarget *t,unsigned index){
  setup_location(t,index);
  label_in(I18N_LANG_PL,index,t->label,sizeof(t->label));   /* deprecated Polish label: the UI uses storage_target_label */

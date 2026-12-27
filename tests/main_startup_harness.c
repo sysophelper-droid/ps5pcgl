@@ -45,6 +45,7 @@ int sceKernelSendNotificationRequest(int kind, notification_request *r, size_t s
 
 static const LocalNetOps fake_net;
 static const LapyHostOps fake_host;
+uint32_t startup_firmware(void) { return (uint32_t)strtoul(getenv("STARTUP_FW"), NULL, 16); }
 /* input_keyboard.c: the keyboard module loads before the Lapy grant (after it the console refuses it, PS5 2026-10-30). */
 void kbd_preload(void) { add("kbd_preload"); }
 const LocalNetOps *local_net_default(void) { return &fake_net; }
@@ -57,7 +58,10 @@ int lapy_grant_data(const LocalNetOps *net, const LapyHostOps *host, const char 
     memset(out, 0, sizeof(*out));
     if (lapy_mode == 0) { out->data_after = out->elevated_after = 1; return 0; }
     if (lapy_mode == 2) return 0;   /* reported success but /data still hidden: no grant */
-    errno = ENOENT; return -1;
+    out->status = UINT32_MAX;
+    out->failure_stage = lapy_mode == 4 ? 200 : lapy_mode == 5 ? 202 : 201;
+    errno = lapy_mode == 3 ? 54 : lapy_mode == 5 ? ETIMEDOUT : ENOENT;
+    return -1;
 }
 /* download_manager.c body (app_paths selection + migration, root folder 0700). */
 int download_prepare_root(int data_granted, AppPathsReport *report)
@@ -78,6 +82,7 @@ int runtime_fetch_status(unsigned mode, RuntimeFetchStatus *out)
     return RUNTIME_FETCH_STATE_MISSING;
 }
 void system_update_startup(int resume, int runtime) { add("system_startup"); startup_resume = resume; startup_runtime = runtime; }
+void system_update_data_access(const UiDataAccess *a) { if (!a->stage || !a->error) exit(24); add("access_failure"); }
 /* O11 (1.4.5): the base layer job right after the runtime selection, with the start-up check's states. */
 static int base_runtime = 99, base_template = 99;
 void system_update_base_start(int runtime, int template_state) { add("base_start"); base_runtime = runtime; base_template = template_state; }
@@ -111,7 +116,12 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
 int main(int argc, char **argv)
 {
     if (argc < 5) return 2;
-    lapy_mode = !strcmp(argv[4], "ok") ? 0 : !strcmp(argv[4], "data-hidden") ? 2 : 1;
+    lapy_mode = !strcmp(argv[4], "ok") || !strcmp(argv[4], "visible-only") ? 0 : !strcmp(argv[4], "data-hidden") ? 2 :
+                !strcmp(argv[4], "reset") ? 3 : !strcmp(argv[4], "missing") ? 4 : !strcmp(argv[4], "timeout") ? 5 : 1;
+    char mount[APP_PATHS_MAX]; snprintf(mount, sizeof(mount), "%s", argv[2]);
+    char *leaf = strrchr(mount, '/'); if (!leaf) return 2; *leaf = 0;
+    storage_targets_set_roots_for_test(mount, NULL, 0);
+    if (!strcmp(argv[4], "visible-only")) storage_targets_set_open_fault_for_test(0, EACCES);
     if (getenv("STARTUP_RESUME")) resume_result = atoi(getenv("STARTUP_RESUME"));
     restart_wanted = getenv("STARTUP_RESTART") != NULL;
     app_paths_set_roots_for_test(argv[1], argv[2], NULL, NULL, argv[3]);

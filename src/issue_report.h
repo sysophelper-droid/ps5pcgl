@@ -26,6 +26,8 @@ typedef struct {
     const char *runtime_version;  /* optional manifest version, restricted to published PS5 runtime version syntax */
     IssueReportProfile profile;
     IssueReportCodes codes;
+    unsigned lapy_stage;         /* startup access failure, independent of the last game launch */
+    int lapy_errno;
 } IssueReport;
 
 typedef struct {

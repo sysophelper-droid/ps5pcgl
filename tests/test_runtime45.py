@@ -13,6 +13,8 @@ VERSION, PREVIOUS = '0.2.0-ps5pcgl.45', '0.2.0-ps5pcgl.44'
 ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
 PACKAGE = ROOT / '.toolchain/runtime/package' / (VERSION + '-in-title')
+RELEASE = ROOT / 'dist/release' / ('runtime-' + VERSION)
+RELEASE_ZIP_SHA256 = 'c42946a0f262793b6527598fb8a352a6f77c100e39fbc8a2f66eb416816bbfad'
 SOURCE = ROOT / 'steam_online/runtime'
 
 
@@ -147,6 +149,25 @@ int main(void) {
             text = (ROOT / path).read_text()
             for word in (VERSION, '0164', '0165', '0166', '1307', 'debug_registers', 'steam_online', 'pw_online_ready'):
                 self.assertIn(word, text)
+
+    def test_release_zip_pin(self):
+        pins = (ROOT / 'src/runtime_pin_data.h').read_text()
+        if self.lock['fork']['runtime_version'] == VERSION:
+            self.assertIn(f'#define RUNTIME_PIN_VERSION "{VERSION}"', pins)
+            self.assertIn(f'#define RUNTIME_PIN_ZIP_SHA256 "{RELEASE_ZIP_SHA256}"', pins)
+
+    @unittest.skipUnless((RELEASE / 'release.json').is_file(), 'no local .45 release')
+    def test_release_zip_bytes_and_contents(self):
+        # The intermediate package also includes pw.bin and has a different manifest.
+        release = json.loads((RELEASE / 'release.json').read_text())
+        self.assertEqual(release['zip_sha256'], RELEASE_ZIP_SHA256)
+        binary = RELEASE / f'ps5pcgl-runtime-{VERSION}.zip'
+        with binary.open('rb') as stream:
+            self.assertEqual(hashlib.file_digest(stream, 'sha256').hexdigest(), RELEASE_ZIP_SHA256)
+        with zipfile.ZipFile(binary) as z:
+            names = {Path(p).name for p in z.namelist()}
+            self.assertTrue({'lapy.elf', 'pw.bin'}.isdisjoint(names))
+            self.assertIn('pw_child.elf', names)
 
     @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'in-title .45 not built')
     def test_package(self):

@@ -29,7 +29,7 @@ class MainStartupTests(unittest.TestCase):
         include = ['-I', str(work), '-I', str(ROOT / 'src')]
         common = []
         for name in ['app_paths.c', 'runtime_launch.c', 'runtime_prospero.c', 'memory_budget.c', 'i18n.c', 'i18n_plural.c', 'i18n_store.c',
-                     'private_store.c', 'settings_platform.c']:
+                     'private_store.c', 'settings_platform.c', 'issue_report.c', 'storage_targets.c']:
             obj = work / (name + '.o')
             subprocess.run([*FLAGS, *include, '-c', str(ROOT / 'src' / name), '-o', str(obj)], check=True)
             common.append(str(obj))
@@ -38,7 +38,8 @@ class MainStartupTests(unittest.TestCase):
         cls.programs = {}
         for flavour, defines in [('payload', []), ('native', ['-DPS5PCGL_NATIVE_APP=1'])]:
             main = work / f'main-{flavour}.o'
-            subprocess.run([*FLAGS, *include, *defines, '-Dmain=ps5steam_main', '-c', str(ROOT / 'src/main.c'), '-o', str(main)], check=True)
+            subprocess.run([*FLAGS, *include, *defines, '-Dmain=ps5steam_main', '-Dissue_report_system_firmware=startup_firmware',
+                            '-c', str(ROOT / 'src/main.c'), '-o', str(main)], check=True)
             program = work / f'startup-{flavour}'
             subprocess.run([*FLAGS, str(harness), str(main), *common, '-o', str(program)], check=True)
             cls.programs[flavour] = program
@@ -47,7 +48,7 @@ class MainStartupTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def run_startup(self, flavour, lapy, *args, legacy_store=True):
+    def run_startup(self, flavour, lapy, *args, legacy_store=True, firmware="14420000", language=None):
         work = Path(tempfile.mkdtemp(dir=self.tmp.name))
         legacy, data, app0 = work / 'download0' / 'ps5steam', work / 'data' / 'ps5steam', work / 'app0'
         (work / 'download0').mkdir()
@@ -56,8 +57,11 @@ class MainStartupTests(unittest.TestCase):
         if legacy_store:
             legacy.mkdir(mode=0o700)
             (legacy / 'settings.bin').write_bytes(b'S' * 64)
+            if language:
+                (legacy / 'ui-lang.txt').write_text(language + '\n')
+                (legacy / 'ui-lang.txt').chmod(0o600)
         out = subprocess.run([str(self.programs[flavour]), str(legacy), str(data), str(app0), lapy, *args], capture_output=True,
-                             text=True, timeout=60, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+                             text=True, timeout=60, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'STARTUP_FW': firmware})
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout), legacy, data, app0
 
@@ -126,6 +130,30 @@ class MainStartupTests(unittest.TestCase):
                 self.assertEqual(r['root_at_video'], str(legacy))
                 self.assertTrue((legacy / 'settings.bin').is_file())
                 self.assertFalse((data / 'settings.bin').exists())
+
+    def test_access_diagnostic_once_and_only_after_failure(self):
+        for fw, expected in [('14000000', '14.00'), ('1442ffff', '14.42'), ('14ff0000', 'unknown'), ('0', 'unknown')]:
+            r, *_ = self.run_startup('native', 'reset', firmware=fw, language='en')
+            self.assertIn('helper did not respond', r['notification'])
+            self.assertEqual(r['notification'].count('Lapy 201'), 1)
+            self.assertIn('errno 54', r['notification'])
+            self.assertIn('FW ' + expected, r['notification'])
+            self.assertEqual(r['order'].count('access_failure'), 1)
+        r, *_ = self.run_startup('native', 'reset', firmware='14430000', language='en')
+        self.assertIn('does not support firmware 14.43 yet', r['notification'])
+        self.assertNotIn('did not respond', r['notification'])
+        r, *_ = self.run_startup('native', 'reset', language='pl')
+        self.assertIn('Pomocnik nie odpowiedział', r['notification'])
+        for mode, stage in [('missing', 200), ('timeout', 202), ('visible-only', 203)]:
+            r, legacy, data, _ = self.run_startup('native', mode, language='en')
+            self.assertIn('Lapy ' + str(stage), r['notification'])
+            self.assertNotIn('did not respond', r['notification'])
+            self.assertEqual(r['root_at_video'], str(legacy))
+            self.assertFalse(data.exists())
+            self.assertEqual(list(data.parent.iterdir()), [])
+        r, *_ = self.run_startup('native', 'ok', firmware='15000000')
+        self.assertNotIn('Lapy', r['notification'])
+        self.assertNotIn('access_failure', r['order'])
 
     def test_runtime_return_arguments_reach_the_bridge_before_the_screen(self):
         for flavour in ['payload', 'native']:

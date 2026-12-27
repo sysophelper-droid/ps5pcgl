@@ -36,7 +36,9 @@ tego narzędzi.
 ## Wymagania
 
 - PS5 z jailbreakiem pozwalającym na homebrew i programem rejestrującym kafelki z folderów `/data/homebrew/`
-  (np. ShadowMount+). Testowane na firmware 13.60 z Relapse.
+  (np. ShadowMount+). Testowaliśmy firmware 13.60 z Relapse. Nie testowaliśmy wersji 14.00–14.42.
+  Gracze zgłaszają na tych wersjach brak dostępu do `/data`. Jeśli wszystkie dyski są niedostępne,
+  przed zmianami na dyskach sprawdź wersję firmware, etap Lapy i errno w **Ustawienia → Runtime**.
 - Połączenie z internetem do pierwszego pobrania runtime'u, korzystania ze sklepów i aktualizacji.
 - Wolne miejsce na gry (pamięć konsoli albo dysk USB exFAT) i miejsce na runtime w pamięci konsoli. Do pobrania jest
   około 525 MB z szablonem Wine, a po rozpakowaniu oba zajmują około 1,5 GB. Na czas instalacji zostaw dodatkowe miejsce na archiwum.

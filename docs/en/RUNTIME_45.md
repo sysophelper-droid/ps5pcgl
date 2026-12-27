@@ -41,3 +41,29 @@ Compared with .44, `ntdll.prx` and the title program changed. The Windows templa
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
 | `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
 | `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
+
+The release archive in `dist/release/runtime-0.2.0-ps5pcgl.45/` is 385,414,663 bytes. It omits
+`lapy.elf` and `pw.bin`. The intermediate ZIP in `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
+still includes `pw.bin` and a different manifest. Both archives include `pw_child.elf`.
+Replacing that file would change the release archive digest. `tests.test_runtime45` checks the pin
+and verifies the bytes and contents of the local release ZIP when available.
+
+## 5. Executables and issues #22, #23, #24 and #26
+
+This assessment covers startup dependencies in app 1.5.0 and runtime .45. We have not tested
+firmware 14.00–14.42 on a console. A failed helper can limit features in a running title.
+
+| File | How it starts | Depends on payload SDK startup code |
+|---|---|---|
+| `lapy.elf` | elfldr, separate app file | Yes |
+| `presence.elf`, `tile_remover.elf` | elfldr, embedded in the app | Yes |
+| `psfwd/launcher.elf` | elfldr, separate file and a copy embedded in the tile | Yes |
+| `ps5pcgl-install-screen.elf`, `ps5pcgl-update-screen.elf`, `ps5pcgl-repair-screen.elf`, `ps5pcgl-reregister-screen.elf` | pldmgr, installation maintenance tools | Yes |
+| `ps5pcgl-hello.elf` | TCP or pldmgr, diagnostic variants | Yes |
+| `ps5pcgl-performance.elf`, `ps5pcgl-native-probe.elf` | pldmgr, development probes | Yes |
+| `pw_child.elf` | elfldr, runtime child processes | Yes |
+| `ntdll.prx.elf` | Wine module loaded in the child process | No |
+| `eboot.bin`, `psfwd/eboot.bin`, `pw.bin` | native title programs, runtime host via LoadExec | No |
+
+The older standalone PPSA99995 variant has its own `lapy.elf`. It is outside the in-title release.
+Intermediate linker files and PRX libraries do not start as standalone payloads.

@@ -84,6 +84,9 @@ int storage_targets_refresh(StorageTargetList *list);
  * write probe, no rebrand, no diagnostics. A mounted writable-looking drive is READY (never FULL/NOT_WRITABLE); generation
  * also changes when a slot's device or size changes (a drive swapped between two calls). Ready count or -1. */
 int storage_targets_presence(StorageTargetList *list);
+/* Startup only. Verify the app can open /data and query its filesystem without creating anything.
+ * The normal install-target refresh separately tests actual writes. 0 or -1 with errno. */
+int storage_data_access(void);
 /* Locations only (no I/O), and read-only detection on an already verified mount and its parent. */
 void storage_targets_locations(StorageTargetList *list);
 int storage_target_presence_fd(StorageTarget *target,int mount_fd,int parent_fd);

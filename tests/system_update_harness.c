@@ -328,6 +328,12 @@ int main(void)
     /* start-up: a real resume failure blocks games (restart offered); from the second start in a row it no longer blocks; leftovers
      * only (CLEANUP) never block; the version on the disk (param.json) against this program's, older ones too, every start */
     system_update_reset_for_test();
+    system_update_startup(0, -1);
+    system_update_data_access(&(UiDataAccess){201, I18N_STATE_STORAGE_NO_REPLY, 54, "14.42"});
+    system_update_status(&s);
+    CHECK(s.up_state == UI_UPD_UNAVAILABLE && s.rt_state == UI_RTF_UNAVAILABLE &&
+          s.data_access.stage == 201 && s.data_access.error == 54 && !strcmp(s.data_access.firmware, "14.42"), 911);
+    system_update_reset_for_test();
     resume_failures = 1; system_update_startup(APP_UPDATE_E_JOURNAL, RUNTIME_FETCH_STATE_OK);
     system_update_status(&s);
     CHECK(s.resume_error == APP_UPDATE_E_JOURNAL && (s.restart_pending & UI_RESTART_RESUME) && s.restart_seq == 1 && s.rt_state == UI_RTF_OK &&

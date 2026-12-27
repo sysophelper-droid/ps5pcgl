@@ -697,6 +697,8 @@ static int select_view(void)
 static int installed_tabs(void)
 {
     targets();
+    fake_targets.targets[2].status = STORAGE_STATUS_IO_ERROR;
+    fake_targets.targets[2].error = EACCES;
     memset(installed, 0, sizeof(installed));
     installed_count = 3;
     for (unsigned i = 0; i < 3; ++i) {
@@ -721,6 +723,7 @@ static int installed_tabs(void)
     CHECK(m->detail.size_pending && !m->detail.required_bytes, 75);
     /* Targets: absent USB slots hidden, preferred USB 1 default. */
     CHECK(m->storage_ready && m->target_count == 4 && m->default_target == STORAGE_ID_USB(0) && m->targets[1].is_default, 76);
+    CHECK(m->targets[2].access_denied && !m->targets[0].access_denied, 760);
     /* docs/I18N.md section 9: drive names in the active language (storage_target_label), made again at every sync */
     CHECK(!strcmp(m->targets[0].label, "Pamięć wewnętrzna") && !strcmp(m->targets[1].label, "USB 1"), 761);
     CHECK(m->targets[3].id == STORAGE_ID_EXT(STORAGE_EXT_SLOT_M2) && m->targets[3].kind == STORAGE_KIND_EXT && !strcmp(m->targets[3].label, "Dysk SSD M.2") &&
@@ -2454,6 +2457,13 @@ static int system_jobs(void)
     ui_bridge_destroy(b);
     o.system_status = fake_sys_status; o.system_command = fake_sys_command; o.system_install = fake_sys_install;
     sys_fake.feature = UI_FEATURE_READY;
+    sys_fake.data_access = (UiDataAccess){201, I18N_STATE_STORAGE_NO_REPLY, 54, "14.42"};
+    b = ui_bridge_create(&o);
+    m = settle(b, 0, 12, 0);
+    clock_ms += 60001; m = frame_sync(b, 0, 12, 0, 0);
+    CHECK(m->system.data_access.stage == 201 && sys_count == 0, 50010);
+    ui_bridge_destroy(b);
+    sys_fake.data_access = (UiDataAccess){0};
     b = ui_bridge_create(&o);
     m = settle(b, 0, 12, 0);   /* ~3.2 s: the preferences are loaded, the start-up check waits UI_SYSTEM_START_MS */
     CHECK(m->system.feature == UI_FEATURE_READY && m->prefs.state == UI_PREFS_LOADED && sys_count == 0, 5002);

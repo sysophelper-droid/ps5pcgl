@@ -108,6 +108,13 @@ int system_update_error_class(int domain,int error,int fetch,int http)
     }
 }
 static const uint8_t runtime_map[4]={UI_RTF_OK,UI_RTF_MISSING,UI_RTF_CORRUPT,UI_RTF_OTHER};
+void system_update_data_access(const UiDataAccess *access)
+{
+    pthread_mutex_lock(&lock);
+    state.data_access=*access;
+    if(access->stage){state.rt_state=UI_RTF_UNAVAILABLE;state.up_state=UI_UPD_UNAVAILABLE;}
+    pthread_mutex_unlock(&lock);
+}
 void system_update_startup(int resume_result,int runtime_state)
 {
     pthread_mutex_lock(&lock);

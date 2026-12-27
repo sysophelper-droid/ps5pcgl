@@ -48,7 +48,17 @@ Sequence (following prospero-win `pw_data_mount.c` / `pw_lapy_elevation.c`, own 
    socket `REQUEST` (24 B LE: `ELV1`, version 1, size 24, kind, capability 1 = file system, PID, status).
 3. Response `PREPARE` (status 0) → **`seteuid(geteuid())`** → `PREPARED` → final `RESPONSE`. A `RESPONSE` with OK without a prior
    `PREPARE` is rejected (`EPROTO`). Statuses → errno: 4 `ESRCH`, 5 `ENOENT`, 6 `EPERM`, 9 `ETIMEDOUT`, others `EACCES`.
-4. Polling visibility and elevation every 100 ms up to 5 s, then 1 s of “settling” (the helper may still be changing the process).
+4. Poll every 100 ms for up to 5 s. Settling usually takes three checks at 50 ms intervals, up to 1 s.
+5. Before selecting the store, the app calls `storage_data_access()` even when it detects existing permissions.
+   Seeing `/data` (for example with nexHEN) does not establish access. The app opens the directory and queries
+   its filesystem as it does when detecting drives. This check creates no files. The install target refresh
+   tests writes separately.
+
+If access fails, the app stays on `/download0`. One startup notification, the drive picker and the settings
+for install location, runtime and app updates show the cause, firmware, Lapy stage and errno.
+An unreadable version stays unknown. On failure with firmware newer than 14.42 the app reports missing support.
+The message threshold does not confirm compatibility with earlier versions. The QR issue report retains the numeric codes
+([ISSUE_REPORTING.md](ISSUE_REPORTING.md)).
 
 **Requirement:** call at the beginning of `main`, before threads are created (network, covers, settings) — `seteuid` changes the
 process credentials, and the helper clones them for exactly this PID. The helper must be built for `PPSA99587` (WP-K:
@@ -231,6 +241,7 @@ removes the block (library mode). Details and limitations: [STEAMWORKS_LAYER.md]
 | `runtime.failed` | 100 migration failed, 101 cannot create the active root (`main.c` → `download_prepare_root`) | errno |
 | `runtime.stage` | 200 `/data` already granted, 201 granted by Lapy | ms of waiting |
 | `runtime.failed` | 200 no helper, 201 Lapy exchange failed, 202 no `/data` after consent | errno / Lapy status / ms |
+| `runtime.failed` | 203 the app cannot use `/data` after reported success | errno |
 | `runtime.stage` / `runtime.failed` | 300 runtime OK / 300+status (`301`…`307`) | files / bad files |
 | `runtime.stage` | 400 prefix current, 401 copied, 403 refreshed | reused files |
 | `runtime.failed` | 400 prefix failed | errno |

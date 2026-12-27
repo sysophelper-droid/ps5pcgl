@@ -2402,6 +2402,66 @@ static int report_screen(const char *dir, const char *url)
     return 0;
 }
 
+static int access_frames(const char *dir)
+{
+    unsigned frames = 0;
+    const UiDataAccess issues[] = {{201, I18N_STATE_STORAGE_NO_REPLY, 54, "14.42"},
+        {201, I18N_STATE_STORAGE_UNSUPPORTED_FW, 54, "14.50"}, {203, I18N_STATE_STORAGE_CHECK_ACCESS, 13, ""},
+        {200, I18N_STATE_STORAGE_HELPER_FILE, 2, "13.60"}};
+    for (unsigned lang = 0; lang < 2; ++lang) for (unsigned theme = 0; theme < UI_THEME_COUNT; ++theme)
+    for (unsigned k = 0; k < sizeof(issues)/sizeof(issues[0]); ++k) for (unsigned screen = 0; screen < 8; ++screen) {
+        setup(60); full_state();
+        (void)i18n_set_language(lang ? "en" : "pl");
+        model.prefs.ext_flags = theme << UI_EXT_THEME_SHIFT;
+        model.system.data_access = issues[k];
+        model.system.rt_state = UI_RTF_UNAVAILABLE; model.system.up_state = UI_UPD_UNAVAILABLE;
+        if (!screen || screen == 4) {
+            shell.game_appid = 1006; nav_open(&nav, NAV_GAME);
+            if (screen == 4) { shell.menu_kind = APP_MENU_PRESET_EXPORT; nav_open(&nav, NAV_CONTEXT); }
+            else nav_open(&nav, NAV_INSTALL);
+            for (unsigned i = 0; i < model.target_count; ++i) {
+                UiTarget *t = &model.targets[i]; t->access_denied = 1; t->status = STORAGE_STATUS_IO_ERROR;
+                t->is_default = 0; t->free_bytes = t->total_bytes = 0;
+            }
+        } else if (screen == 5) {
+            runtime_launch(); model.launch.error = UI_LAUNCH_E_NO_DATA; shell.launch_seen = model.launch.session;
+        } else if (screen >= 6) {
+            shell.menu_kind = screen == 6 ? APP_MENU_RUNTIME : APP_MENU_UPDATE;
+            nav_open(&nav, NAV_CONTEXT);
+        } else {
+            open_group(screen == 1 ? APP_GROUP_RUNTIME : screen == 2 ? APP_GROUP_APP : APP_GROUP_LIBRARY);
+            Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+            nav_list(&nav, shell.item_count);
+            nav_focus(&nav, item_row(screen == 1 ? APP_ITEM_SET_RUNTIME : screen == 2 ? APP_ITEM_SET_UPDATE : APP_ITEM_SET_TARGET));
+        }
+        if (screen >= 4) {
+            Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
+            if (screen == 7 && shell.items[item_row(APP_ITEM_UPD_ROLLBACK)].enabled) return 5;
+        }
+        capture_count = 0; ui_render_invalidate(render); dl_text_capture(capture_text, NULL);
+        Frame f = frame(1000 + 500 * frames);
+        dl_text_capture(NULL, NULL);
+        if (check(&f, "data-access")) return 2;
+        char expected[192]; ui_data_access_text(&issues[k], -1, expected, sizeof(expected));
+        unsigned matched = 0, denied = 0;
+        for (unsigned i = 0; i < capture_count; ++i) {
+            if (!strcmp(capture_texts[i], expected) && !capture_cut[i]) ++matched;
+            if (!strcmp(capture_texts[i], i18n_text(I18N_STATE_STORAGE_DENIED))) ++denied;
+            if (!strcmp(capture_texts[i], i18n_text(I18N_STATE_STORAGE_READ_ERROR))) return 3;
+        }
+        if (!matched || (!screen && !denied)) {
+            fprintf(stderr, "missing or clipped access warning, theme %u screen %u: %s\n", theme, screen, expected);
+            return 4;
+        }
+        if (dir && k == 0 && theme == 0) {
+            char name[32]; snprintf(name, sizeof(name), "access-%u-%u", lang, screen); write_ppm(dir, name);
+        }
+        ++frames;
+    }
+    printf("{\"frames\":%u}\n", frames);
+    return 0;
+}
+
 static int theme_frames(void)
 {
     setup(60);
@@ -2478,6 +2538,7 @@ int main(int argc, char **argv)
     int rc;
     if (!strcmp(argv[1], "views")) rc = views(argc > 2 ? argv[2] : NULL);
     else if (!strcmp(argv[1], "themes")) rc = theme_frames();
+    else if (!strcmp(argv[1], "data-access")) rc = access_frames(argc > 2 ? argv[2] : NULL);
     else if (!strcmp(argv[1], "virtual")) rc = virtual_cost();
     else if (!strcmp(argv[1], "perf")) rc = perf(argc > 2 ? (uint32_t)atoi(argv[2]) : 20000, argc > 3 ? (unsigned)atoi(argv[3]) : 120);
     else if (!strcmp(argv[1], "damage")) rc = damage();

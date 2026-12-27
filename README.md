@@ -37,7 +37,9 @@ bought and contains no tools for that.
 ## Requirements
 
 - A PS5 with a homebrew-enabled jailbreak and a homebrew tile mounter that registers folders from `/data/homebrew/`
-  (e.g. ShadowMount+). Tested on firmware 13.60 with Relapse.
+  (e.g. ShadowMount+). Tested on firmware 13.60 with Relapse. We have not tested 14.00–14.42.
+  Players have reported missing access to `/data` on those versions. If every drive appears inaccessible,
+  check the firmware, Lapy stage and errno shown under **Settings → Runtime** before changing anything on the drives.
 - An internet connection for the first runtime download, store features, and updates.
 - Free space for games (internal storage or a USB exFAT drive) and for the runtime on internal storage. The runtime
   download is about 525 MB including the Wine template and takes about 1.5 GB unpacked. Leave additional space for the download during installation.

@@ -177,6 +177,7 @@ typedef struct {
 typedef struct {
     uint32_t id;         /* STORAGE_ID_* */
     uint8_t kind, status, fs, is_default;
+    uint8_t access_denied; /* permission failure at this mount, distinct from a device error */
     uint64_t free_bytes, total_bytes;
     char label[32];      /* "Pamięć wewnętrzna", "USB 1" (no volume names) */
 } UiTarget;
@@ -381,7 +382,25 @@ typedef struct {
 /* UI_PTEXT_UPDATE_INSTALL text (the confirmed install, AppActions.text): "<version> <sha256>" of the update the question showed. */
 #define UI_SYS_CMD(command, channel) ((uint32_t)(command) | (uint32_t)(channel) << 8)
 #define UI_UPD_NOTES_BYTES 1024u   /* release notes shown in the install question (plain text, cut) */
+/* Startup result, retained across status polls. The firmware string is the validated BCD projection only. */
 typedef struct {
+    unsigned stage, key; /* runtime.failed 200..203, zero stage when no access failure was observed */
+    int error;
+    char firmware[8];
+} UiDataAccess;
+static inline int ui_data_access_text(const UiDataAccess *a,int lang,char *out,size_t cap)
+{
+    if(!a->stage){if(out&&cap)out[0]=0;return 0;}
+    I18nCode message;
+    i18n_code_set(&message,a->key);
+    if(a->firmware[0])i18n_code_str(&message,"firmware",a->firmware);
+    else i18n_code_key_arg(&message,"firmware",I18N_STATE_STORAGE_FW_UNKNOWN);
+    i18n_code_int(&message,"stage",a->stage);
+    i18n_code_int(&message,"error",a->error);
+    return lang<0?i18n_code_text(&message,out,cap):i18n_code_builtin(lang,&message,out,cap);
+}
+typedef struct {
+    UiDataAccess data_access;
     uint8_t feature;         /* UI_FEATURE_*: the service exists (interactive build) */
     uint8_t busy;            /* a job runs (one at a time: runtime or app) */
     uint8_t job;             /* UI_SYS_CMD_* of the running job, 0 none */

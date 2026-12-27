@@ -72,6 +72,8 @@ int main(void){
    free(x);free(y);
   }else if(!strcmp(cmd,"roots")){
    storage_targets_set_roots_for_test(strcmp(a,"-")?a:NULL,strcmp(b,"-")?b:NULL,atoi(c));printf("{\"rc\":0}\n");
+  }else if(!strcmp(cmd,"data-access")){
+   int rc=storage_data_access();printf("{\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);
   }else if(!strcmp(cmd,"swap")){
    /* swap <link|dir|-> <folder>: the next write probe in <folder> finds it replaced (renamed to <folder>.old, then a link
     * to the existing directory <folder>.out or a new empty directory in its place) between the folder checks and the

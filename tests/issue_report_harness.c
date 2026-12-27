@@ -52,6 +52,8 @@ int main(int argc,char **argv)
         .runtime_version="0.2.0-ps5pcgl.38",.console_model=SESSION_STATE_MODEL_PRO,
         .profile=issue_report_profile(&p),.codes={UI_LAUNCH_STAGE_PROFILE,UI_LAUNCH_E_PREFIX,UI_OUTCOME_NO_FRAME,SESSION_REASON_NO_FRAME}};
     const char *fw=getenv("ISSUE_FW");if(fw)r.firmware=(uint32_t)strtoul(fw,NULL,16);
+    const char *access=getenv("ISSUE_ACCESS");
+    if(access)assert(sscanf(access,"%u,%d",&r.lapy_stage,&r.lapy_errno)==2);
     const char *model=getenv("ISSUE_MODEL");if(model)r.console_model=(unsigned)strtoul(model,NULL,10);
     if(r.mode==10){   /* firmware words: the text or "-" for unknown */
         static const uint32_t words[]={0x13600000u,0x13600001u,0x01000000u,0x09050000u,0x10010000u,0,0x00600000u,0x1a000000u,0x13a00000u,0xffffffffu};

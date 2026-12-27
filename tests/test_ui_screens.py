@@ -304,6 +304,9 @@ class UiScreensTests(unittest.TestCase):
         result = self.run_harness("offline-size")
         self.assertEqual((result["version_shown"], min(result["sized"], 1), min(result["unknown"], 1)), (0, 1, 1), result)
 
+    def test_access_diagnostics_in_all_themes(self):
+        self.assertEqual(self.run_harness("data-access")["frames"], 2 * 4 * 4 * 8)
+
     def test_theme_change_animates_only_snow_and_restores_steam(self):
         self.assertTrue(self.run_harness("themes")["themes"])
 

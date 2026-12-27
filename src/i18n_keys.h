@@ -2027,14 +2027,21 @@ enum {
     I18N_STATE_INSTALL_UNKNOWN,   /* state.install.unknown */
     I18N_STATE_INSTALL_UPDATE,   /* state.install.update */
     I18N_STATE_INSTALL_VERIFYING,   /* state.install.verifying */
+    I18N_STATE_STORAGE_CHECK_ACCESS,   /* state.storage.check_access */
+    I18N_STATE_STORAGE_DENIED,   /* state.storage.denied */
     I18N_STATE_STORAGE_FAT32,   /* state.storage.fat32 */
     I18N_STATE_STORAGE_FULL,   /* state.storage.full */
+    I18N_STATE_STORAGE_FW_UNKNOWN,   /* state.storage.fw_unknown */
+    I18N_STATE_STORAGE_HELPER_FILE,   /* state.storage.helper_file */
     I18N_STATE_STORAGE_MISSING,   /* state.storage.missing */
+    I18N_STATE_STORAGE_NO_DATA,   /* state.storage.no_data */
+    I18N_STATE_STORAGE_NO_REPLY,   /* state.storage.no_reply */
     I18N_STATE_STORAGE_NO_WRITE,   /* state.storage.no_write */
     I18N_STATE_STORAGE_READ_ERROR,   /* state.storage.read_error */
     I18N_STATE_STORAGE_READ_ONLY,   /* state.storage.read_only */
     I18N_STATE_STORAGE_READY,   /* state.storage.ready */
     I18N_STATE_STORAGE_UNKNOWN,   /* state.storage.unknown */
+    I18N_STATE_STORAGE_UNSUPPORTED_FW,   /* state.storage.unsupported_fw */
     I18N_STATE_TYPE_DEMO,   /* state.type.demo */
     I18N_STATE_TYPE_DLC,   /* state.type.dlc */
     I18N_STATE_TYPE_GAME,   /* state.type.game */

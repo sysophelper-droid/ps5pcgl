@@ -35,6 +35,8 @@
  * (runtime_fetch_status QUICK: its state, or -1 unavailable). A failed resume blocks game starts (see above); a version on the
  * disk (param.json) other than this program's asks for a restart. */
 void system_update_startup(int resume_result,int runtime_state);
+/* Startup diagnostic, preserved independently of subsequent worker results. */
+void system_update_data_access(const UiDataAccess *access);
 /* main.c, right after runtime_launch_init (1.4.5, O11): the Wine base layer job of the newly selected runtime starts before any
  * Play can take its slot - only when the start-up runtime_fetch_status (QUICK: template.json against the pin) said the template
  * is OK (runtime_state >= 0, template_state RUNTIME_FETCH_STATE_OK). The start-up job and every good runtime job queue it again

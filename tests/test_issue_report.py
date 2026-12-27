@@ -20,8 +20,10 @@ class IssueReportTests(unittest.TestCase):
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-I", ROOT / "src",
                         ROOT / "tests/issue_report_harness.c", ROOT / "src/issue_report.c", "-o", cls.program], check=True)
 
-    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game", firmware=None, model=None):
-        env = {k: v for k, v in os.environ.items() if k not in ("ISSUE_FW", "ISSUE_MODEL")}
+    def report(self, mode=1, consent=0, cap=1201, store=0, target=1, name="Synthetic game", firmware=None, model=None, access=None):
+        env = {k: v for k, v in os.environ.items() if k not in ("ISSUE_FW", "ISSUE_MODEL", "ISSUE_ACCESS")}
+        if access:
+            env["ISSUE_ACCESS"] = "%d,%d" % access
         if firmware is not None:
             env["ISSUE_FW"] = "%x" % firmware
         if model is not None:
@@ -152,6 +154,18 @@ class IssueReportTests(unittest.TestCase):
         self.assertNotIn("console", self.report(firmware=0x00600000, model=255)[2])     # major 0: unknown
         result = subprocess.run([self.program, "10", "0", "1201", "0", "1", "x"], capture_output=True, text=True, check=True, timeout=15)
         self.assertEqual(result.stdout.split(), ["13.60", "13.60", "1.00", "9.05", "10.01", "-", "-", "-", "-", "-"])
+
+    def test_access_diagnostics_are_independent_bounded_and_keep_firmware(self):
+        for mode in (1, 3, 8):
+            _, _, fields = self.report(mode=mode, firmware=0x14420001, access=(201, 54))
+            self.assertTrue(fields["console"].endswith("14.42"))
+            self.assertTrue(fields["codes"].endswith("lapy=201 errno=54"))
+            self.assertEqual("stage=" in fields["codes"], mode != 8)
+        for bad in ((0, 54), (199, 54), (204, 54), (201, -1), (202, 0), (203, 100000)):
+            self.assertNotIn("codes", self.report(mode=8, access=bad)[2])
+        _, _, fields = self.report(mode=7, consent=1, name="界" * 85 + "!", store=1, firmware=0x14500000, access=(203, 13))
+        self.assertIn("14.50", fields["console"])
+        self.assertIn("lapy=203 errno=13", fields["codes"])
 
     def test_firmware_is_whole_or_left_out_in_short_urls(self):
         seen = set()

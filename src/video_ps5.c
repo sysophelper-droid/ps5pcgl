@@ -663,7 +663,8 @@ int video_show_screen(unsigned seconds, const char *build, int interactive)
                         const UiGameDetail *d=&model->detail;uint32_t id=app_shell_game(&shell,&navigation);
                         IssueReport data={.mode=shell.report_mode,.private_runtime=app_paths_private_runtime()!=NULL,
                             .runtime_version=model->report_runtime_version,.console_model=model->report_console_model,
-                            .firmware=issue_report_system_firmware()};
+                            .firmware=issue_report_system_firmware(),.lapy_stage=model->system.data_access.stage,
+                            .lapy_errno=model->system.data_access.error};
                         if(id){
                             data.provider=GAME_ID_PROVIDER(id);
                             if(model->last_launch_appid==id)data.codes=model->last_launch_codes;

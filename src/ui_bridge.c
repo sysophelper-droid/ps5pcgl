@@ -1144,6 +1144,7 @@ static void model_targets(UiBridge *b)
         UiTarget *u = &m->targets[m->target_count++];
         memset(u, 0, sizeof(*u));
         u->id = t->id; u->kind = t->kind; u->status = t->status; u->fs = t->fs; u->free_bytes = t->free_bytes; u->total_bytes = t->total_bytes;
+        u->access_denied = t->status != STORAGE_STATUS_READY && (t->error == EPERM || t->error == EACCES);
         if (storage_target_label(t, u->label, sizeof(u->label))) { memcpy(u->label, t->label, sizeof(u->label)); u->label[sizeof(u->label) - 1] = 0; }
         u->is_default = chosen >= 0 && (uint32_t)chosen == i;
         if (u->is_default) m->default_target = t->id;
@@ -1583,7 +1584,8 @@ static void system_poll(UiBridge *b)
             b->valve_loaded=1;b->valve_pending=0;b->ops.system_status(b->ops.context,y);idle=0;
         }
     }
-    if (!b->system_started && m->prefs.state != UI_PREFS_LOADING && b->now - b->system_first >= UI_SYSTEM_START_MS && idle) {
+    /* A failed startup storage check persists for the session. Don't replace it with a transient "Checking" state. */
+    if (!b->system_started && !y->data_access.stage && m->prefs.state != UI_PREFS_LOADING && b->now - b->system_first >= UI_SYSTEM_START_MS && idle) {
         if (!b->ops.system_command(b->ops.context, UI_SYS_CMD(UI_SYS_CMD_STARTUP, channel))) {
             b->system_started = 1; b->system_tries = 1; b->system_user_check = 0; b->ops.system_status(b->ops.context, y);
         } else if (++b->system_start_fails >= UI_SYSTEM_TRIES) b->system_started = 1;   /* refused 3 times: no check in this run */

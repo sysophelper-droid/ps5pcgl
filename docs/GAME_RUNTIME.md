@@ -48,7 +48,17 @@ Sekwencja (wg prospero-win `pw_data_mount.c` / `pw_lapy_elevation.c`, implementa
    gnieździe `REQUEST` (24 B LE: `ELV1`, wersja 1, rozmiar 24, rodzaj, zdolność 1 = system plików, PID, status).
 3. Odpowiedź `PREPARE` (status 0) → **`seteuid(geteuid())`** → `PREPARED` → końcowe `RESPONSE`. `RESPONSE` z OK bez wcześniejszego
    `PREPARE` jest odrzucane (`EPROTO`). Statusy → errno: 4 `ESRCH`, 5 `ENOENT`, 6 `EPERM`, 9 `ETIMEDOUT`, inne `EACCES`.
-4. Odpytywanie widoczności i podniesienia co 100 ms do 5 s, potem 1 s „ustalenia” (pomocnik może jeszcze zmieniać proces).
+4. Odpytywanie co 100 ms do 5 s. Zwykle wystarczają potem trzy pomiary co 50 ms, maksymalnie 1 s.
+5. Przed wyborem magazynu aplikacja wywołuje `storage_data_access()` także po rozpoznaniu istniejących uprawnień.
+   Samo wyświetlenie `/data` (np. przez nexHEN) nie dowodzi dostępu. Aplikacja otwiera katalog i sprawdza jego
+   system plików tak jak przy wykrywaniu dysków. Ta kontrola nie tworzy plików. Zapis sprawdza osobno odświeżanie
+   miejsc instalacji.
+
+Po odmowie dostępu aplikacja pozostaje przy `/download0`. Jedno powiadomienie przy starcie, wybór dysku,
+ustawienia miejsca instalacji, runtime'u i aktualizacji pokazują przyczynę, firmware, etap Lapy i errno.
+Nieznana wersja pozostaje nieznana. Przy błędzie na firmware nowszym niż 14.42 aplikacja informuje o braku obsługi.
+Próg komunikatu nie potwierdza zgodności wcześniejszych wersji. Zgłoszenie przez kod QR zachowuje kody liczbowe
+([ISSUE_REPORTING.md](ISSUE_REPORTING.md)).
 
 **Wymaganie:** wywołać na początku `main`, zanim powstaną wątki (sieć, okładki, ustawienia) — `seteuid` zmienia poświadczenia
 procesu, a pomocnik klonuje je dla dokładnie tego PID. Pomocnik musi być zbudowany dla `PPSA99587` (WP-K:
@@ -229,6 +239,7 @@ usuwa blok (tryb biblioteki). Szczegóły i ograniczenia: [STEAMWORKS_LAYER.md](
 | `runtime.failed` | 100 migracja nieudana, 101 nie da się utworzyć aktywnego korzenia (`main.c` → `download_prepare_root`) | errno |
 | `runtime.stage` | 200 `/data` już przyznane, 201 przyznane przez Lapy | ms oczekiwania |
 | `runtime.failed` | 200 brak pomocnika, 201 wymiana Lapy nieudana, 202 brak `/data` po zgodzie | errno / status Lapy / ms |
+| `runtime.failed` | 203 aplikacja nie może użyć `/data` po zgłoszeniu sukcesu | errno |
 | `runtime.stage` / `runtime.failed` | 300 runtime OK / 300+status (`301`…`307`) | pliki / złe pliki |
 | `runtime.stage` | 400 prefiks aktualny, 401 skopiowany, 403 odświeżony | ponownie użyte pliki |
 | `runtime.failed` | 400 prefiks nieudany | errno |

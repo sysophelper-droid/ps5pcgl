@@ -627,6 +627,16 @@ class StorageTargetsTests(unittest.TestCase):
         self.assertTrue(all(t["status"] == ABSENT for t in out["targets"]))
         self.assertTrue(all(t["mount"] == "" for t in out["targets"]))
 
+    def test_visible_internal_mount_can_refuse_open_and_check_never_writes(self):
+        data = self.root / "data"
+        data.mkdir()
+        self.h("roots", data, self.root, 0)
+        for error in (errno.EPERM, errno.EACCES, 0):
+            self.h("fault", 0, error)
+            self.assertTrue(data.is_dir())
+            self.assertEqual(self.h("data-access"), {"rc": -1 if error else 0, "errno": error})
+            self.assertEqual(list(data.iterdir()), [])
+
     def test_default_target_selection(self):
         GiB = 1 << 30
         self.h("roots", self.root / "none", self.root / "none", 0)

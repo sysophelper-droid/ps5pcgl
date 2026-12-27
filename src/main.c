@@ -26,6 +26,8 @@
 #include "app_update.h"
 #include "download_manager.h"
 #include "i18n_store.h"
+#include "issue_report.h"
+#include "storage_targets.h"
 #include "runtime_launch.h"
 #include "runtime_prospero.h"
 #include "runtime_fetch.h"
@@ -72,7 +74,7 @@ void native_loadexec_probe(int argc, char **argv);
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
 void native_exit_home(void);
 #endif
-static int prepare_data_root(int argc, char **argv)
+static int prepare_data_root(int argc, char **argv, UiDataAccess *access)
 {
     int granted = 0;
 #if defined(PS5PCGL_NATIVE_APP) && PS5PCGL_NATIVE_APP
@@ -80,12 +82,33 @@ static int prepare_data_root(int argc, char **argv)
     char helper[APP_PATHS_MAX];
     if (app_paths_app0(helper, sizeof(helper))) snprintf(helper, sizeof(helper), "/app0");
     size_t used = strlen(helper);
+    access->key = I18N_STATE_STORAGE_CHECK_ACCESS;
     if (used + sizeof("/lapy.elf") <= sizeof(helper)) {
         memcpy(helper + used, "/lapy.elf", sizeof("/lapy.elf"));
         LapyResult grant;
         memset(&grant, 0, sizeof(grant));
-        granted = lapy_grant_data(local_net_default(), lapy_native_host(), helper, LAPY_DATA_WAIT_MS, &grant) == 0 &&
-                  grant.data_after;
+        int rc = lapy_grant_data(local_net_default(), lapy_native_host(), helper, LAPY_DATA_WAIT_MS, &grant);
+        if (rc) {
+            access->stage = grant.failure_stage ? grant.failure_stage : 201;
+            access->error = grant.helper_errno ? grant.helper_errno : errno;
+            if (access->stage == 201 && grant.status == UINT32_MAX && access->error != EPROTO)
+                access->key = I18N_STATE_STORAGE_NO_REPLY;
+        } else if (!grant.data_after || storage_data_access()) {
+            /* A visible mount can still deny the app access. Keep the legacy store in that case. */
+            access->stage = 203;
+            access->error = grant.data_after ? errno : EACCES;
+            diag_emit(DIAG_RUNTIME_FAILED, 203, access->error);
+        } else granted = 1;
+    } else {
+        access->stage = 200;
+        access->error = ENAMETOOLONG;
+        diag_emit(DIAG_RUNTIME_FAILED, 200, access->error);
+    }
+    if (!granted) {
+        uint32_t fw = issue_report_system_firmware();
+        if (!issue_report_firmware_text(fw, access->firmware) && (fw >> 16) > 0x1442u)
+            access->key = I18N_STATE_STORAGE_UNSUPPORTED_FW;
+        else if (access->stage == 200) access->key = I18N_STATE_STORAGE_HELPER_FILE;
     }
 #endif
     AppPathsReport report;
@@ -108,6 +131,7 @@ static int prepare_data_root(int argc, char **argv)
     memset(&fetched, 0, sizeof(fetched));
     int runtime_state = runtime_fetch_status(RUNTIME_FETCH_QUICK, &fetched);
     system_update_startup(resumed, runtime_state);   /* a failed resume blocks games; an older program asks for a restart */
+    if (access->stage) system_update_data_access(access);
     (void)runtime_launch_init();   /* R2: select package and migrate Wine data before any worker */
     system_update_base_start(runtime_state, fetched.template_state);   /* O11: the checked template's Wine base, before any Play */
     if (granted) (void)psfwd_tile_refresh(NULL, NULL);   /* existing Home tiles get the current forwarder program */
@@ -160,14 +184,20 @@ int main(int argc, char **argv)
         diag_emit(DIAG_SELFTEST_WARNING, 0, 0);
         diag_emit(DIAG_SELFTEST_ERROR, -1, 22);
     }
-    const char *second = "";   /* second line of the notification (ASCII, language of ui-lang.txt) */
+    const char *second = "";   /* second line of the notification, language of ui-lang.txt */
 #if PS5PCGL_SCREEN_ENABLED && PS5PCGL_INTERACTIVE
-    if (prepare_data_root(argc, argv)) {
+    UiDataAccess access = {0};
+    char problem[192];
+    if (prepare_data_root(argc, argv, &access) || access.stage) {
         /* Resolve the notification language even in builds without the early frame. */
         I18nStartup language;
         memset(&language, 0, sizeof(language));
         (void)i18n_store_startup(app_paths_private_root(), i18n_store_system_language(), &language);
-        second = i18n_builtin_text(strcmp(i18n_language(), "pl") ? I18N_LANG_EN : I18N_LANG_PL, I18N_MOD_STARTUP_DATA_CONFLICT);
+        int lang = strcmp(i18n_language(), "pl") ? I18N_LANG_EN : I18N_LANG_PL;
+        if (access.stage) {
+            ui_data_access_text(&access, lang, problem, sizeof(problem));
+            second = problem;
+        } else second = i18n_builtin_text(lang, I18N_MOD_STARTUP_DATA_CONFLICT);
     }
 #else
     (void)argc; (void)argv;

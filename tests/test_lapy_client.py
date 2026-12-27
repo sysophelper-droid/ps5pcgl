@@ -48,6 +48,17 @@ class LapyClientTests(unittest.TestCase):
         self.assertEqual(srv.errors,[])
         return r,seen
 
+    def test_offline_access_diagnostics(self):
+        opts = {'LAPY_TEST_EOF': '1'}
+        r = self.run_bin('grant', self.helper, extra=opts)
+        self.assertEqual((r['rc'], r['failure_stage'], r['errno'], r['helper_errno']),
+                         (-1, 201, errno.ECONNRESET, errno.ECONNRESET))
+        self.assertEqual((r['status'], r['prepared'], r['slept']), (0xffffffff, 0, 0))
+        missing = self.run_bin('grant', self.work / 'missing.elf', extra=opts)
+        self.assertEqual((missing['failure_stage'], missing['errno']), (200, errno.ENOENT))
+        existing = self.run_bin('grant', self.helper, '1', '1', '0', '0', '2000', extra=opts)
+        self.assertEqual((existing['rc'], existing['failure_stage'], existing['slept']), (0, 0, 0))
+
     def test_full_exchange_grants_data(self):
         def ok(conn,seen):
             req=unpack(recv_exact(conn,24));seen.append(req)

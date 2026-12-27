@@ -41,3 +41,29 @@ Względem .44 zmieniły się `ntdll.prx` i program tytułu. Szablon Windows ma t
 | `ps5pcgl-template-0.2.0-ps5pcgl.45.zip` | `91a3632de36e40c5b84a82d129800b04d479b2a65d4f1c9a287fe7bc3978f41a` |
 | `ps5pcgl-runtime.json` | `3d2ab584b17915d8871adc46d58f40ca3156ea58101418340d1606b4369d9835` |
 | `pw.bin` | `513d294010120111563d225f85a26e71775ac56d4480ade37576fe58c4064692` |
+
+Archiwum wydania w `dist/release/runtime-0.2.0-ps5pcgl.45/` ma 385 414 663 bajty. Nie zawiera
+`lapy.elf` ani `pw.bin`. Pośredni ZIP w `.toolchain/runtime/package/0.2.0-ps5pcgl.45-in-title/`
+zawiera jeszcze `pw.bin` i inny manifest. Oba archiwa zawierają `pw_child.elf`.
+Zmiana tego pliku zmieniłaby sumę archiwum wydania. `tests.test_runtime45` sprawdza przypięcie
+oraz bajty i zawartość lokalnego ZIP-a wydania, jeśli jest dostępny.
+
+## 5. Pliki wykonywalne a zgłoszenia #22, #23, #24 i #26
+
+Ocena dotyczy zależności od kodu startowego SDK w wersji 1.5.0 i runtime .45. Nie testowaliśmy
+na konsoli firmware 14.00–14.42. Awaria pomocnika może ograniczyć funkcje działającego tytułu.
+
+| Plik | Sposób startu | Zależny od kodu startowego SDK payloadów |
+|---|---|---|
+| `lapy.elf` | elfldr, osobny plik aplikacji | Tak |
+| `presence.elf`, `tile_remover.elf` | elfldr, osadzone w aplikacji | Tak |
+| `psfwd/launcher.elf` | elfldr, osobny plik oraz kopia osadzona w kafelku | Tak |
+| `ps5pcgl-install-screen.elf`, `ps5pcgl-update-screen.elf`, `ps5pcgl-repair-screen.elf`, `ps5pcgl-reregister-screen.elf` | pldmgr, narzędzia utrzymania instalacji | Tak |
+| `ps5pcgl-hello.elf` | TCP lub pldmgr, warianty diagnostyczne | Tak |
+| `ps5pcgl-performance.elf`, `ps5pcgl-native-probe.elf` | pldmgr, sondy deweloperskie | Tak |
+| `pw_child.elf` | elfldr, procesy potomne runtime'u | Tak |
+| `ntdll.prx.elf` | moduł Wine ładowany w procesie potomnym | Nie |
+| `eboot.bin`, `psfwd/eboot.bin`, `pw.bin` | natywne programy tytułów, host runtime'u przez LoadExec | Nie |
+
+Osobny, starszy wariant dla PPSA99995 ma własny `lapy.elf`. Nie należy on do wydania w tytule.
+Pliki pośrednie linkera oraz biblioteki PRX nie startują jako samodzielne payloady.

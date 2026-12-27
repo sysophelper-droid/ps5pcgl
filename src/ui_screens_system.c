@@ -898,7 +898,12 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
     const char *text = "", *extra = "";
     char line[160] = "", help[400] = "";
     int lan_on = 0;
-    if (item == APP_ITEM_SET_GROUP) {   /* 1.4.3: what the group holds */
+    if (m->system.data_access.stage && (item == APP_ITEM_SET_TARGET || item == APP_ITEM_SET_RUNTIME ||
+        item == APP_ITEM_SET_UPDATE || (item >= APP_ITEM_RT_DOWNLOAD && item <= APP_ITEM_RT_CANCEL) ||
+        (item >= APP_ITEM_UPD_CHECK && item <= APP_ITEM_UPD_RESTART))) {
+        ui_data_access_text(&m->system.data_access, -1, help, sizeof(help));
+        text = help;
+    } else if (item == APP_ITEM_SET_GROUP) {   /* 1.4.3: what the group holds */
         static const unsigned groups[APP_GROUP_COUNT] = {I18N_SETTINGS_GROUP_GENERAL_HELP, I18N_SETTINGS_GROUP_LIBRARY_HELP, I18N_SETTINGS_GROUP_GAMES_HELP,
             I18N_SETTINGS_GROUP_RUNTIME_HELP, I18N_SETTINGS_GROUP_APP_HELP};
         unsigned g = focus < s->item_count ? s->items[focus].index : 0;
@@ -2126,6 +2131,9 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             app_shell_system_error(m->system.rt_end_class, m->system.rt_end_error, reason, sizeof(reason));
             I18N_FORMAT(rt_line, sizeof(rt_line), rt == APP_RT_LINE_RECOVER ? I18N_RUNTIME_FETCH_LAUNCH_RECOVER : I18N_RUNTIME_FETCH_LAUNCH_FAILED,
                         I18N_ARG_STR("reason", reason));
+            message = rt_line; color = c->colors->warning;
+        } else if (failed && l->error == UI_LAUNCH_E_NO_DATA && m->system.data_access.stage) {
+            ui_data_access_text(&m->system.data_access, -1, rt_line, sizeof(rt_line));
             message = rt_line; color = c->colors->warning;
         } else if (failed) {
             message = ui_launch_error_text(l->error); color = c->colors->warning;
