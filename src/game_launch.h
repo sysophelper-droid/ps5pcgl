@@ -117,7 +117,7 @@ typedef struct {
     /* Epic games (docs/EPIC_LAUNCH.md; NULL: Epic games are not launched). epic_session: copy of the signed-in Epic
      * session (non-blocking; 0 or -1). epic_exchange: one-time exchange code for that session's token (blocking, at most
      * once per start, right before the runtime starts the game). epic_ownership (optional): ownership token bytes of
-     * namespace:catalog (managed memory) for RequiresOwnershipToken games. Secrets: never logged, wiped after use. */
+     * namespace:catalog (managed memory) for OwnershipToken games. Secrets: never logged, wiped after use. */
     int (*epic_session)(void *context,EpicSession *out);
     int (*epic_exchange)(void *context,const EpicSession *session,char *code,size_t capacity,atomic_int *cancel);
     int (*epic_ownership)(void *context,const EpicSession *session,const char *ns,const char *catalog,unsigned char **token,size_t *size,atomic_int *cancel);

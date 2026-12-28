@@ -93,7 +93,7 @@ int epic_auth_exchange_login(EpicAuthCall *,const char *exchange_code,EpicToken 
 int epic_auth_device_to_launcher(EpicAuthCall *,EpicToken *switch_token,EpicToken *out);
 
 /* POST ecommerceintegration .../identities/{accountId}/ownershipToken (nsCatalogItemId=ns:catalog) with a launcher token:
- * the raw ownership token for -epicovt (RequiresOwnershipToken games). 0 with *token (managed memory, secret: wipe and
+ * the raw ownership token for -epicovt (OwnershipToken games). 0 with *token (managed memory, secret: wipe and
  * free) and *size, or an error. ns/catalog: [A-Za-z0-9]{1,63}. */
 int epic_auth_ownership_token(EpicAuthCall *,const EpicToken *,const char *ns,const char *catalog,unsigned char **token,size_t *size);
 

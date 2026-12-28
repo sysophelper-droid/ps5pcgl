@@ -41,7 +41,7 @@ enum {EPIC_LIBRARY_TRUNCATED=1,
 /* EpicGame.flags. Missing data is not false: OFFLINE_KNOWN says whether CAN_RUN_OFFLINE carries information,
  * METADATA whether the catalog answered for this item at all (no title/images/attributes otherwise). */
 enum {EPIC_GAME_DLC=1u<<0 /* catalog mainGameItem present */, EPIC_GAME_THIRD_PARTY=1u<<1 /* needs a publisher launcher: unsupported */,
-      EPIC_GAME_CAN_RUN_OFFLINE=1u<<2, EPIC_GAME_OFFLINE_KNOWN=1u<<3, EPIC_GAME_OWNERSHIP_TOKEN=1u<<4 /* RequiresOwnershipToken */,
+      EPIC_GAME_CAN_RUN_OFFLINE=1u<<2, EPIC_GAME_OFFLINE_KNOWN=1u<<3, EPIC_GAME_OWNERSHIP_TOKEN=1u<<4 /* OwnershipToken */,
       EPIC_GAME_CLOUD_SAVES=1u<<5 /* CloudSaveFolder set */, EPIC_GAME_WINDOWS_ASSET=1u<<6 /* Windows/Live build exists (installable) */,
       EPIC_GAME_METADATA=1u<<7, EPIC_GAME_COVER_WIDE=1u<<8 /* cover_url is a landscape fallback (crop in UI) */};
 enum {EPIC_THIRD_PARTY_NONE=0,EPIC_THIRD_PARTY_UBISOFT=1,EPIC_THIRD_PARTY_EA=2,EPIC_THIRD_PARTY_OTHER=3};

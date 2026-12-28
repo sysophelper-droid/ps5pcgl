@@ -30,7 +30,7 @@ Implementation: 2026-10-26, night (step 8 / Epic B). Acceptance: `docs/EPIC_LAUN
 ```
 
 (order and limits: `src/epic_launch.h`; 512 B and 31 words — when it does not fit, `-epicusername` is dropped).
-`RequiresOwnershipToken=true`: `POST ecommerceintegration…/ownershipToken` → file
+`OwnershipToken=true`: `POST ecommerceintegration…/ownershipToken` → file
 `prefixes/epic-<n>/drive_c/users/prospero/AppData/Local/Temp/ps5pcgl-<n>.ovt` and `-epicovt="Z:\…"`.
 The profile is written again (new SHA-256 hash for `runtime_launch_start`), `profiles.lst` gets
 `epic-<n>.profile`, runtime argv `profile=epic-<n>`.
@@ -148,7 +148,7 @@ on a PC, does not start (`EOSOverlayRenderer-Win64-Shipping.exe` is a second pro
 | --- | --- | --- |
 | Exchange code | `GET account-public-service-prod03…/account/api/oauth/exchange` with the launcher token, right before the start | the same: the launcher client's token `34a02cf8…` (after exchanging the Switch token), `epic_account_exchange` in `game_launch_start`, once a start; preparation uses a placeholder, so it does not consume the code |
 | Words and order | `-AUTH_LOGIN=unused -AUTH_PASSWORD=<code> -AUTH_TYPE=exchangecode -epicapp=<appName> -epicenv=Prod [-epicovt=…] -EpicPortal -epicusername=… -epicuserid=… -epiclocale=… -epicsandboxid=<namespace>` | identical (the name in quotes — Windows strips them; the line in UE4's crash report matches) |
-| `-epicovt` | only with `RequiresOwnershipToken` | the same (`EPIC_GAME_OWNERSHIP_TOKEN`) |
+| `-epicovt` | only with `OwnershipToken` | the same (`EPIC_GAME_OWNERSHIP_TOKEN`), from 1.5.1 also when Denuvo is detected; up to 1.5.0 a wrong field name was read and no game got the token |
 | `-epicdeploymentid` | **added when the game's sidecar (assets/v2 `elements[0].sidecar.config`) has a `deploymentId`** | **missing** — the field existed in `epic_launch.c` but nothing filled it |
 | `EOS_LAUNCHED_BY_EPIC` | set by the EOS SDK itself (from `-EpicPortal`) | the same (`SetEnvironmentVariableW` in the log) |
 

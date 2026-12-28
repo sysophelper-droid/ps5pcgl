@@ -152,7 +152,7 @@ static int apply(EpicLibrary *l,EpicGame *g,const cJSON *o){
  if(best_cover>=3&&best_cover<99)g->flags|=EPIC_GAME_COVER_WIDE;
  const cJSON *ca=item(o,"customAttributes");const char *v;extra_set(l,g,ca);
  if((v=attribute(ca,"CanRunOffline"))){if(!strcasecmp(v,"true"))g->flags|=EPIC_GAME_CAN_RUN_OFFLINE|EPIC_GAME_OFFLINE_KNOWN;else if(!strcasecmp(v,"false"))g->flags|=EPIC_GAME_OFFLINE_KNOWN;}
- if((v=attribute(ca,"RequiresOwnershipToken"))&&!strcasecmp(v,"true"))g->flags|=EPIC_GAME_OWNERSHIP_TOKEN;
+ if((v=attribute(ca,"OwnershipToken"))&&!strcasecmp(v,"true"))g->flags|=EPIC_GAME_OWNERSHIP_TOKEN;
  if(attribute(ca,"CloudSaveFolder"))g->flags|=EPIC_GAME_CLOUD_SAVES;
  const char *tp=attribute(ca,"ThirdPartyManagedApp");if(!tp)tp=attribute(ca,"ThirdPartyManagedProvider");if(tp&&(!strcasecmp(tp,"none")||!strcasecmp(tp,"false")))tp=NULL;
  const char *link=attribute(ca,"partnerLinkType");
@@ -362,18 +362,16 @@ int epic_library_assign_ids(EpicLibrary *l,EpicRegistry *g){
  * main item, title, cover, hero, the EPIC_EXTRA_COUNT texts and the two descriptions (format 2, 2026-10-30). Titles, URLs
  * and descriptions are public catalog data. A "PS5ECAT1" file (no descriptions) is refused like a damaged one: the next
  * sync fetches the catalog again (as gog-catalog.bin version 2). ---- */
-#define CAT_MAGIC "PS5ECAT3"   /* + the locale (u16 length + bytes) first in the checked region, 2026-11-02 */
-#define CAT_MAGIC_V2 "PS5ECAT2"
+#define CAT_MAGIC "PS5ECAT4"   /* the locale (u16 length + bytes) first in the checked region (3); 4: OwnershipToken read under its real name */
 #define CAT_LOCALE_MAX 16u
 static int cat_put(unsigned char *b,size_t cap,size_t *at,const char *s){size_t n=strlen(s);if(n>0xffff||*at+2+n>cap)return -1;b[(*at)++]=(unsigned char)n;b[(*at)++]=(unsigned char)(n>>8);memcpy(b+*at,s,n);*at+=n;return 0;}
 static int cat_get(const unsigned char *b,size_t size,size_t *at,char *out,size_t cap){if(*at+2>size)return -1;size_t n=(size_t)b[*at]|(size_t)b[*at+1]<<8;*at+=2;if(*at+n>size||n>=cap)return -1;memcpy(out,b+*at,n);out[n]=0;*at+=n;return 0;}
 /* Validates a cache image and finds its records: *at = the first record, locale = the answers' locale. 0 ok, 1 an older format
- * (PS5ECAT1), -1 damaged (EBADMSG). */
+ * (PS5ECAT1 to 3), -1 damaged (EBADMSG). */
 static int cat_open(const unsigned char *b,size_t size,size_t *at,char locale[CAT_LOCALE_MAX]){
- if(size>=16&&size<=EPIC_CATALOG_FILE_MAX&&!memcmp(b,"PS5ECAT1",8))return 1;
- int v3=size>=16&&!memcmp(b,CAT_MAGIC,8),v2=size>=16&&!memcmp(b,CAT_MAGIC_V2,8);
- if(size<16||size>EPIC_CATALOG_FILE_MAX||(!v3&&!v2)||le32(b+12)!=crc32(b+16,size-16)){errno=EBADMSG;return -1;}
- *at=16;if(v2){snprintf(locale,CAT_LOCALE_MAX,"pl-PL");return 0;}   /* format 2: always fetched with pl-PL */
+ if(size>=16&&size<=EPIC_CATALOG_FILE_MAX&&!memcmp(b,"PS5ECAT",7)&&b[7]>='1'&&b[7]<='3')return 1;
+ if(size<16||size>EPIC_CATALOG_FILE_MAX||memcmp(b,CAT_MAGIC,8)||le32(b+12)!=crc32(b+16,size-16)){errno=EBADMSG;return -1;}
+ *at=16;
  if(cat_get(b,size,at,locale,CAT_LOCALE_MAX)||!locale_valid(locale)){errno=EBADMSG;return -1;}
  return 0;
 }

@@ -2243,6 +2243,10 @@ static int epic_exchange_cb(void *ctx,const char *token,char *code,size_t capaci
     ExchangeCtx *x=ctx;(void)token;
     return x->o->epic_exchange?x->o->epic_exchange(x->o->context,x->s,code,capacity,cancel):-1;
 }
+/* The catalog asks for the token (required), or the start file has Denuvo, which activates an Epic copy with it: then
+ * best effort, the game itself says when it is missing. */
+static int epic_ovt_required(const Work *w){return !!(w->epic.flags&EPIC_GAME_OWNERSHIP_TOKEN);}
+static int epic_ovt_wanted(const Work *w){return epic_ovt_required(w)||(w->image.import_flags&PE_HINT_DENUVO);}
 static int epic_ovt_path(uint32_t appid,char *posix,size_t capacity,char *name,size_t name_capacity)
 {
     char prefix[PATH];
@@ -2865,7 +2869,7 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     if(online) {
         EpicSession probe;memset(&probe,0,sizeof(probe));memset(probe.account_id,'0',32);
         char ovt_win[EPIC_LAUNCH_PATH_MAX+1],dir[PATH],name[48];ovt_win[0]=0;
-        if((w->epic.flags&EPIC_GAME_OWNERSHIP_TOKEN)&&(epic_ovt_path(appid,dir,sizeof(dir),name,sizeof(name))||runtime_windows_path(dir,name,ovt_win,sizeof(ovt_win))))
+        if(epic_ovt_wanted(w)&&(epic_ovt_path(appid,dir,sizeof(dir),name,sizeof(name))||runtime_windows_path(dir,name,ovt_win,sizeof(ovt_win))))
             return fail(r,GAME_LAUNCH_E_PROFILE,ENAMETOOLONG,NO_REASON);
         EpicLaunchParams params;epic_params(o,w,&probe,ovt_win[0]?ovt_win:NULL,&params);
         char placeholder[EPIC_LAUNCH_EXCHANGE_TYPICAL+1];memset(placeholder,'0',EPIC_LAUNCH_EXCHANGE_TYPICAL);placeholder[EPIC_LAUNCH_EXCHANGE_TYPICAL]=0;
@@ -3376,17 +3380,19 @@ static int start_epic_profile(const GameLaunchOps *o,uint32_t appid,uint32_t cap
     } else {
         char ovt_win[EPIC_LAUNCH_PATH_MAX+1];ovt_win[0]=0;
         memcpy(w->epic_account,w->session.account_id,sizeof(w->epic_account));w->epic_account[sizeof(w->epic_account)-1]=0;
-        if(w->epic.flags&EPIC_GAME_OWNERSHIP_TOKEN) {
+        if(epic_ovt_wanted(w)) {
             /* Ownership token (Denuvo/EOS games): a file in the game's prefix, removed after the session. */
             char dir[PATH],name[48],file[PATH];unsigned char *token=NULL;size_t size=0;
             if(!o->epic_ownership||epic_ovt_path(appid,dir,sizeof(dir),name,sizeof(name))||join(file,sizeof(file),dir,name)||
                o->epic_ownership(o->context,&w->session,w->epic.namespace_id,w->epic.catalog_item_id,&token,&size,NULL)) {
-                if(token){memset(token,0,size);memory_free(token);}epic_session_wipe(&w->session);
-                return fail(r,GAME_LAUNCH_E_LICENSE,EACCES,I18N_MOD_LAUNCH_REASON_EPIC_OWNERSHIP);
+                if(token){memset(token,0,size);memory_free(token);token=NULL;}
+                if(epic_ovt_required(w)){epic_session_wipe(&w->session);return fail(r,GAME_LAUNCH_E_LICENSE,EACCES,I18N_MOD_LAUNCH_REASON_EPIC_OWNERSHIP);}
             }
+            if(token) {
             int rc=app_paths_mkdirs(dir,0777)&&errno!=EEXIST?-1:runtime_write_atomic(file,token,size,0600)<0?-1:0;int error=errno;
             memset(token,0,size);memory_free(token);
             if(rc||runtime_windows_path(dir,name,ovt_win,sizeof(ovt_win))){epic_session_wipe(&w->session);(void)unlink(file);return fail(r,GAME_LAUNCH_E_FAILED,rc?error:ENAMETOOLONG,NO_REASON);}
+            }
         }
         EpicLaunchParams params;epic_params(o,w,&w->session,ovt_win[0]?ovt_win:NULL,&params);
         /* R2: the sidecar's deployment id, as Legendary passes it (-epicdeploymentid); best effort, never fails the start */

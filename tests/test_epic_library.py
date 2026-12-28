@@ -123,7 +123,7 @@ def item(cat,title='T',images=(),attrs=None,**over):
 def fixture_catalog():
     full=json.loads((FIX/'catalog_ns1.json').read_text())
     return {NS1:full,NS2:{C('3'):item(C('3'),'Ubi Game',[('DieselGameBox',CDN+NS2+'/wide.jpg')],{'ThirdPartyManagedApp':'Ubisoft Connect','CanRunOffline':'false'})},
-            NS3:{C('4'):item(C('4'),'Some Mod',categories=[{'path':'mods'}])},NS5:{C('6'):item(C('6'),'EA Game',[],{'ThirdPartyManagedApp':'Origin','RequiresOwnershipToken':'true'})}}
+            NS3:{C('4'):item(C('4'),'Some Mod',categories=[{'path':'mods'}])},NS5:{C('6'):item(C('6'),'EA Game',[],{'ThirdPartyManagedApp':'Origin','OwnershipToken':'true'})}}
 
 
 class EpicLibraryTests(unittest.TestCase):
@@ -241,7 +241,7 @@ class EpicLibraryTests(unittest.TestCase):
               C('2'):item(C('2'),'EA',[('OfferImageWide',CDN+'ow.jpg'),('DieselGameBoxTall','http://cdn1.epicgames.com/x.jpg'),('DieselGameBoxTall',CDN+'a b.jpg')],{'ThirdPartyManagedApp':'The EA app'}),
               C('3'):item(C('3'),'Uplay link',[('DieselStoreFrontTall',CDN+'st.jpg'),('OfferImageTall',CDN+'ot.jpg')],{'partnerLinkType':'ubisoft'}),
               C('4'):item(C('4'),'Mod',categories=[{'path':'games'},{'path':'mods'}]),
-              C('5'):item(C('5'),'Other',[(7,CDN+'x.jpg'),('DieselGameBoxTall',7)],{'ThirdPartyManagedProvider':'Battle.net','CanRunOffline':'maybe','RequiresOwnershipToken':'True'}),
+              C('5'):item(C('5'),'Other',[(7,CDN+'x.jpg'),('DieselGameBoxTall',7)],{'ThirdPartyManagedProvider':'Battle.net','CanRunOffline':'maybe','OwnershipToken':'True'}),
               C('6'):item(C('6'),'None',[('DieselStoreFrontTall',CDN+'st6.jpg')],{'ThirdPartyManagedApp':'None','partnerLinkType':'psn','CloudSaveFolder':''}),
               C('7'):item(C('7'),'Null main',mainGameItem=None,keyImages='x',customAttributes=[],categories='mods'),
               C('8'):'not an object','../x':item('../x')}
@@ -398,18 +398,19 @@ class EpicLibraryTests(unittest.TestCase):
         self.assertEqual((c[0]['rc'],c[0]['short'],c[0]['full']),(0,'','Długi opis\n\n– A'))
         self.assertEqual((c[1]['rc'],c[1]['short'],c[1]['full']),(0,'',''))
         self.assertEqual(c[2]['rc'],2)
-        data=open(os.path.join(d,'epic-catalog.bin'),'rb').read();self.assertEqual(data[:8],b'PS5ECAT3')
+        data=open(os.path.join(d,'epic-catalog.bin'),'rb').read();self.assertEqual(data[:8],b'PS5ECAT4')
         # Loaded back from the cache: the same texts.
         out=self.harness('init',10,'page',self.file(lib),'catdir',d,'applycache','descdump')
         self.assertEqual({x[0]:x[1:] for x in out[-1]['games']},g)
-        # A format 1 file (no descriptions) is not used: the next sync fetches the catalog again.
-        open(os.path.join(d,'epic-catalog.bin'),'wb').write(b'PS5ECAT1'+data[8:])
-        out=self.harness('init',10,'page',self.file(lib),'catdir',d,'applycache','catdesc',NS1,C('1'))
-        self.assertEqual(out[-2]['applied'],0);self.assertEqual(out[-1]['rc'],1)
+        # Older formats are not used: 1 has no descriptions, up to 3 the ownership token was read under a wrong name.
+        for old in (b'1',b'2',b'3'):
+            open(os.path.join(d,'epic-catalog.bin'),'wb').write(b'PS5ECAT'+old+data[8:])
+            out=self.harness('init',10,'page',self.file(lib),'catdir',d,'applycache','catdesc',NS1,C('1'))
+            self.assertEqual(out[-2]['applied'],0);self.assertEqual(out[-1]['rc'],1)
 
     def test_catalog_cache_keeps_its_language(self):
         """2026-11-02 (docs/GAME_DESCRIPTIONS.md): the cache records the locale of its answers; another language reuses nothing
-        (the sync fetches the catalog again) and gives no description (rc 3); a format 2 file counts as pl-PL."""
+        (the sync fetches the catalog again) and gives no description (rc 3)."""
         cats={C('1'):item(C('1'),'Kinglet',description='Krótki opis',longDescription='<p>Długi</p>')}
         lib=page([rec('g1',NS1,C('1'))])
         d=tempfile.mkdtemp(dir=self.work);os.chmod(d,0o700)
@@ -420,13 +421,6 @@ class EpicLibraryTests(unittest.TestCase):
         self.assertEqual((c[0]['rc'],c[0]['short']),(0,'Krótki opis'));self.assertEqual((c[1]['rc'],c[1]['short']),(3,''))
         out=self.harness('init',10,'page',self.file(lib),'catdir',d,'locale','PL','en-US','applycache','locale','PL','pl-PL','applycache')
         self.assertEqual([x['applied'] for x in out if x['op']=='applycache'],[0,1])
-        # A format 2 file (before 2026-11-02): no locale field, always fetched with pl-PL.
-        data=open(os.path.join(d,'epic-catalog.bin'),'rb').read();n=int.from_bytes(data[16:18],'little');body=data[18+n:]
-        import zlib;v2=b'PS5ECAT2'+data[8:12]+zlib.crc32(body).to_bytes(4,'little')+body
-        open(os.path.join(d,'epic-catalog.bin'),'wb').write(v2)
-        out=self.harness('init',10,'page',self.file(lib),'catdir',d,'catlocale','locale','PL','pl-PL','catdesc',NS1,C('1'),'locale','PL','en-US','catdesc',NS1,C('1'))
-        self.assertEqual([x['locale'] for x in out if x['op']=='catlocale'],['pl-PL'])
-        c=[x for x in out if x['op']=='catdesc'];self.assertEqual([x['rc'] for x in c],[0,3])
 
     def test_catalog_description_arena_limit(self):
         n=300;cats=[{'%032x'%i:item('%032x'%i,'G%d'%i,description='s%d'%i,longDescription=('a%d '%i)*4500) for i in range(k,k+150)} for k in (0,150)]

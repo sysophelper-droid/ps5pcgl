@@ -4897,6 +4897,20 @@ class GameLaunchTests(unittest.TestCase):
         r = self.epic_launch('start', ovt='fail')
         self.assertEqual((r['start']['rc'], r['start']['error'], r['launches']), (-1, E['LICENSE'], 0), r)
 
+    def test_epic_denuvo_game_gets_the_ownership_token_without_the_catalog_flag(self):
+        """DEATHLOOP (#4, console 2026-12-28): past the protection it asked to be started by the Epic launcher, for want of -epicovt."""
+        self.runtime(version='0.2.0-ps5pcgl.45')
+        game = self.epic_game()
+        (game / 'Bin/Game.exe').write_bytes(self.exes[('denuvo', APPID)])
+        self.assertEqual(self.h('epicrecord', game, 'Bin/Game.exe', 'Content/data.pak', appid=EPIC_ID)['rc'], 0)
+        self.assertEqual(self.h('override', appid=EPIC_ID, sud=1)['rc'], 0)
+        r = self.epic_launch('start')
+        self.assertEqual((r['start']['rc'], r['ownership_calls']), (0, 1), r)
+        self.assertIn('-epicovt="Z:', self.epic_args())
+        r = self.epic_launch('start', ovt='fail')     # not asked for by the catalog: the game says so itself
+        self.assertEqual((r['start']['rc'], r['launches']), (0, 1), r)
+        self.assertNotIn('epicovt', self.epic_args())
+
     def test_epic_eos_overlay_installed_and_named_in_the_prefix_registry(self):
         # art of rally (console 2026-10-26): "Missing overlay DLL" without HKCU\Software\Epic Games\EOS OverlayPath.
         self.runtime()
