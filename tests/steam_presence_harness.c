@@ -57,11 +57,11 @@ static int run(uint32_t appid){
 static uint64_t sec(const char *v){return v?(uint64_t)strtoull(v,NULL,10)*1000u:0;}
 
 /* ---- app side ------------------------------------------------------------------------------------------ */
-static unsigned sends_app,sleeps;static int send_fail;static size_t sent_size;static const char *root_dir;static unsigned vanish_after;
+static unsigned sends_app,sleeps;static int send_fail,crash;static size_t sent_size;static const char *root_dir;static unsigned vanish_after;
 static uint64_t a_now(void *c){(void)c;return 1800000000u;}
 static void a_sleep(void *c,unsigned ms){(void)c;(void)ms;++sleeps;
     if(vanish_after&&sleeps==vanish_after){char p[1024];snprintf(p,sizeof(p),"%s/presence.run",root_dir);unlink(p);}}   /* the payload logged off */
-static int a_send(void *c,const unsigned char *elf,size_t size){(void)c;(void)elf;++sends_app;sent_size=size;if(send_fail){errno=ECONNREFUSED;return -1;}return 0;}
+static int a_send(void *c,const unsigned char *elf,size_t size){(void)c;(void)elf;++sends_app;sent_size=size;if(crash)_exit(42);if(send_fail){errno=ECONNREFUSED;return -1;}return 0;}
 static const SteamPresenceLaunchOps app={NULL,a_now,a_sleep,a_send};
 static int has(const char *dir,const char *name){char p[1024];struct stat st;snprintf(p,sizeof(p),"%s/%s",dir,name);return !stat(p,&st);}
 
@@ -121,6 +121,12 @@ int main(int argc,char **argv){
         if(running)steam_presence_alive(dir,running==1?1800000000u-10u:1800000000u-1000u);
         int seen_stop=0;int rc=steam_presence_stop(&app,dir);(void)seen_stop;
         printf("{\"rc\":%d,\"sleeps\":%u,\"stop_left\":%d,\"run_left\":%d,\"requested_now\":%d}\n",rc,sleeps,has(dir,"presence.stop"),has(dir,"presence.run"),steam_presence_stop_requested(dir));return 0;
+    }
+    crash=!strcmp(s,"crash");
+    if(crash||!strcmp(s,"unread")){
+        int step=0;
+        int rc=steam_presence_start_copy(&app,dir,220,(const unsigned char *)"elf",3,&step,123,456);
+        printf("{\"rc\":%d,\"sends\":%u,\"sleeps\":%u}\n",rc,sends_app,sleeps);return 0;
     }
     if(!strcmp(s,"cancel")){
         SteamPresenceRequest r={220,1800000000u,1800000000u};unsigned char data[STEAM_PRESENCE_REQUEST_SIZE];steam_presence_request_encode(&r,data);

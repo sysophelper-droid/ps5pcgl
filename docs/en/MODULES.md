@@ -8,7 +8,7 @@
 
 The "Tests" column lists the `tests/test_*.py` files that name the `.c` file (own `test_<module>*` first, at most 4, the rest as "+N more"); "Depends on" lists the project headers (without `.h`) pulled in with `#include "…"` (without the own header and without `third_party/`).
 
-Modules: 188.
+Modules: 189.
 
 ## Platform and core
 
@@ -65,17 +65,18 @@ Modules: 188.
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
 | [`src/steam_artwork.c`](../../src/steam_artwork.c) | Steam artwork path lookup per AppID for the active account | `steam_artwork.h` | memory_budget, steam_vdf | `test_download_manager`, `test_epic_account`, `test_epic_only_stack`, `test_game_launch` (+9 more) |
-| [`src/steam_catalog.c`](../../src/steam_catalog.c) | Steam licenses, PICS app info and playtime into the library | — | diagnostics, game_id, memory_budget, net_platform, steam_artwork, steam_native_internal, steam_vdf | `test_steam_catalog`, `test_provider_contract`, `test_steam_depot` |
+| [`src/steam_catalog.c`](../../src/steam_catalog.c) | Steam licenses, PICS app info and playtime into the library | — | diagnostics, game_id, memory_budget, net_platform, steam_artwork, steam_family, steam_native_internal, steam_vdf | `test_steam_catalog`, `test_provider_contract`, `test_steam_depot` |
 | [`src/steam_cdn.c`](../../src/steam_cdn.c) | Steam CDN client and depot chunk processing (decrypt, decompress, verify) | `steam_cdn.h` | memory_budget, net_platform, steam_crypto, steam_lzma, steam_transport, steam_zstd | `test_steam_cdn`, `test_download_manager`, `test_epic_overlay`, `test_gog_launch` (+2 more) |
 | [`src/steam_cloud.c`](../../src/steam_cloud.c) | Steam Cloud save sync (three-way merge with backups) | `steam_cloud.h` | diagnostics, i18n, memory_budget, net_platform, steam_native_internal, steam_private, steamworks_layer | `test_steam_cloud`, `test_steam_install_l2`, `test_steam_online_privacy` |
 | [`src/steam_cm.c`](../../src/steam_cm.c) | Steam CM connection: server list, WebSocket, framed requests | `steam_cm.h` | diagnostics, memory_budget, net_platform, steam_inflate | `test_steam_cm`, `test_steam_depot` |
 | [`src/steam_crypto.c`](../../src/steam_crypto.c) | Steam symmetric decrypt (AES-256 ECB IV + CBC) and Adler-32 | `steam_crypto.h` | — | `test_steam_crypto`, `test_download_manager`, `test_epic_manifest`, `test_epic_overlay` (+7 more) |
-| [`src/steam_depot.c`](../../src/steam_depot.c) | Install-time CM requests and PICS appinfo to install info | `steam_depot.h` | diagnostics, memory_budget, net_platform, steam_native_internal, steam_vdf | `test_steam_depot` |
+| [`src/steam_depot.c`](../../src/steam_depot.c) | Install-time CM requests and PICS appinfo to install info | `steam_depot.h` | diagnostics, memory_budget, net_platform, steam_family, steam_native_internal, steam_vdf | `test_steam_depot` |
+| [`src/steam_family.c`](../../src/steam_family.c) | Steam Families membership and package intersection | `steam_family.h` | diagnostics, game_id, net_platform, steam_native_internal, steam_vdf | `test_provider_contract`, `test_steam_catalog`, `test_steam_depot` |
 | [`src/steam_manifest.c`](../../src/steam_manifest.c) | Steam depot manifest v5 parser | `steam_manifest.h` | diagnostics, memory_budget, steam_crypto, steam_transport, steam_wire | `test_steam_manifest`, `test_download_manager`, `test_net_optimization`, `test_steam_install_l2` |
 | [`src/steam_native.c`](../../src/steam_native.c) | Native Steam session: QR login, CM logon, reconnect, tokens | `steam_native.h` | diagnostics, game_id, memory_budget, net_platform, qr_code, steam_artwork, steam_native_internal, steam_session_store | `test_native_adapter`, `test_network_playtime`, `test_provider_contract`, `test_steam_depot` (+3 more) |
 | [`src/steam_online_app.c`](../../src/steam_online_app.c) | Worker-owned Steam login, friends and launch | `steam_online_app.h` | app_paths, steamworks_layer | `test_steam_online`, `test_steam_online_privacy` |
 | [`src/steam_online_store.c`](../../src/steam_online_store.c) | Private opt-ins and recovery of Steam handoffs | — | app_paths, steam_online_app, steam_session_store | `test_steam_online`, `test_steam_online_privacy` |
-| [`src/steam_presence.c`](../../src/steam_presence.c) | Steam presence payload logic and its app-side start and stop | `steam_presence.h` | app_paths, game_id, presence_elf | `test_steam_presence`, `test_epic_only_stack`, `test_game_launch` |
+| [`src/steam_presence.c`](../../src/steam_presence.c) | Steam presence payload logic and its app-side start and stop | `steam_presence.h` | app_paths, game_id, presence_elf, steam_native | `test_steam_presence`, `test_epic_only_stack`, `test_game_launch`, `test_steam_session` |
 | [`src/steam_session_store.c`](../../src/steam_session_store.c) | Steam refresh token on the per-provider session store | `steam_session_store.h` | game_id, session_store | `test_native_adapter`, `test_native_session_store`, `test_provider_contract`, `test_steam_session` |
 | [`src/steam_store.c`](../../src/steam_store.c) | Public Steam store client: search and short descriptions | `steam_store.h` | game_id, gog_json, html_text, i18n, memory_budget, steam_transport | `test_steam_store`, `test_epic_only_stack`, `test_local_meta`, `test_local_only_stack` |
 | [`src/steam_vdf.c`](../../src/steam_vdf.c) | Steam VDF/KeyValues parser (app names, oslist) | `steam_vdf.h` | — | `test_cover_choice`, `test_download_manager`, `test_epic_account`, `test_epic_only_stack` (+16 more) |
@@ -192,7 +193,7 @@ Modules: 188.
 | [`src/psfwd_tile.c`](../../src/psfwd_tile.c) | PS5 Forwarder Format Home tiles per game and launcher-payload client | `psfwd_tile.h` | app_paths, diagnostics, game_id, memory_budget, runtime_prospero, tile_remover_elf | `test_psfwd_tile`, `test_psfwd_tile_removal`, `test_epic_only_stack`, `test_game_launch` (+1 more) |
 | [`src/redist_install.c`](../../src/redist_install.c) | Redistributables of install scripts installed into the prefix without their installers | `redist_install.h` | burn_bundle, memory_budget, msi_package, physx_redist, runtime_prospero, steam_vdf | `test_epic_only_stack`, `test_game_launch`, `test_msi_package` |
 | [`src/redist_pool.c`](../../src/redist_pool.c) | Shared pool of Visual C++/MFC and PhysX redistributable DLLs | `redist_pool.h` | — | `test_epic_only_stack`, `test_game_launch`, `test_runtime19_app`, `test_vc_redist` |
-| [`src/remedy_games.c`](../../src/remedy_games.c) | Per-game D3D12 cores and Northlight first settings | `remedy_games.h` | app_paths, memory_budget, runtime_prospero | `test_epic_only_stack`, `test_game_launch` |
+| [`src/remedy_games.c`](../../src/remedy_games.c) | Per-game D3D12 cores and Northlight first settings | `remedy_games.h` | app_paths, game_profile, memory_budget, runtime_prospero | `test_epic_only_stack`, `test_game_launch` |
 | [`src/runtime_fetch.c`](../../src/runtime_fetch.c) | Private Wine runtime from a GitHub release: status, pinned download, staged extract, verify, atomic install | `runtime_fetch.h` | app_paths, diagnostics, memory_budget, net_platform, runtime_pin_data, runtime_prospero | `test_runtime_fetch` |
 | [`src/runtime_launch.c`](../../src/runtime_launch.c) | Wine host via LoadExec or legacy title, launch journal and session recovery | `runtime_launch.h` | app_paths, diagnostics, game_id, lapy_client, memory_budget, psfwd_tile, runtime_prospero, steam_online_stage | `test_runtime_launch`, `test_epic_only_stack`, `test_game_launch`, `test_gog_only_stack` (+3 more) |
 | [`src/runtime_prospero.c`](../../src/runtime_prospero.c) | prospero-win integration: profile/preset generator, manifest check, prefix copy | `runtime_prospero.h` | app_paths, diagnostics, game_id, memory_budget | `test_runtime_prospero`, `test_app_update`, `test_epic_only_stack`, `test_game_fixes` (+17 more) |

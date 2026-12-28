@@ -7,8 +7,8 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parent.parent
 class Slice(C.Structure):_fields_=[('data',C.c_void_p),('size',C.c_size_t)]
-class App(C.Structure):_fields_=[('appid',C.c_uint32),('type',C.c_int),('has_time',C.c_int),('minutes',C.c_uint32),('name',C.c_char*257),('source',C.c_char*49)]
-class Snapshot(C.Structure):_fields_=[('apps',C.POINTER(App)),('count',C.c_uint32),('packages',C.c_uint32),('counts',C.c_uint32*6),('missing',C.c_uint32),('show_time',C.c_int),('time_ready',C.c_int),('time_counts',C.c_uint32*3),('sync',C.c_uint64),('time_sync',C.c_uint64),('updated',C.c_uint64)]
+class App(C.Structure):_fields_=[('appid',C.c_uint32),('type',C.c_int),('has_time',C.c_int),('minutes',C.c_uint32),('name',C.c_char*257),('source',C.c_char*49),('entitlement',C.c_uint8)]
+class Snapshot(C.Structure):_fields_=[('apps',C.POINTER(App)),('count',C.c_uint32),('packages',C.c_uint32),('counts',C.c_uint32*6),('missing',C.c_uint32),('show_time',C.c_int),('time_ready',C.c_int),('time_counts',C.c_uint32*3),('sync',C.c_uint64),('time_sync',C.c_uint64),('updated',C.c_uint64),('family_unavailable',C.c_int),('family_allowed_count',C.c_uint32),('family_allowed',C.POINTER(C.c_uint32))]
 class Stats(C.Structure):_fields_=[('current',C.c_uint64),('peak',C.c_uint64),('allocations',C.c_uint64),('rejections',C.c_uint64)]
 def var(n):
  out=bytearray()
@@ -21,6 +21,14 @@ def b(f,s):
 def kv(pkg,ids):return struct.pack('<I',1)+b'\0'+str(pkg).encode()+b'\0\0appids\0'+b''.join(b'\x02'+str(i).encode()+b'\0'+struct.pack('<I',x) for i,x in enumerate(ids))+b'\x08\x08\x08'
 def appinfo(id,name='Test game',type='game',extra=''):return f'"appinfo" {{ "appid" "{id}" "common" {{ "name" "{name}" "type" "{type}" {extra} }} }}\0'.encode()
 def kv_billing(pkg,ids,billing):return struct.pack('<I',1)+b'\0'+str(pkg).encode()+b'\0\x02billingtype\0'+struct.pack('<I',billing)+b'\0appids\0'+b''.join(b'\x02'+str(i).encode()+b'\0'+struct.pack('<I',x) for i,x in enumerate(ids))+b'\x08\x08\x08'
+PLAYER=76561198000000001
+def fixed(f,n):return var(f*8+1)+struct.pack('<Q',n)
+def group(*members):return v(1,556677)+b(8,b''.join(b(2,fixed(1,m)) for m in members))
+def shared(id,owner=PLAYER+1,reason=0,kind=1,extra=b''):
+ return b(1,v(1,id)+fixed(2,owner)+b(6,'Łódź')+v(10,reason)+v(14,kind)+extra)
+def family_requests(t,apps,roster=None,**kwargs):
+ t.enqueue(151,v(1,PLAYER)+v(2,1),group(PLAYER,PLAYER+1,PLAYER+2) if roster is None else roster,method='FamilyGroups.GetFamilyGroupForUser#1')
+ if apps is not None:t.enqueue(151,fixed(1,556677)+v(2,0)+v(3,1)+v(7,1)+fixed(8,PLAYER),apps,method='FamilyGroups.GetSharedLibraryApps#1',**kwargs)
 OWNED_REQUEST=v(1,76561198000000001)+v(2,0)+v(3,1)+v(5,0)+v(6,1)   # steamid, no appinfo, played free games, no free sub, skip unvetted
 BREAKDOWN=len(open(Path(__file__).resolve().parent.parent/'src/diagnostics.h').read().split('typedef enum {',1)[1].split('} diag_event',1)[0].split('DIAG_CATALOG_BREAKDOWN',1)[0].split('DIAG_'))-1
 class Breakdown(C.Structure):_fields_=[('types',C.c_uint32*6),('sub0_only',C.c_uint32*3),('free_games',C.c_uint32),('free_only_games',C.c_uint32),('packages',C.c_uint32*3),('licenses',C.c_uint32*4),('os',C.c_uint32*3),('variant_a',C.c_uint32)]
@@ -30,7 +38,7 @@ class SteamCatalogTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
   cls.tmp=tempfile.TemporaryDirectory();out=Path(cls.tmp.name)/'catalog.dylib'
-  subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-dynamiclib','-I',str(ROOT/'src'),*[str(ROOT/p) for p in ['tests/steam_catalog_fake.c','src/steam_catalog.c','src/steam_vdf.c','src/steam_wire.c','src/steam_artwork.c','src/memory_budget.c']],'-o',str(out)],check=True)
+  subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-dynamiclib','-I',str(ROOT/'src'),*[str(ROOT/p) for p in ['tests/steam_catalog_fake.c','src/steam_catalog.c','src/steam_family.c','src/steam_vdf.c','src/steam_wire.c','src/steam_artwork.c','src/memory_budget.c']],'-o',str(out)],check=True)
   cls.lib=C.CDLL(str(out));l=cls.lib;l.test_session.restype=C.c_void_p;l.test_licenses.argtypes=[C.POINTER(C.c_uint32),C.POINTER(C.c_uint64),C.c_size_t];l.test_enqueue.argtypes=[C.c_uint,C.c_void_p,C.c_size_t,C.c_char_p,C.c_void_p,C.c_size_t,C.c_int,C.c_int,C.c_int,C.c_int];l.steam_native_catalog.argtypes=[C.c_void_p,C.POINTER(Snapshot)];l.test_release.argtypes=[C.POINTER(Snapshot)];l.memory_stats.argtypes=[C.POINTER(Stats)];l.steam_vdf_app.argtypes=[Slice,C.POINTER(App),C.c_void_p];l.steam_kv_package.argtypes=[Slice,C.c_uint32,C.POINTER(C.c_uint32),C.c_size_t,C.POINTER(C.c_size_t)];l.steam_artwork_lookup.argtypes=[C.c_char_p,C.c_uint32,C.c_void_p]
  @classmethod
  def tearDownClass(cls):cls.lib.test_reset();cls.tmp.cleanup()
@@ -49,6 +57,104 @@ class SteamCatalogTests(unittest.TestCase):
   reply=b'' if ids is None else (v(1,len(ids) if count is None else count)+b''.join(b(2,v(1,i)+v(4,5)) for i in ids))
   self.enqueue(151,OWNED_REQUEST,reply,result=result if result is not None else 1 if ids is not None else 2,rc=rc,method='Player.GetOwnedGames#1')
  def run_catalog(self):return self.lib.steam_native_catalog(self.lib.test_session(),C.byref(self.s))
+ def family_setup(self,foreign=True):
+  self.lib.test_reset();self.licenses();self.package();self.tokens();self.metadata()
+  self.times(b(1,v(1,15)+v(4,17)),owned=[20,40])
+  self.lib.test_foreign.argtypes=[C.c_uint32,C.c_uint32,C.c_uint64]
+  if foreign:self.lib.test_foreign(PLAYER+1,11,4321)
+ def test_family_intersection_own_wins_exclusions_and_unknown_reasons(self):
+  self.family_setup();self.lib.test_foreign(PLAYER+2,11,9876)
+  family_requests(self,b''.join([shared(15),shared(20),shared(17,reason=3),shared(18,reason=999),shared(19,kind=4),
+                                 shared(21,reason=1),shared(44,kind=32),shared(45,owner=PLAYER+2),shared(46,owner=PLAYER),
+                                 b(1,v(1,50)+b(2,struct.pack('<Q',PLAYER+1))+v(13,999)),shared(51,reason=4)]))
+  for key,ids in [(4321,[15,17,18,19,20,21,44,45,46,50,51,52]),(9876,[20])]:
+   self.enqueue(8903,product([11],True,[key]),b(3,v(1,11)+b(5,kv_billing(11,ids,1))))
+  self.assertEqual(self.run_catalog(),0);self.assertEqual(self.lib.test_remaining(),0)
+  rows=self.s.apps[:self.s.count]
+  self.assertEqual([(a.appid,a.entitlement,a.minutes) for a in rows],[(15,3,17),(20,0,0),(30,0,0),(40,0,0),(50,3,0)])
+  self.assertEqual(rows[0].name.decode(),'Łódź');self.assertEqual(rows[1].name.decode(),'Ładna Gra')
+  self.assertEqual((self.s.packages,self.s.counts[0],self.s.counts[1],self.s.missing),(1,4,1,1))
+  d=self.breakdown();self.assertEqual([d[i] for i in [31,70,71,72,73,74,75,76,77,79]],[2,0,11,5,2,2,2,5,1,1])
+  self.assertFalse(any(x in [556677,4321,9876,PLAYER,PLAYER+1,PLAYER&0xffffffff] for event in self.diag() for x in event))
+ def test_personal_sub_zero_free_demo_tool_and_other_stay_personal(self):
+  self.lib.test_foreign.argtypes=[C.c_uint32,C.c_uint32,C.c_uint64]
+  self.licenses([0,10],[0,123]);self.lib.test_foreign(PLAYER+1,11,4321)
+  self.enqueue(8903,product([0,10],True,[0,123]),b(3,v(1,0)+b(5,kv(0,[20,21,22])))+b(3,v(1,10)+b(5,kv_billing(10,[23],12))))
+  ids=[20,21,22,23];self.tokens(ids);self.metadata(ids,['App']*4,['game','tool','demo','game'])
+  self.times(b'',owned=[]);family_requests(self,b''.join(map(shared,ids)))
+  self.enqueue(8903,product([11],True,[4321]),b(3,v(1,11)+b(5,kv(11,ids))))
+  self.assertEqual(self.run_catalog(),0)
+  self.assertEqual([(a.appid,a.type,a.entitlement) for a in self.s.apps[:self.s.count]],[(20,4,0),(21,2,0),(22,3,0),(23,0,0)])
+  self.assertEqual((self.breakdown()[74],self.lib.test_remaining()),(4,0))
+ def test_slow_family_and_bounded_timeout(self):
+  for delay in [5000,20001]:
+   self.family_setup()
+   self.enqueue(151,v(1,PLAYER)+v(2,1),group(PLAYER,PLAYER+1),method='FamilyGroups.GetFamilyGroupForUser#1')
+   self.lib.test_delay(2000)
+   self.enqueue(151,fixed(1,556677)+v(2,0)+v(3,1)+v(7,1)+fixed(8,PLAYER),shared(15),method='FamilyGroups.GetSharedLibraryApps#1')
+   self.lib.test_delay(delay)
+   if delay==5000:
+    self.enqueue(8903,product([11],True,[4321]),b(3,v(1,11)+b(5,kv(11,[15]))))
+    self.lib.test_delay(5000)
+   self.assertEqual(self.run_catalog(),0)
+   limits=[10000,20000]+([15000] if delay==5000 else [])
+   self.assertEqual([self.lib.test_limit(i) for i in range(len(limits),0,-1)],limits)
+   self.assertEqual([a.appid for a in self.s.apps[:self.s.count]],([15] if delay==5000 else [])+[20,30,40])
+   self.assertEqual((self.s.family_unavailable,self.lib.test_interrupts()),(0,0) if delay==5000 else (1,1))
+   self.lib.test_release(C.byref(self.s))
+ def test_family_deadline_includes_group_apps_and_all_packages(self):
+  self.family_setup()
+  for i in range(12,204):self.lib.test_foreign(PLAYER+1,i,4321)
+  family_requests(self,shared(15));self.lib.test_delay(18000)
+  for start in range(11,204,64):
+   ids=list(range(start,min(204,start+64)))
+   self.enqueue(8903,product(ids,True,[4321]*len(ids)),b''.join(v(4,i) for i in ids));self.lib.test_delay(14000)
+  self.assertEqual(self.run_catalog(),0)
+  self.assertEqual((self.s.count,self.s.family_unavailable,self.lib.test_interrupts()),(3,1,1))
+  self.assertTrue(13900<self.lib.test_limit(2)<14000)
+  self.assertEqual(self.lib.test_remaining(),1)
+ def test_family_cancellation_stops_before_pics(self):
+  self.family_setup();family_requests(self,shared(15),mutation=2)
+  self.enqueue(8903,product([11],True,[4321]),v(4,11))
+  self.assertEqual((self.run_catalog(),self.lib.test_remaining()),(-2,1))
+ def test_family_odd_apps_and_packages_do_not_grant_or_poison_neighbours(self):
+  self.family_setup()
+  for i in range(12,16):self.lib.test_foreign(PLAYER+1,i,4321)
+  odd=[shared(1)*2,shared(2,extra=v(10,0)),shared(3,extra=fixed(2,PLAYER+1)),shared(4,extra=b(2,b'bad')),
+       b(1,v(1,5)+v(2,PLAYER+1)),b(1,v(1,0)),shared(6,owner=PLAYER+8),b(1,v(1,7)),shared(8)+shared(8,reason=3)]
+  family_requests(self,fixed(2,PLAYER+8)+b''.join(odd)+shared(15)+shared(16))
+  reply=v(4,11)+b(3,v(1,12)+v(3,1))+b(3,v(1,13)+b(5,kv(13,[16])[:-1]))+b(3,v(1,14))+b(3,v(1,15)+b(5,kv(15,range(1,16))))
+  self.enqueue(8903,product(range(11,16),True,[4321]*5),reply)
+  self.assertEqual(self.run_catalog(),0)
+  self.assertEqual([a.appid for a in self.s.apps[:self.s.count]],[15,20,30,40])
+  self.assertEqual([self.breakdown()[i] for i in [70,77,81,82]],[0,1,11,4])
+ def test_family_definitive_empty_no_family_or_no_licences(self):
+  for apps,roster,foreign,status in [(b'',None,True,0),(shared(15),None,False,2),(None,v(2,1),True,1),(shared(15,reason=77),None,True,0)]:
+   self.family_setup(foreign);family_requests(self,apps,roster)
+   self.assertEqual(self.run_catalog(),0);self.assertEqual((self.s.count,self.s.family_unavailable,self.breakdown()[70]),(3,0,status))
+   self.lib.test_release(C.byref(self.s))
+ def test_family_group_and_app_failures_retain_cache_and_complete_personal_catalog(self):
+  for apps,roster,options in [(None,b'',{}),(None,v(1,3)+v(2,1),{}),(None,group(*range(PLAYER,PLAYER+7)),{}),
+      (None,group(PLAYER,PLAYER),{}),(None,group(PLAYER+1),{}),(None,bytes([8,128]),{}),(None,b'X'*65537,{}),
+      (b'',None,dict(rc=-5)),(b'',None,dict(result=15)),(shared(1)[:-1],None,{}),(b(1,v(1,9)+bytes([16,128])),None,{}),
+      (b''.join(shared(i+1) for i in range(20001)),None,{}),(b'X'*(8*1024*1024+1),None,{})]:
+   self.family_setup();family_requests(self,apps,roster,**options)
+   self.assertEqual(self.run_catalog(),0);self.assertEqual((self.s.family_unavailable,self.s.count,self.s.apps[0].appid),(1,3,20))
+   self.assertIn(self.breakdown()[70],(4,5,6));self.lib.test_release(C.byref(self.s))
+ def test_family_package_errors_and_free_billing_are_isolated(self):
+  for data,unavailable in [(kv(11,[15])[:-4],0),(kv_billing(11,[15],12),0),(kv_billing(11,[15],0),0),(kv(11,[17]),0)]:
+   self.family_setup();family_requests(self,shared(15))
+   self.enqueue(8903,product([11],True,[4321]),b(3,v(1,11)+b(5,data)))
+   self.assertEqual(self.run_catalog(),0);self.assertEqual((self.s.count,self.s.family_unavailable),(3,unavailable))
+   self.lib.test_release(C.byref(self.s))
+ def test_failed_package_scan_cannot_restore_an_explicit_exclusion(self):
+  self.family_setup();family_requests(self,shared(15)+shared(18,reason=6))
+  self.enqueue(8903,product([11],True,[4321]),b'',rc=-5)
+  self.assertEqual(self.run_catalog(),0);self.assertEqual(self.s.family_unavailable,1)
+  self.assertEqual(self.s.family_allowed[:self.s.family_allowed_count],[15])
+ def test_family_generation_change_cancels_and_does_not_publish_mixed_data(self):
+  self.family_setup();family_requests(self,shared(15),mutation=1)
+  self.assertLess(self.run_catalog(),0);self.assertFalse(self.s.apps)
  def test_complete_catalog_exact_requests_utf8_explicit_zero_missing_and_owner_bound_artwork(self):
   self.licenses();self.package(ids=(40,20,30,20));self.tokens();self.metadata();self.times();self.assertEqual(self.run_catalog(),0);self.assertEqual(self.lib.test_remaining(),0);s=self.s
   self.assertEqual((s.count,s.packages,list(s.counts),s.missing),(3,1,[2,1,0,0,0,0],0));self.assertEqual(list(s.time_counts),[2,1,1]);self.assertEqual([(s.apps[i].appid,s.apps[i].has_time,s.apps[i].minutes) for i in range(3)],[(20,1,0),(30,1,109),(40,0,0)]);self.assertEqual(s.apps[0].name.decode(),'Ładna Gra');self.assertGreater(s.sync,0);self.assertEqual(s.sync,s.updated);self.assertEqual(s.time_sync,s.sync)
@@ -173,7 +279,7 @@ class SteamCatalogTests(unittest.TestCase):
  def assert_no_identifiers(self):
   ids=set(self.GAMES)|{self.DEMO,300,400,999,7001,123,456,76561198000000001&0x7fffffff}
   for ev,r,e in self.diag():
-   if ev==BREAKDOWN:self.assertIn(r,{1,2,3,4,5,6,10,11,12,20,21,22,23,24,30,31,32,33,40,41,42,50,*range(60,69)});self.assertNotIn(e,ids);self.assertLessEqual(e,20000)
+   if ev==BREAKDOWN:self.assertIn(r,{1,2,3,4,5,6,10,11,12,20,21,22,23,24,30,31,32,33,40,41,42,50,*range(60,69),*range(70,84)});self.assertNotIn(e,ids);self.assertLessEqual(e,20000)
  def test_breakdown_counts_types_free_sub_billing_licenses_and_oslist(self):
   self.synthetic();d=self.breakdown()
   self.assertEqual([d[c] for c in (1,2,3,4,5,6)],[51,1,1,1,0,0])           # raw PICS types: game, dlc, tool, demo, other, unknown

@@ -417,6 +417,82 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual([e[0] for e in self.find(out, 'table')['entries']], [20])
         self.assertNotEqual(self.find(out, 'table')['entries'][0][3], 0)
 
+    def test_personal_cached_and_unlisted_use_no_family_worker_even_on_timeout(self):
+        apps=self.game20()+[(99,1,'Tool',[(self.v1,0,'-','')])]
+        cfg=self.config('personal.txt',apps,[],['fail access 100 -5 0','fail appinfo 1 -5 0','dlclist 99 40'])
+        out=self.run_dm(cfg,'start','login','access:20','appinfo:20','access:99','appinfo:99','dlc:99','calls','end')
+        self.assertEqual(self.find(out,'appinfo')['rc'],-5)
+        self.assertEqual(self.find(out,'appinfo',1)['rc'],0)
+        self.assertEqual(self.find(out,'dlc')['dlc'],[40])
+        self.assertEqual([x['rc'] for x in out if x['cmd']=='access'],[0,0])
+        self.assertEqual(self.find(out,'calls')['access'],0)
+        out=self.run_dm(cfg,'start','signin','access:20','access:99','calls','end')
+        self.assertEqual([(x['live'],x['rc'],x['family']) for x in out if x['cmd']=='access'],[(-2,0,0),(-1,0,0)])
+        self.assertEqual(self.find(out,'calls')['access'],0)
+
+    def test_cached_family_routes_play_install_dlc_update_and_repair_to_confirmation(self):
+        env={'DM_FAKE_FAMILY':'1'}
+        cfg=self.config('family.txt',self.game20(),[],['dlclist 20 40,41','deny 201'])
+        self.run_dm(cfg,'start','login','end',env=env)
+        out=self.run_dm(cfg,'start','signin','access:20','appinfo:20','dlc:20','access:20','install:20:1','wait:20:5:10000','calls','end',env=env)
+        self.assertEqual([(x['live'],x['rc'],x['copy']) for x in out if x['cmd']=='access'],[(-2,0,1)]*2)
+        self.assertEqual(self.find(out,'dlc')['dlc'],[41])
+        self.assertEqual(self.find(out,'calls')['key'],1) # terminal simulated key refusal before any CDN
+        self.assertEqual(self.find(out,'wait')['error'],ERR['NOT_OWNED'])
+        env['DM_FAKE_LOST']='1'
+        for op in ['update','verify']:
+            out=self.run_dm(cfg,'seedinstall:20:201:1100','start','signin','access:20','dlc:20',op+':20','wait:20:5:10000','calls','end',env=env)
+            self.assertEqual((self.find(out,'access')['rc'],self.find(out,'dlc')['rc']),(-20,-20))
+            self.assertEqual(self.find(out,'wait')['error'],23)
+            self.assertEqual(self.find(out,'calls')['key'],0)
+
+    def test_unconfirmed_cached_family_install_stops_after_one_check(self):
+        env={'DM_FAKE_FAMILY':'1'}
+        cfg=self.config('unknown.txt',self.game20(),[],['fail access 10 -22 0'])
+        self.run_dm(cfg,'start','login','end',env=env)
+        out=self.run_dm(cfg,'start','signin','install:20:1','wait:20:5:5000','sleep:300','calls','end',env=env)
+        self.assertEqual(self.find(out,'wait')['error'],24)
+        self.assertEqual((self.find(out,'calls')['access'],self.find(out,'calls')['key']),(1,0))
+
+    def test_family_copy_selects_only_its_dlc_and_revocation_stops_planning(self):
+        apps = self.game20()
+        apps[0][3].append((self.dlc401, 41, '-', ''))
+        config = self.config('family.txt', apps, [], ['dlclist 20 40,41,42', 'ownsapp 42'])
+        env = {'DM_FAKE_FAMILY': '1'}
+        out = self.run_dm(config, 'start', 'login', 'appinfo:20', 'dlc:20', 'end', env=env)
+        self.assertEqual(self.find(out, 'appinfo')['dlc'], [[40, 0], [41, 1]])
+        self.assertEqual(self.find(out, 'dlc')['dlc'], [41])
+        env['DM_FAKE_LOST'] = '1'
+        out = self.run_dm(config, 'start', 'signin', 'appinfo:20', 'install:20:1', 'wait:20:5:10000', 'calls', 'end', env=env)
+        self.assertEqual(self.find(out, 'appinfo')['rc'], -20)
+        self.assertEqual(self.find(out, 'wait')['error'], 23)
+        self.assertEqual(self.find(out, 'calls')['key'], 0)
+
+    def test_family_install_update_verify_loss_and_uninstall(self):
+        c = self.cdn(self.v1, self.v2, self.dlc401)
+        env = {'DM_FAKE_FAMILY':'1'}
+        for version,cmd in [(self.v1,'install:20:1'),(self.v2,'update:20')]:
+            apps = self.game20(version)
+            apps[0][3][1] = (self.dlc401,41,'-','')
+            cfg = self.config('copy.txt',apps,[c.port])
+            out = self.run_dm(cfg,'start','login',cmd,'wait:20:4:60000','end',env=env)
+            self.assertEqual(self.find(out,'wait')['state'],DONE)
+            self.assertEqual((self.game_dir()/'dlc/content.pak').read_bytes(),self.dlc)
+        exe = self.game_dir() / 'game.exe'
+        exe.write_bytes(b'broken')
+        out = self.run_dm(cfg,'start','login','verify:20','wait:20:4:60000','end',env=env)
+        self.assertEqual(exe.read_bytes(),self.exe_v2)
+        save = self.work/'prospero'/'slot'
+        save.write_bytes(b'save')
+        env['DM_FAKE_LOST']='1'
+        out = self.run_dm(cfg,'start','login','appinfo:20','end',env=env)
+        self.assertEqual(self.find(out,'appinfo')['rc'],-20)
+        self.assertEqual(exe.read_bytes(),self.exe_v2)
+        out = self.run_dm(cfg,'start','uninstall:20','wait:20:4:60000','end',env=env)
+        self.assertEqual(self.find(out,'wait')['state'],DONE)
+        self.assertFalse(exe.exists())
+        self.assertEqual(save.read_bytes(),b'save')
+
     def test_wave4_owned_dlc_list_includes_dlc_without_depots(self):
         c = self.cdn(self.v1, self.dlc401)
         cfg = self.config('c.txt', self.game20(), [c.port], ['dlclist 20 40, 41,99,40,abc,30'])

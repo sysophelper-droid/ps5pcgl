@@ -78,8 +78,8 @@ typedef struct {
      * unfinished queue operation of this game, 3 its drive is unavailable. */
     int (*locate)(void *context,uint32_t appid,char *game_dir,size_t capacity);
     /* Licence from the signed-in account's catalog synchronized in this session:
-     * 1 owned, 0 not owned, -1 unknown, -2 only a saved catalog of an earlier
-     * session lists it (not proof of a current licence: the launch stops). */
+     * 1 personal, 2 shared, 0 absent, -1 unknown, -2 saved or retained.
+     * Shared rows are rechecked through steam_access. */
     int (*owns)(void *context,uint32_t appid);
     /* SteamID64 of the signed-in account, 0 none. */
     uint64_t (*steamid)(void *context);
@@ -132,7 +132,9 @@ typedef struct {
     /* Steam presence payload (optional, docs/PLAYTIME.md section 2): called right before runtime_launch_start of a Steam
      * game when steamid() names a signed-in account; appid 0 = the launch was refused, drop the request. 0 started,
      * -1 failed (never blocks the launch: runtime.failed 854 only). game_launch_presence_native on the console. */
-    int (*presence)(void *context,uint32_t appid);
+    int (*presence)(void *context,uint32_t appid,uint32_t player,uint32_t owner);
+    /* Revalidate shared access on the CM worker, also immediately before handoff. */
+    int (*steam_access)(void *,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel);
     /* Optional (worker, blocking; download_app_languages): languages listed by a Steam game's appinfo
      * (common/languages, supported_languages) as a steamworks_language_bit mask, 0 = no list. 0 ok, otherwise
      * unavailable (the language depots and the stored list of the last online start decide). */
@@ -190,6 +192,7 @@ typedef struct {
     unsigned steamworks_dlls;            /* steam_api DLLs handled by the layer */
     uint8_t steam_client;                /* 1: gbe steamclient mode (the game's own steam_api kept) */
     uint8_t steam_client_fallback;       /* steamclient wanted, the runtime bundle lacks it: library mode used */
+    uint32_t steam_player;               /* preflight binding only, never persisted */
     uint8_t licence_cached;              /* Steam: licence from the library saved by an earlier session (offline / not refreshed) */
     uint8_t appinfo_cached;              /* Steam: launch data from the game's .ps5steam/appinfo.bin (Steam unreachable) */
     uint8_t epic_offline;                /* Epic: started without the account's login words (no Epic session) */
@@ -249,8 +252,8 @@ int game_launch_reset_windows(uint32_t appid);
 /* Console GameLaunchOps.presence: presence.req in the /data private root + the embedded presence payload to elfldr
  * (steam_presence_start; no /data root or no embedded payload: -1). game_launch_presence_stop: the app is back
  * (start-up): a running payload reports "not playing", logs off and exits (steam_presence_stop). */
-int game_launch_presence_native(void *context,uint32_t appid);
-void game_launch_presence_stop(void);
+int game_launch_presence_native(void *context,uint32_t appid,uint32_t player,uint32_t owner);
+int game_launch_presence_stop(void); /* 1: the payload saw playing_blocked */
 #if PS5PCGL_STEAM_ONLINE
 void game_launch_abandon(const GameLaunchOps *,uint32_t);
 #endif

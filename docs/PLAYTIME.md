@@ -20,6 +20,10 @@ W trakcie gry nie istnieje więc proces aplikacji z połączeniem CM ani HTTP. W
 
 ## 2. Steam
 
+W przypadku [Rodziny Steam](STEAM_FAMILY.md) w 1.5.1 jednorazowe żądanie `PSPRES2` ma 40 bajtów. Dodatkowe pola wiążą gracza i właściciela egzemplarza. Tylko ten drugi trafia do pola 12 (`owner_id`) zgłoszenia gry. Własne egzemplarze zachowują poniższy format. Przy własnej grze w emulacji offline blokada sesji wpływa na raportowanie czasu. Przy grze rodziny lub w Steam Online zatrzymuje start.
+
+Przy egzemplarzu rodziny aplikacja czeka do 2 s, aż payload otworzy plik żądania i usunie go z katalogu. Gdy nikt nie odbierze żądania, aplikacja je usuwa i uruchamia grę bez zgłaszania obecności. Awaria przed odbiorem może pozostawić żądanie lub plik tymczasowy do kolejnego startu. Aplikacja usuwa oba przy starcie nawet bez dziennika uruchomienia. Raport problemu nie odczytuje tych plików.
+
 ### Co jest gotowe (host)
 
 - `steam_native_games_played(SteamNative*, appid)` (`src/steam_native.c`): `CMsgClientGamesPlayed` przez

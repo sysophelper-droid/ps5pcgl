@@ -7,6 +7,7 @@
  * Diagnostics (depot.stage / depot.failed) codes: docs/STEAM_DEPOTS.md. */
 #include "steam_depot.h"
 #include "steam_native_internal.h"
+#include "steam_family.h"
 #include "steam_vdf.h"
 #include "memory_budget.h"
 #include "diagnostics.h"
@@ -355,10 +356,39 @@ int steam_native_owns_depot(SteamNative *s,uint32_t depot_id){
     return lo<s->owned_depot_count&&s->owned_depots[lo]==depot_id;
 }
 
-int steam_native_owns_app(SteamNative *s,uint32_t appid){
+int steam_native_personal_app(SteamNative *s,uint32_t appid){
     if(!appid)return STEAM_IO_PROTOCOL;int rc=steam_native_ready(s);if(!rc)rc=owned_depots(s);if(rc)return rc;
     size_t lo=0,hi=s->owned_pkg_app_count;while(lo<hi){size_t mid=lo+(hi-lo)/2;if(s->owned_pkg_apps[mid]<appid)lo=mid+1;else hi=mid;}
     return lo<s->owned_pkg_app_count&&s->owned_pkg_apps[lo]==appid;
+}
+
+int steam_native_owns_app(SteamNative *s,uint32_t appid){
+    int own=steam_native_personal_app(s,appid);if(own)return own;
+    int rc=steam_family_refresh(s);return rc?rc:steam_family_owner(s,appid)!=0;
+}
+int steam_native_access(SteamNative *s,uint32_t appid,int family,int playing,uint32_t *owner){
+    *owner=0;
+    if(family<=0)return 0; /* The ordinary path needs neither a licence rescan nor a free play session. */
+    /* A confirmed grant already excludes personal packages of this generation. */
+    if(!steam_family_owner(s,appid)){
+        int own=steam_native_personal_app(s,appid);
+        if(own<0)return STEAM_ACCESS_UNKNOWN;
+        if(own)return 0; /* acquired since the saved catalog */
+        if(playing&&s->playing_blocked)return STEAM_ACCESS_BLOCKED;
+        if(steam_family_refresh(s))return STEAM_ACCESS_UNKNOWN;
+    }
+    if(playing&&s->playing_blocked)return STEAM_ACCESS_BLOCKED;
+    *owner=steam_family_owner(s,appid);
+    return *owner?0:STEAM_ACCESS_LOST;
+}
+int steam_native_copy_content(SteamNative *s,uint32_t appid,uint32_t dlc,uint32_t depot){
+    uint32_t owner=steam_family_owner(s,appid);if(!owner)return 0;
+    const SteamFamily *f=&s->family;unsigned mask=0;
+    for(unsigned i=0;i<STEAM_FAMILY_MEMBERS;++i)if(f->owners[i]==owner)mask=1u<<i;
+    const FamilyGrant *d=steam_family_find(f->depots,f->depot_count,depot);
+    if(!dlc)return d&&(d->owners&mask);
+    const FamilyGrant *a=steam_family_find(f->apps,f->count,dlc);
+    return a&&a->dlc&&(a->owners&mask)&&((a->licensed&mask)||(d&&(d->owners&mask)));
 }
 
 int steam_native_depot_key(SteamNative *s,uint32_t appid,uint32_t depot_id,unsigned char key[32],int *eresult){

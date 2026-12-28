@@ -800,7 +800,11 @@ static int gl_locate(void *context, uint32_t appid, char *dir, size_t capacity)
     if (!storage_target_listable(t)) return 3;
     return install_game_dir(t->games, appid, dir, capacity) ? 1 : 0;
 }
-static int gl_owns(void *context, uint32_t appid) { NetOps *o = context; return network_owns_app_live(o->network, appid); }
+static int gl_owns(void *context, uint32_t appid)
+{
+    NetOps *o = context;
+    return network_owns_app_live(o->network, appid);
+}
 static uint64_t gl_steamid(void *context)
 {
     NetOps *o = context;
@@ -817,6 +821,11 @@ static uint64_t gl_steamid(void *context)
     memset(st, 0, sizeof(*st));
     memory_free(st);
     return id;
+}
+static int gl_access(void *context,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel)
+{
+    NetOps *o=context;
+    return o->downloads?download_steam_access(o->downloads,appid,player,owner,family,cancel?cancel:&o->cancel):STEAM_ACCESS_UNKNOWN;
 }
 static int gl_app_info(void *context, uint32_t appid, SteamAppInstallInfo *info, uint8_t owned[STEAM_APPINFO_DEPOTS], atomic_int *cancel)
 {
@@ -909,7 +918,7 @@ static int gl_cloud_folders(void *context, uint32_t appid, uint64_t steamid, con
 #if PS5PCGL_STEAM_ONLINE
 static int online_call(void *context,uint64_t owner,int (*fn)(void *,SteamNative *),void *arg,atomic_int *cancel)
 {
-    NetOps *o=context;NetworkNativeCall call={.run=fn,.context=arg};
+    NetOps *o=context;NetworkNativeCall call={.run=fn,.context=arg,.interruptible=1};
     snprintf(call.owner,sizeof(call.owner),"%llu",(unsigned long long)owner);
     int rc=network_native_call(o->network,&call,cancel);
     net_wipe(&call,sizeof(call));
@@ -951,6 +960,7 @@ static void gl_ops(NetOps *o, GameLaunchOps *ops)
     ops->context = o; ops->locate = gl_locate; ops->owns = gl_owns; ops->steamid = gl_steamid; ops->app_info = gl_app_info;
     ops->name = gl_name; ops->installed = gl_installed; ops->progress = gl_progress; ops->owned_dlc = gl_owned_dlc;
     ops->backend = runtime_launch_native_backend();
+    ops->steam_access = gl_access;
     ops->presence = game_launch_presence_native;   /* Steam presence payload (docs/PLAYTIME.md section 2) */
     ops->app_languages = gl_app_languages;         /* "Język gry": the game's languages from its appinfo */
     ops->cloud_folders = gl_cloud_folders;         /* L2: save folders before the start (docs/STEAM_INSTALL_L2.md) */
@@ -1136,7 +1146,7 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     memset(&journal, 0, sizeof(journal));
     memset(&report, 0, sizeof(report));
     /* Back after a game: a running Steam presence payload reports "not playing" and logs off before our session. */
-    game_launch_presence_stop();
+    int blocked = game_launch_presence_stop();
     int rc = runtime_launch_recover(runtime_launch_native_backend(), return_set ? &return_args : NULL, &journal, &report);
     if (rc) return rc;
     /* 1.4.5: the memory fix question (Wine 1260's refusal soon after the start), before the finish rewrites the log */
@@ -1146,6 +1156,7 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     static const uint8_t outcomes[RUNTIME_OUTCOME_COUNT] = {UI_OUTCOME_UNKNOWN, UI_OUTCOME_CLEAN, UI_OUTCOME_CRASH,
         UI_OUTCOME_NO_FRAME, UI_OUTCOME_CLOSE_TIMEOUT, UI_OUTCOME_START_FAILED, UI_OUTCOME_NO_LOG};
     memset(out, 0, sizeof(*out));
+    out->playing_blocked = blocked && GAME_ID_IS_STEAM(journal.appid);
     out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
     out->session_changes = changes;
     out->online_start_stage=report.found?report.online_start_stage:0;

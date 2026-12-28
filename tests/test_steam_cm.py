@@ -23,6 +23,19 @@ class CMTests(unittest.TestCase):
  def queue(self,data):self.lib.cm_fake_queue(data,len(data))
  def test_legacy_binary_notifications_in_compressed_multi_do_not_block_protobuf_job(self):
   header=bytes([89])+struct.pack('<Q',2);self.queue(multi([legacy(782,b'\0'*4),packet(850,b'\0'*8),packet(8906,b(3,v(1,20)+v(2,123)),header)]));reply=Slice();result=C.c_int();self.assertEqual(self.lib.steam_cm_request(self.cm,8905,Slice(None,0),None,100,C.byref(reply),C.byref(result)),0);self.assertEqual(C.string_at(reply.data,reply.size),b(3,v(1,20)+v(2,123)))
+ def test_family_timeout_discards_stream_and_new_cm_accepts_jobs(self):
+  l=self.lib;l.steam_cm_broken.argtypes=[C.c_void_p]
+  def request():return l.steam_cm_request(self.cm,151,Slice(None,0),b'FamilyGroups.GetFamilyGroupForUser#1',10000,C.byref(Slice()),C.byref(C.c_int()))
+  self.assertEqual(request(),-5);self.assertEqual(l.steam_cm_broken(self.cm),1)
+  l.steam_cm_destroy(self.cm)
+  self.cm=l.steam_cm_create(C.byref(self.cancel),None,None)
+  self.assertEqual(l.steam_cm_connect(self.cm),0)
+  self.queue(packet(147,v(2,1),bytes([89])+struct.pack('<Q',2)+v(13,1)))
+  self.assertEqual(request(),0);self.assertEqual(l.steam_cm_broken(self.cm),0)
+ def test_unified_result_cannot_wrap_to_success(self):
+  header=bytes([89])+struct.pack('<Q',2)+v(13,(1<<32)+1)
+  self.queue(packet(147,v(1,1),header));reply=Slice();result=C.c_int()
+  self.assertEqual(self.lib.steam_cm_request(self.cm,151,Slice(None,0),b'FamilyGroups.GetFamilyGroupForUser#1',100,C.byref(reply),C.byref(result)),-6)
  def test_non_protobuf_downgrade_of_required_authentication_message_is_rejected(self):self.queue(legacy(751,b'\0'*4));self.assertEqual(self.lib.steam_cm_poll(self.cm),-6)
  def test_bad_legacy_header_and_bad_protobuf_header_fail_closed(self):
   data=bytearray(legacy(782,b'\0'*4));data[23]=0;self.queue(bytes(data));self.assertEqual(self.lib.steam_cm_poll(self.cm),-6);self.queue(packet(850,b'\0'*4,b'\0'));self.assertEqual(self.lib.steam_cm_poll(self.cm),-6)

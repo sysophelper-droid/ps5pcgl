@@ -90,7 +90,9 @@ typedef struct {
  * log off, then remove the flag. Returns 1 when a payload was running, 0 none. */
 int steam_presence_stop(const SteamPresenceLaunchOps *ops,const char *root);
 /* Right before runtime_launch_start of a Steam game with a signed-in session: stop an older payload, write
- * presence.req and send elf. Never blocks the launch: the caller only logs. 0 or -1 errno (step in *step). */
+ * presence.req and send elf. For a shared copy wait up to 2 s for pickup. Failure only disables presence. 0 or -1 errno (step in *step). */
+int steam_presence_start_copy(const SteamPresenceLaunchOps *ops,const char *root,uint32_t appid,const unsigned char *elf,size_t size,int *step,uint32_t player,uint32_t owner);
+int steam_presence_take_blocked(const char *root);
 int steam_presence_start(const SteamPresenceLaunchOps *ops,const char *root,uint32_t appid,const unsigned char *elf,size_t size,int *step);
 /* The payload ELF embedded in the native app (build/presence_elf.h, scripts/native_app.py); *size 0 when absent
  * (host and other builds). */

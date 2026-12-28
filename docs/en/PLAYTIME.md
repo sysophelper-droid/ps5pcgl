@@ -20,6 +20,10 @@ So during the game there is no application process with a CM or HTTP connection.
 
 ## 2. Steam
 
+For [Steam Families](STEAM_FAMILY.md) in 1.5.1, the one-use `PSPRES2` request is 40 bytes. The extra words bind the player and the copy owner. Only the latter goes into field 12 (`owner_id`) of the game report. Personal copies retain the format below. A play block affects reporting for personal games in offline emulation. It stops a shared launch or Steam Online.
+
+For a shared copy the launcher waits up to 2 s for the payload to unlink the request on open. If nobody picks it up, the launcher removes it and continues without presence. A crash before pickup can leave the request or its temporary file until startup. The recovery job removes both, even without a launch journal. Neither file is read by the problem report.
+
 ### What is ready (host)
 
 - `steam_native_games_played(SteamNative*, appid)` (`src/steam_native.c`): `CMsgClientGamesPlayed` via

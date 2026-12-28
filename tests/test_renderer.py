@@ -112,6 +112,7 @@ static NetworkStatus library_variant(int variant,int alternate)
     if(variant==3){n.licenses_total=n.licenses_fetched=n.licenses_count=n.catalog_matches=0;n.catalog_counts[0]=n.catalog_counts[1]=0;n.licenses_pages=1;}
     if(variant==4){n.catalog_counts[0]=0;n.catalog_counts[1]=70;n.catalog_matches=n.licenses_count=0;n.licenses_pages=1;}
     if(variant==5){n.catalog_filter=3;n.catalog_matches=n.licenses_count=0;n.licenses_pages=1;}
+    if(variant==10)n.catalog_apps[0].entitlement=CONTRACT_FAMILY;
     if(variant==8)n.catalog=0;
     if(variant==9){strcpy(n.catalog_query,"missing");n.catalog_matches=n.licenses_count=0;n.licenses_pages=1;}
     return n;
@@ -446,6 +447,24 @@ int check_layout(void) {
             self.assertTrue(all(array[i]==0x12345678 for i in range(WIDTH*HEIGHT+guard,len(array))))
         self.assertLess(self.lib.ui_text_width('AppID: 4294967295'.encode(),2),400)
         self.assertLess(self.lib.ui_text_width('Własne uprawnienia Steam'.encode(),0),1680)
+
+    def test_family_list_changes_only_the_type_column(self):
+        for lang in [b'pl',b'en']:
+            self.lib.set_language(lang)
+            images=[]
+            for variant in [6,10]:
+                pixels=(ctypes.c_uint32*(WIDTH*HEIGHT))()
+                self.assertEqual(self.lib.draw_library_variant(pixels,variant,0),0)
+                images.append(bytes(pixels))
+            a,b=images
+            self.assertNotEqual(a,b)
+            for y in range(HEIGHT):
+                start=y*WIDTH*4;end=start+WIDTH*4
+                if a[start:end]!=b[start:end]:
+                    self.assertTrue(430<=y<476,y)
+                    self.assertEqual(a[start:start+1135*4],b[start:start+1135*4])
+                    self.assertEqual(a[start+1435*4:end],b[start+1435*4:end])
+        self.lib.set_language(b'pl')
 
     def test_catalog_external_names_missing_metadata_and_filters_render_safely(self):
         guard=64;array=(ctypes.c_uint32*(WIDTH*HEIGHT+guard*2))()

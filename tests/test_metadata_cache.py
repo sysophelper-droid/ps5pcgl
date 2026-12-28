@@ -9,9 +9,9 @@ import unittest
 import zlib
 ROOT=Path(__file__).resolve().parent.parent
 class App(ctypes.Structure):
-    _fields_=[('appid',ctypes.c_uint32),('app_type',ctypes.c_int),('has_playtime',ctypes.c_int),('playtime_minutes',ctypes.c_uint32),('name',ctypes.c_char*257),('source_type',ctypes.c_char*49)]
+    _fields_=[('appid',ctypes.c_uint32),('app_type',ctypes.c_int),('has_playtime',ctypes.c_int),('playtime_minutes',ctypes.c_uint32),('name',ctypes.c_char*257),('source_type',ctypes.c_char*49),('entitlement',ctypes.c_uint8)]
 class Snapshot(ctypes.Structure):
-    _fields_=[('apps',ctypes.POINTER(App)),('count',ctypes.c_uint32),('packages',ctypes.c_uint32),('counts',ctypes.c_uint32*6),('missing_names',ctypes.c_uint32),('show_playtime',ctypes.c_int),('playtime_ready',ctypes.c_int),('playtime_counts',ctypes.c_uint32*3),('synchronized_at',ctypes.c_uint64),('playtime_sync',ctypes.c_uint64),('updated_at',ctypes.c_uint64)]
+    _fields_=[('apps',ctypes.POINTER(App)),('count',ctypes.c_uint32),('packages',ctypes.c_uint32),('counts',ctypes.c_uint32*6),('missing_names',ctypes.c_uint32),('show_playtime',ctypes.c_int),('playtime_ready',ctypes.c_int),('playtime_counts',ctypes.c_uint32*3),('synchronized_at',ctypes.c_uint64),('playtime_sync',ctypes.c_uint64),('updated_at',ctypes.c_uint64),('family_unavailable',ctypes.c_int),('family_allowed_count',ctypes.c_uint32),('family_allowed',ctypes.POINTER(ctypes.c_uint32))]
 class MetadataCacheTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -93,6 +93,18 @@ class MetadataCacheTests(unittest.TestCase):
         f=self.d/'titles.bin';data=bytearray(f.read_bytes());data[40]^=1;f.write_bytes(bytes(data))
         self.assertEqual(lib.metadata_titles_load(self.path,ctypes.byref(out),ctypes.byref(n)),-1);self.assertFalse(out)
         self.assertEqual(lib.metadata_titles_save(self.path,None,0),0);self.assertFalse(f.exists())
+    def test_family_marker_roundtrip_is_account_bound_only_for_steam_games(self):
+        snap,apps=self.data();apps[0].entitlement=3
+        self.assertEqual(self.save(snap),0)
+        self.assertEqual(self.load(owner=b'76561198000000002')[0],2)
+        rc,out=self.load();self.assertEqual(rc,0)
+        try:self.assertEqual([out.apps[i].entitlement for i in range(3)],[3,0,0])
+        finally:self.lib.release_snapshot(ctypes.byref(out))
+        apps[1].entitlement=3;self.assertEqual(self.save(snap),-1)
+        apps[1].entitlement=0;apps[0].entitlement=99;self.assertEqual(self.save(snap),-1)
+        apps[0].entitlement=3
+        for a in apps:a.appid|=1<<28
+        self.assertEqual(self.lib.metadata_cache_save_provider(self.path,1,b'1'*32,self.binding,ctypes.byref(snap)),-1)
     def test_item66_provider_limits_and_steam_appid_range(self):
         # Epic holds at most LIBRARY_EPIC_MAX (5 000) entries; a Steam AppID >= 2^28 has no game id (game_id.h)
         epic_owner=b'0123456789abcdef0123456789abcdef'

@@ -10,6 +10,7 @@
 #include "game_id.h"
 #include <stdint.h>
 #define LIBRARY_PROVIDERS_ALL ((1u<<PROVIDER_COUNT)-1u)
+#define LIBRARY_HIDE_FAMILY (1u<<16) /* optional selection flag, outside provider bits */
 #define LIBRARY_EPIC_MAX 5000u                   /* Epic entries (hard limit, the parser enforces it too) */
 typedef struct {unsigned provider;const ContractApp *apps;uint32_t count;} LibraryPart;
 typedef struct {
@@ -28,6 +29,9 @@ uint32_t library_provider_limit(unsigned provider);
 uint32_t library_merge_range(const ContractApp *apps,uint32_t count,unsigned provider,uint32_t *first);
 /* Statistics of a merged array (counts per type, per provider, playtime). */
 void library_merge_stats(const ContractApp *apps,uint32_t count,LibraryMergeStats *stats);
+/* Retain only previous Steam family rows on an inconclusive refresh. Both lists
+ * ascending and unique, fresh owns *apps. Returns rows retained or -1. */
+int library_retain_family(ContractApp **apps,uint32_t *count,const ContractApp *prior,uint32_t total,int time_ready,const uint32_t *allowed,uint32_t allowed_count);
 /* Merges parts (any order, each provider at most once, each part ascending by id with ids of its provider only;
  * equal neighbours are duplicates). Entries over library_provider_limit() and, in provider order, over
  * CONTRACT_MAX_LIBRARY_GAMES in total are dropped (lowest ids kept) and counted in stats->dropped.

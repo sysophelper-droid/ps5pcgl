@@ -119,7 +119,7 @@ unsigned download_error_key(int e){
   I18N_MOD_DOWNLOAD_ERROR_STORAGE,I18N_MOD_DOWNLOAD_ERROR_IO,I18N_MOD_DOWNLOAD_ERROR_PLAN,I18N_MOD_DOWNLOAD_ERROR_MEMORY,
   I18N_MOD_DOWNLOAD_ERROR_DAMAGED,I18N_MOD_DOWNLOAD_ERROR_NOT_INSTALLED,I18N_MOD_DOWNLOAD_ERROR_BUSY,I18N_MOD_DOWNLOAD_ERROR_INTERNAL,
   I18N_MOD_DOWNLOAD_ERROR_EXISTS,I18N_OFFLINE_INVALID,I18N_OFFLINE_VERSION,I18N_OFFLINE_CHECKSUM,
-  I18N_OFFLINE_ENCRYPTED,I18N_OFFLINE_BZIP2,I18N_OFFLINE_LIMIT};
+  I18N_OFFLINE_ENCRYPTED,I18N_OFFLINE_BZIP2,I18N_OFFLINE_LIMIT,I18N_FAMILY_LOST,I18N_FAMILY_UNKNOWN};
  return e>=0&&e<DL_ERR_COUNT?t[e]:I18N_MOD_DOWNLOAD_ERROR_UNKNOWN;
 }
 unsigned download_hint_key(int h){
@@ -165,7 +165,8 @@ const char *download_hint_text_for(int h,uint32_t appid){return key_text(downloa
 static int hint_for(int e){
  static const unsigned char h[DL_ERR_COUNT]={DL_HINT_NONE,DL_HINT_SIGN_IN,DL_HINT_CHECK_NETWORK,DL_HINT_RETRY_LATER,DL_HINT_CHECK_LICENSE,DL_HINT_NONE,
   DL_HINT_RETRY_LATER,DL_HINT_FREE_SPACE,DL_HINT_CONNECT_DRIVE,DL_HINT_VERIFY_FILES,DL_HINT_CHOOSE_TARGET,DL_HINT_CLOSE_APPS,DL_HINT_VERIFY_FILES,
-  DL_HINT_NONE,DL_HINT_RETRY_LATER,DL_HINT_REPORT,DL_HINT_CHOOSE_TARGET};
+  DL_HINT_NONE,DL_HINT_RETRY_LATER,DL_HINT_REPORT,DL_HINT_CHOOSE_TARGET,
+  [DL_ERR_ACCESS_LOST]=DL_HINT_CHECK_LICENSE,[DL_ERR_ACCESS_UNKNOWN]=DL_HINT_RETRY_LATER};
  return e>=0&&e<DL_ERR_COUNT?h[e]:DL_HINT_REPORT;
 }
 
@@ -395,11 +396,11 @@ static unsigned save_wait_locked(const DownloadManager *dm,unsigned wait){
 
 /* ------------------------------------------------------------------ CM calls
  * Typed CM operations executed by the network worker (network_native_call).
- * The download thread blocks in network_native_call; job_cancel withdraws a
- * queued request. Keys and codes are wiped by the caller after use. */
+ * job_cancel withdraws a queued request or interrupts a running CM read.
+ * Keys and codes are wiped by the caller after use. */
 enum {CM_APP_INFO=1,CM_DEPOT_KEY=2,CM_MANIFEST_CODE=3,CM_SERVERS=4,CM_APP_DLC=5,CM_APP_LANGUAGES=6};
 typedef struct {
- DownloadManager *dm;int op;uint32_t appid,depot,containing;uint64_t gid;
+ DownloadManager *dm;int op,unconfirmed;uint32_t appid,depot,containing;uint64_t gid;
  SteamAppInstallInfo *info;uint8_t *dlc_owned;   /* [STEAM_APPINFO_DEPOTS] */
  uint8_t *unlicensed;                            /* CM_APP_INFO, optional [STEAM_APPINFO_DEPOTS] */
  unsigned char key[32];uint64_t code;SteamCdnServer *servers;unsigned count;int eresult;
@@ -414,19 +415,35 @@ static int transport_error(int rc){return rc==STEAM_IO_TIMEOUT||rc==STEAM_IO_ERR
 static int depot_base(uint32_t appid,const SteamDepotInfo *d){
  return !d->dlc_appid&&!d->optional&&!d->language[0]&&!d->other_realm&&(!d->depot_from_app||d->depot_from_app==appid);
 }
+static int family_game(DownloadManager *dm,uint32_t appid){
+ ContractApp app;return !network_catalog_lookup(dm->net,appid,&app)&&app.entitlement==CONTRACT_FAMILY;
+}
+static int personal_dlc(DownloadManager *dm,uint32_t appid){
+ int live=network_owns_app_live(dm->net,appid);
+ return live==1||(live==-2&&!family_game(dm,appid));
+}
+/* Only an explicit Family marker adds a check to the existing Steam paths.
+ * A title missing from the catalog is not evidence of a shared copy. */
+static int worker_access(DownloadManager *dm,SteamNative *s,uint32_t appid,int playing,uint32_t *owner){
+ *owner=0;
+ if(!family_game(dm,appid))return 0;
+ return steam_native_access(s,appid,1,playing,owner);
+}
 /* Worker: appinfo, DLC ownership per depot (catalog first, then package
  * depotids) and public gids of shared depots taken from the owning app.
  * unlicensed (optional): non-DLC, non-base depots missing from the owned
  * packages' depotids - only when those lists are known to cover this game
  * (some base depot is listed), so packages without depot lists drop nothing. */
 static int worker_app_info(DownloadManager *dm,SteamNative *s,uint32_t appid,SteamAppInstallInfo *info,uint8_t owned[STEAM_APPINFO_DEPOTS],uint8_t *unlicensed,int *eresult,int reuse){
- int rc=steam_native_app_info_ex(s,appid,info,eresult,reuse);if(rc)return rc;
+ uint32_t copy=0;int rc=worker_access(dm,s,appid,0,&copy);if(rc)return rc;
+ rc=steam_native_app_info_ex(s,appid,info,eresult,reuse);if(rc)return rc;
+ if(copy){uint32_t current=0;rc=worker_access(dm,s,appid,0,&current);if(rc||current!=copy)return rc?rc:STEAM_ACCESS_UNKNOWN;}
  if(info->depot_count>STEAM_APPINFO_DEPOTS)return STEAM_IO_PROTOCOL;
  memset(owned,0,STEAM_APPINFO_DEPOTS);
  if(unlicensed){
   memset(unlicensed,0,STEAM_APPINFO_DEPOTS);uint8_t listed[STEAM_APPINFO_DEPOTS];int known=0;
   for(uint32_t i=0;i<info->depot_count;++i){const SteamDepotInfo *d=&info->depots[i];listed[i]=0;if(d->dlc_appid)continue;
-   int x=steam_native_owns_depot(s,d->depot_id);
+   int x=copy?steam_native_copy_content(s,appid,0,d->depot_id):steam_native_owns_depot(s,d->depot_id);
    if(x<0){if(transport_error(x))return x;known=-1;break;}
    listed[i]=x==1;if(x==1&&depot_base(appid,d))known=1;}
   if(known==1)for(uint32_t i=0;i<info->depot_count;++i){const SteamDepotInfo *d=&info->depots[i];
@@ -434,11 +451,12 @@ static int worker_app_info(DownloadManager *dm,SteamNative *s,uint32_t appid,Ste
  }
  for(uint32_t i=0;i<info->depot_count;++i){
   const SteamDepotInfo *d=&info->depots[i];if(!d->dlc_appid)continue;
+  if(copy){owned[i]=steam_native_copy_content(s,appid,d->dlc_appid,d->depot_id);continue;}
   /* Licences from the library (live, or the saved list -2 since the library no longer syncs at start-up);
    * a DLC missing there is checked against the CM licence list. */
-  int o=network_owns_app_live(dm->net,d->dlc_appid);if(o==-2)o=1;
+  int o=personal_dlc(dm,d->dlc_appid);
   if(o!=1){int x=steam_native_owns_depot(s,d->depot_id);if(x<0&&transport_error(x))return x;o=x==1;}
-  if(o!=1){int x=steam_native_owns_app(s,d->dlc_appid);if(x<0&&transport_error(x))return x;o=x==1;}   /* the account's packages */
+  if(o!=1){int x=steam_native_personal_app(s,d->dlc_appid);if(x<0&&transport_error(x))return x;o=x==1;}   /* the account's packages */
   owned[i]=o==1;
  }
  SteamAppInstallInfo *other=NULL;unsigned lookups=0;uint32_t other_app=0;
@@ -493,9 +511,12 @@ static int worker_app_dlc(DownloadManager *dm,SteamNative *s,CmRequest *r){
  int rc=steam_native_app_info_text_ex(s,r->appid,&text,&size,r->reuse);if(rc)return rc;
  unsigned n=0;int parsed=download_parse_dlc_list(text,size,r->dlc,r->dlc_capacity,&n);memory_free(text);
  if(parsed<0)return STEAM_IO_PROTOCOL;
- unsigned k=0;for(unsigned i=0;i<n;++i){int o=network_owns_app_live(dm->net,r->dlc[i]);   /* live or saved list (no sync at start-up) */
-  if(o!=1&&o!=-2){o=steam_native_owns_app(s,r->dlc[i]);if(o<0&&transport_error(o))return o;}   /* the saved list holds games, not DLC */
-  if(o==1||o==-2)r->dlc[k++]=r->dlc[i];}
+ uint32_t copy=0;rc=worker_access(dm,s,r->appid,0,&copy);if(rc)return rc;
+ unsigned k=0;for(unsigned i=0;i<n;++i){
+  if(copy){if(steam_native_copy_content(s,r->appid,r->dlc[i],0))r->dlc[k++]=r->dlc[i];continue;}
+  int o=personal_dlc(dm,r->dlc[i]);
+  if(o!=1){o=steam_native_personal_app(s,r->dlc[i]);if(o<0&&transport_error(o))return o;}   /* the saved list holds games, not DLC */
+  if(o==1)r->dlc[k++]=r->dlc[i];}
  r->dlc_count=k;return 0;
 }
 /* common/languages ("english" "1") and common/supported_languages ("english" { "supported" "true" ... }) of an
@@ -524,8 +545,18 @@ static int worker_app_languages(SteamNative *s,CmRequest *r){
  int parsed=download_parse_languages(text,size,&r->languages);memory_free(text);
  return parsed?STEAM_IO_PROTOCOL:0;
 }
-static int cm_run(void *ctx,struct SteamNative *s){
- CmRequest *r=ctx;r->eresult=0;
+static int cm_execute(CmRequest *r,SteamNative *s){
+ r->eresult=0;
+ if(r->op==CM_DEPOT_KEY||r->op==CM_MANIFEST_CODE){
+  /* A replacement licence list may arrive between planning and a repair.
+   * Check against the game, even when the code is for depotfromapp. */
+  uint32_t copy=0;int rc=worker_access(r->dm,s,r->appid,0,&copy);if(rc)return rc;
+  if(copy){
+   const SteamDepotInfo *d=NULL;
+   for(uint32_t i=0;r->info&&i<r->info->depot_count;++i)if(r->info->depots[i].depot_id==r->depot){d=r->info->depots+i;break;}
+   if(!d||(d->dlc_appid&&!steam_native_copy_content(s,r->appid,d->dlc_appid,d->depot_id)))return STEAM_ACCESS_LOST;
+  }
+ }
  switch(r->op){
   case CM_APP_INFO:return worker_app_info(r->dm,s,r->appid,r->info,r->dlc_owned,r->unlicensed,&r->eresult,r->reuse);
   case CM_DEPOT_KEY:return steam_native_depot_key(s,r->appid,r->depot,r->key,&r->eresult);
@@ -536,9 +567,17 @@ static int cm_run(void *ctx,struct SteamNative *s){
   default:return STEAM_IO_PROTOCOL;
  }
 }
+static int cm_run(void *ctx,SteamNative *s){
+ CmRequest *r=ctx;int rc=cm_execute(r,s);
+ /* The network worker maps a dropped connection to OFFLINE. Keep a failed
+  * confirmation terminal for this action, even after a transport timeout. */
+ r->unconfirmed=rc==STEAM_ACCESS_UNKNOWN;return rc;
+}
 static int cm_call(DownloadManager *dm,const char owner[21],CmRequest *r,atomic_int *cancel){
  NetworkNativeCall call;memset(&call,0,sizeof(call));call.run=cm_run;call.context=r;memcpy(call.owner,owner,21);r->dm=dm;
+ call.interruptible=1;
  int rc=network_native_call(dm->net,&call,cancel);
+ if(r->unconfirmed)return STEAM_ACCESS_UNKNOWN;
  if(rc==-1)return errno==ENOSYS?NETWORK_CALL_OFFLINE:STEAM_IO_ERROR;
  return rc;
 }
@@ -585,7 +624,9 @@ static int cm_result(atomic_int *cancel,int rc,int eresult,int refusal,int not_f
  if(!rc)return 0;
  if(atomic_load(cancel)){set_result(res,J_ABORT,DL_ERR_NONE,0);return -1;}
  diag_emit(DIAG_DEPOT_FAILED,4209,eresult>1&&eresult<=1000000?eresult:rc);
- if(rc==NETWORK_CALL_OFFLINE)set_result(res,J_RETRY,DL_ERR_OFFLINE,0);
+ if(rc==STEAM_ACCESS_LOST)set_result(res,J_FAILED,DL_ERR_ACCESS_LOST,0);
+ else if(rc==STEAM_ACCESS_UNKNOWN)set_result(res,J_FAILED,DL_ERR_ACCESS_UNKNOWN,0);
+ else if(rc==NETWORK_CALL_OFFLINE)set_result(res,J_RETRY,DL_ERR_OFFLINE,0);
  else if(rc==STEAM_IO_LIMIT)set_result(res,J_RETRY,DL_ERR_MEMORY,0);
  else if(rc==STEAM_IO_PROTOCOL&&eresult>1&&!retryable_eresult(eresult))set_result(res,J_FAILED,refusal,0);
  else if(rc==STEAM_IO_NOT_FOUND&&not_found_refuses)set_result(res,J_FAILED,refusal,0);
@@ -1113,7 +1154,7 @@ static size_t memory_headroom(void){
 }
 static int depot_key(Job *j,DepotWork *w,JobResult *res){
  if(w->have_key)return 0;
- CmRequest r;memset(&r,0,sizeof(r));r.op=CM_DEPOT_KEY;r.appid=j->appid;r.depot=w->depot_id;
+ CmRequest r;memset(&r,0,sizeof(r));r.op=CM_DEPOT_KEY;r.appid=j->appid;r.info=j->info;r.depot=w->depot_id;
  int rc=cm_call(j->dm,j->owner,&r,j->cancel);
  if(!rc){memcpy(w->key,r.key,32);w->have_key=1;}
  wipe(r.key,sizeof(r.key));
@@ -1121,7 +1162,7 @@ static int depot_key(Job *j,DepotWork *w,JobResult *res){
 }
 static int manifest_code(Job *j,DepotWork *w,JobResult *res){
  if(w->have_code&&now_ms()-w->code_at<DL_CODE_TTL_MS)return 0;
- CmRequest r;memset(&r,0,sizeof(r));r.op=CM_MANIFEST_CODE;r.containing=w->containing;r.depot=w->depot_id;r.gid=w->gid;
+ CmRequest r;memset(&r,0,sizeof(r));r.op=CM_MANIFEST_CODE;r.appid=j->appid;r.info=j->info;r.containing=w->containing;r.depot=w->depot_id;r.gid=w->gid;
  int rc=cm_call(j->dm,j->owner,&r,j->cancel);
  if(!rc&&!r.code)rc=STEAM_IO_PROTOCOL,r.eresult=r.eresult>1?r.eresult:15; /* code 0: Steam refused */
  if(!rc){w->code=r.code;w->code_at=now_ms();w->have_code=1;}
@@ -1547,12 +1588,12 @@ static int keys_first(Job *j,const InstallRecord *rec,int have,InstallDepot *dep
   for(uint32_t x=0;x<j->info->depot_count&&x<STEAM_APPINFO_DEPOTS;++x)if(j->info->depots[x].depot_id==d.depot_id)info=&j->info->depots[x];
   int installed=0;for(uint32_t x=0;have==0&&x<rec->depot_count;++x)if(rec->depots[x].depot_id==d.depot_id&&rec->depots[x].manifest_gid==d.target_gid)installed=1;
   if(!installed&&j->key_count<INSTALL_MAX_DEPOTS){
-   CmRequest r;memset(&r,0,sizeof(r));r.op=CM_DEPOT_KEY;r.appid=j->appid;r.depot=d.depot_id;
+   CmRequest r;memset(&r,0,sizeof(r));r.op=CM_DEPOT_KEY;r.appid=j->appid;r.info=j->info;r.depot=d.depot_id;
    int rc=cm_call(j->dm,j->owner,&r,j->cancel);
    /* A depot Steam gives a key for may still refuse its manifest request code (AccessDenied: Marvel's Midnight Suns): asked
     * here too, so such a depot is skipped as a refused key is, before the plan, instead of failing the download later. */
    if(!rc&&d.target_gid){
-    CmRequest c;memset(&c,0,sizeof(c));c.op=CM_MANIFEST_CODE;c.depot=d.depot_id;c.gid=d.target_gid;
+    CmRequest c;memset(&c,0,sizeof(c));c.op=CM_MANIFEST_CODE;c.appid=j->appid;c.info=j->info;c.depot=d.depot_id;c.gid=d.target_gid;
     c.containing=info&&info->depot_from_app?info->depot_from_app:j->appid;
     rc=cm_call(j->dm,j->owner,&c,j->cancel);
     if(!rc&&!c.code)rc=STEAM_IO_PROTOCOL,c.eresult=c.eresult>1?c.eresult:15;   /* code 0: Steam refused */
@@ -1702,7 +1743,11 @@ static void job_install(Job *j){
 /* ------------------------------------------------------------------ verify / repair */
 static void job_verify(Job *j){
  JobResult *res=&j->result;
- if(locate_installed(j,res)||prepare_game(j,DL_OP_VERIFY,res))return;
+ if(locate_installed(j,res))return;
+ /* Confirm online before touching an installed family copy. An offline
+  * hash check still works. Repairs also need the live depot/DLC mapping. */
+ if(j->owner[0]&&family_game(j->dm,j->appid)&&app_info(j,res))return;
+ if(prepare_game(j,DL_OP_VERIFY,res))return;
  InstallRecord rec;int rc=install_record_load(j->game,&rec);
  if(rc){if(rc==1)set_result(res,J_FAILED,DL_ERR_NOT_INSTALLED,0);else io_failure(j,errno,res);return;}
  if(rec.state==INSTALL_REMOVING||(rec.flags&INSTALL_FLAG_MOVING)){set_result(res,J_FAILED,DL_ERR_BUSY,0);return;}
@@ -1748,13 +1793,14 @@ static void job_verify(Job *j){
  pthread_mutex_lock(&j->dm->lock);if(j->dm->account_ready)memcpy(j->owner,j->dm->owner,21);pthread_mutex_unlock(&j->dm->lock);
  if(!j->owner[0]){set_result(res,J_RETRY,DL_ERR_OFFLINE,0);return;}
  j->dl_total=j->dl_done=0;
+ if(!j->info&&family_game(j->dm,j->appid)&&app_info(j,res))return;
  if(probe_target(j,res))return;
  InstallRecord begun;
  if(install_begin(j->target.games,j->appid,j->target.id,depots,n,&begun)){io_failure(j,errno,res);return;}
  /* A lost stored manifest is downloaded again: its request code is asked for
   * the app owning the depot (depotfromapp), as for installs. */
  int lost=0;for(unsigned i=0;i<j->depot_count;++i)lost|=!j->depots[i].skip&&!j->depots[i].have_manifest;
- if(lost){if(app_info(j,res))return;for(unsigned i=0;i<j->depot_count;++i)map_containing(j,&j->depots[i]);set_phase(j,DL_PHASE_VERIFY);}
+ if(lost||j->info){if(!j->info&&app_info(j,res))return;for(unsigned i=0;i<j->depot_count;++i)map_containing(j,&j->depots[i]);set_phase(j,DL_PHASE_VERIFY);}
  if(servers_load(j,res))return;
  for(unsigned i=0;i<j->depot_count;++i){
   DepotWork *w=&j->depots[i];if(w->skip)continue;
@@ -2005,7 +2051,11 @@ static void job_install_epic(Job *j){
 static void gog_repair(Job *j,EpicPkg *p,unsigned n);
 static void job_verify_epic(Job *j){
     JobResult *res=&j->result;
-    if(locate_installed(j,res)||prepare_game(j,DL_OP_VERIFY,res))return;
+    if(locate_installed(j,res))return;
+ /* Confirm online before touching an installed family copy. An offline
+  * hash check still works. Repairs also need the live depot/DLC mapping. */
+ if(j->owner[0]&&family_game(j->dm,j->appid)&&app_info(j,res))return;
+ if(prepare_game(j,DL_OP_VERIFY,res))return;
     InstallRecord rec;int rc=install_record_load(j->game,&rec);
     if(rc){if(rc==1)set_result(res,J_FAILED,DL_ERR_NOT_INSTALLED,0);else io_failure(j,errno,res);return;}
     if(rec.state==INSTALL_REMOVING||(rec.flags&INSTALL_FLAG_MOVING)){set_result(res,J_FAILED,DL_ERR_BUSY,0);return;}
@@ -3297,7 +3347,7 @@ int download_query_size(DownloadManager *dm,uint32_t appid){
  else if(!dm->account_ready){rc=-1;errno=ENOTCONN;}
  else if(!(q->info=memory_alloc(sizeof(*q->info)))){rc=-1;errno=ENOMEM;}
  else{
-  memset(&q->call,0,sizeof(q->call));q->call.run=query_run;q->call.context=q;memcpy(q->call.owner,dm->owner,21);
+  memset(&q->call,0,sizeof(q->call));q->call.interruptible=1;q->call.run=query_run;q->call.context=q;memcpy(q->call.owner,dm->owner,21);
   q->appid=appid;q->rc=0;q->install=q->download=0;
   if(network_native_submit(dm->net,&q->call)){int e=errno;memory_free(q->info);q->info=NULL;rc=e==EBUSY?1:-1;errno=e;}
   else q->busy=1;
@@ -3382,7 +3432,7 @@ int download_query_dlc(DownloadManager *dm,uint32_t appid){
  else if(!dm->account_ready){rc=-1;errno=ENOTCONN;}
  else if(!(q->info=memory_alloc(sizeof(*q->info)))){rc=-1;errno=ENOMEM;}
  else{
-  memset(&q->call,0,sizeof(q->call));q->call.run=dlcq_run;q->call.context=q;memcpy(q->call.owner,dm->owner,21);q->appid=appid;q->rc=0;q->count=0;
+  memset(&q->call,0,sizeof(q->call));q->call.interruptible=1;q->call.run=dlcq_run;q->call.context=q;memcpy(q->call.owner,dm->owner,21);q->appid=appid;q->rc=0;q->count=0;
   if(network_native_submit(dm->net,&q->call)){int e=errno;memory_free(q->info);q->info=NULL;rc=e==EBUSY?1:-1;errno=e;}
   else{q->busy=1;DownloadDlcStatus *v=&dm->dlc_view;if(v->appid!=appid){memset(v,0,sizeof(*v));v->appid=appid;}v->state=DL_DLC_LOADING;v->steam_path=x->steam_path;++v->revision;changed_locked(dm);}
  }
@@ -3530,6 +3580,25 @@ int download_app_dlc(DownloadManager *dm,uint32_t appid,uint32_t *dlc,unsigned c
  if(rc){memset(dlc,0,(size_t)capacity*sizeof(*dlc));if(rc!=NETWORK_CALL_OFFLINE)diag_emit(DIAG_DEPOT_FAILED,4224,0);return rc;}
  *count=r.dlc_count;return 0;
 }
+typedef struct {DownloadManager *dm;uint32_t appid,owner;} PlayAccess;
+static int play_access(void *context,SteamNative *s){
+ PlayAccess *p=context;
+ int live=network_owns_app_live(p->dm->net,p->appid);
+ if(live==0||live==-1)return STEAM_ACCESS_LOST;
+ return worker_access(p->dm,s,p->appid,1,&p->owner);
+}
+int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel){
+ *owner=0;*family=family_game(dm,appid);
+ if(!*family)return 0;
+ NetworkStatus st;network_status(dm->net,&st);
+ if(!network_steam_known(&st)||strtoull(st.auth_steam_id,NULL,10)!=player)return STEAM_ACCESS_UNKNOWN;
+ if(st.auth_state==7)return 0; /* already offline with the same account and a listed copy */
+ PlayAccess p={dm,appid,0};NetworkNativeCall call={.run=play_access,.context=&p,.interruptible=1};
+ snprintf(call.owner,sizeof(call.owner),"%llu",(unsigned long long)player);
+ int rc=network_native_call(dm->net,&call,cancel);wipe(&call,sizeof(call));
+ if(!rc){*owner=p.owner;*family=p.owner!=0;return 0;}
+ return rc==STEAM_ACCESS_LOST||rc==STEAM_ACCESS_BLOCKED?rc:STEAM_ACCESS_UNKNOWN;
+}
 int download_app_info(DownloadManager *dm,uint32_t appid,SteamAppInstallInfo *info,uint8_t dlc_owned[STEAM_APPINFO_DEPOTS],atomic_int *cancel){
  if(!dm||!appid||!info||!dlc_owned){errno=EINVAL;return -1;}
  if(!game_id_steam_appid(appid)){memset(info,0,sizeof(*info));memset(dlc_owned,0,STEAM_APPINFO_DEPOTS);errno=ENOTSUP;return -1;}   /* Steam PICS only */
@@ -3540,6 +3609,7 @@ int download_app_info(DownloadManager *dm,uint32_t appid,SteamAppInstallInfo *in
  CmRequest r;memset(&r,0,sizeof(r));r.op=CM_APP_INFO;r.appid=appid;r.reuse=1;r.info=info;r.dlc_owned=dlc_owned;
  int rc=cm_call(dm,owner,&r,cancel);
  if(rc){memset(info,0,sizeof(*info));memset(dlc_owned,0,STEAM_APPINFO_DEPOTS);if(rc!=NETWORK_CALL_OFFLINE)diag_emit(DIAG_DEPOT_FAILED,4219,r.eresult>1&&r.eresult<=1000000?r.eresult:0);}
+ if(rc==STEAM_IO_PROTOCOL&&r.eresult>1&&!retryable_eresult(r.eresult)&&family_game(dm,appid))return STEAM_ACCESS_DENIED;
  return rc;
 }
 void download_storage_targets(DownloadManager *dm,StorageTargetList *out){

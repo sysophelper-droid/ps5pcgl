@@ -25,7 +25,7 @@ STORE_RAM, STORE_EMPTY, STORE_SAVED, STORE_PENDING, STORE_ERROR = range(5)
 PROTOCOL, NOT_FOUND = -6, -8
 KIND_DETAIL, KIND_HERO = 1, 3
 MAX_GAMES = 20000
-SOURCES = ['provider.c', 'provider_steam.c', 'steam_native.c', 'steam_catalog.c', 'steam_artwork.c', 'steam_vdf.c', 'steam_wire.c',
+SOURCES = ['provider.c', 'provider_steam.c', 'steam_native.c', 'steam_catalog.c', 'steam_family.c', 'steam_artwork.c', 'steam_vdf.c', 'steam_wire.c',
            'memory_budget.c', 'qr_code.c', 'contract_json.c', 'private_store.c', 'settings_platform.c', 'session_store.c',
            'steam_session_store.c', 'app_paths.c']
 TESTS = ['provider_contract_fake.c', 'provider_fake.c', 'provider_contract_harness.c']

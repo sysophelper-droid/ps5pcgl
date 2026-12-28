@@ -8,6 +8,9 @@ typedef struct {
     int show_playtime,playtime_ready;
     uint32_t playtime_counts[3];
     uint64_t synchronized_at,playtime_sync,updated_at;
+    int family_unavailable; /* native refresh only: retain prior family rows of this account */
+    uint32_t family_allowed_count;
+    uint32_t *family_allowed; /* optional after a successful service reply but failed PICS, never serialized */
 } MetadataSnapshot;
 /* Private, bounded, versioned cache. No credentials are stored. A successful
  * load owns apps; the caller releases it with metadata_cache_release. Failure leaves the destination intact.

@@ -24,6 +24,11 @@ int steam_native_app_info_text_ex(SteamNative *s,uint32_t appid,unsigned char **
 int steam_native_owns_depot(SteamNative *s,uint32_t depot_id);
 /* Package ownership: is appid (a DLC) listed in any owned package's appids? 1 yes, 0 no, <0 error. */
 int steam_native_owns_app(SteamNative *s,uint32_t appid);
+/* family: 1 shared, 0 personal or unlisted. A shared game needs a live matching copy. owner is only for the presence report, zero for personal games. */
+int steam_native_access(SteamNative *s,uint32_t appid,int family,int playing,uint32_t *owner);
+int steam_native_personal_app(SteamNative *s,uint32_t appid);
+/* Only the selected copy's depots and included DLC, never the family's package union. */
+int steam_native_copy_content(SteamNative *s,uint32_t appid,uint32_t dlc,uint32_t depot);
 /* EMsg 5438/5439. */
 int steam_native_depot_key(SteamNative *s,uint32_t appid,uint32_t depot_id,unsigned char key[32],int *eresult);
 /* ContentServerDirectory.GetManifestRequestCode#1. branch NULL/"" = public. */

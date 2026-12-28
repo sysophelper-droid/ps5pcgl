@@ -425,15 +425,18 @@ void ui_scr_login(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overl
     if (sync) {
         const char *error = y->state == UI_STEAM_SYNC_FAILED || y->retry_seconds ? steam_sync_error(y->failure) : "";
         if (*error) (void)ui_text_fit(c, UI_FONT_SMALL, error, x, 420, w, c->colors->warning);
+        else if (n->family_state == NET_FAMILY_UNCONFIRMED)
+            (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_FAMILY_UNCONFIRMED), x, 420, w, c->colors->muted);
         steam_sync_line(y, sync_text, sizeof(sync_text));
-        lines[0] = sync_text;
+        lines[0] = syncing && n->family_state == NET_FAMILY_CHECKING ? i18n_text(I18N_FAMILY_CHECKING) : sync_text;
     } else if (ready) lines[0] = i18n_text(I18N_SYS_STEAM_OWN_APPS);
     if (ready) {
         lines[1] = i18n_text(n->session_store_error ? I18N_SYS_STEAM_SESSION_NOT_SAVED : n->session_memory_only ? I18N_SYS_STEAM_SESSION_MEMORY :
                              I18N_SYS_STEAM_SESSION_SAVED);
         lines[2] = i18n_text(I18N_SYS_STEAM_LOGOUT_REMOVES);
     } else {
-        lines[0] = i18n_text(I18N_SYS_STEAM_STEP1);
+        lines[0] = n->auth_state == 7 && n->family_state == NET_FAMILY_UNCONFIRMED ?
+                   i18n_text(I18N_FAMILY_UNCONFIRMED) : i18n_text(I18N_SYS_STEAM_STEP1);
         lines[1] = i18n_text(I18N_SYS_STEAM_STEP2);
         lines[2] = i18n_text(I18N_SYS_STEAM_STEP3);
     }
@@ -961,6 +964,8 @@ static void settings_list(UiCanvas *c, const UiFrameInput *in, int overlay, unsi
     } else if (item == APP_ITEM_SET_SGDB_AUTO) {   /* docs/GAME_COVERS.md "SteamGridDB dla gier spoza Steam" */
         text = i18n_text(I18N_SYS_SETTINGS_HELP_SGDB_AUTO);
         extra = i18n_text(m->sgdb_key == UI_SGDB_KEY_NONE ? I18N_SYS_SETTINGS_SGDB_AUTO_NO_KEY : I18N_SYS_SETTINGS_SGDB_AUTO_MANUAL);
+    } else if (item == APP_ITEM_SET_FAMILY) {
+        text = i18n_text(I18N_FAMILY_HELP);
     } else if (item == APP_ITEM_SET_DLC_TAB) {   /* 2026-10-30: DLC install with their game */
         text = i18n_text(I18N_SYS_SETTINGS_HELP_DLC_TAB);
         extra = i18n_text(I18N_SYS_SETTINGS_DLC_TAB_EXTRA);
@@ -2060,7 +2065,8 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
                 I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_SESSION_TIME, I18N_ARG_STR("time", duration));
             } else if (l->started_at && !game_details_date(l->started_at, date)) I18N_FORMAT(line, sizeof(line), I18N_SYS_LAUNCH_STARTED_AT, I18N_ARG_STR("date", date));
             else snprintf(line, sizeof(line), "%s", i18n_text(I18N_SYS_LAUNCH_SESSION_TIME_UNKNOWN));
-            (void)ui_text_fit(c, UI_FONT_SMALL, line, 600, 520, 1200, c->colors->muted);
+            (void)ui_text_fit(c, UI_FONT_SMALL, l->playing_blocked ? i18n_text(I18N_FAMILY_BLOCKED) : line, 600, 520, 1200,
+                              l->playing_blocked ? c->colors->warning : c->colors->muted);
         }
         float upload_y = adjusted ? 571 : 594;
         step_marker(c, 616, upload_y - 14, l->after_cloud);
@@ -2146,6 +2152,9 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
             I18N_FORMAT(rt_line, sizeof(rt_line), rt == APP_RT_LINE_RECOVER ? I18N_RUNTIME_FETCH_LAUNCH_RECOVER : I18N_RUNTIME_FETCH_LAUNCH_FAILED,
                         I18N_ARG_STR("reason", reason));
             message = rt_line; color = c->colors->warning;
+        } else if (failed && (i18n_code_key(&l->reason_code) == I18N_FAMILY_BLOCKED || i18n_code_key(&l->reason_code) == I18N_FAMILY_UNKNOWN ||
+                               i18n_code_key(&l->reason_code) == I18N_FAMILY_LOST)) {
+            message = i18n_text(i18n_code_key(&l->reason_code)); color = c->colors->warning;
         } else if (failed && l->online_stage) {
             I18N_FORMAT(line,sizeof(line),I18N_ONLINE_LAUNCH_FAILED,I18N_ARG_UINT("code",l->online_stage));
             message=line;color=c->colors->warning;

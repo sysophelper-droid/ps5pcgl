@@ -968,6 +968,7 @@ static void game_from_app(UiGame *g, const ContractApp *a)
 {
     memset(g, 0, sizeof(*g));
     g->appid = a->appid; g->app_type = (uint8_t)(a->app_type >= 0 && a->app_type <= 5 ? a->app_type : 5);
+    g->family = GAME_ID_IS_STEAM(a->appid) && a->entitlement == CONTRACT_FAMILY;
     g->has_playtime = a->has_playtime != 0; g->playtime_minutes = a->has_playtime ? a->playtime_minutes : 0;
     copy_name(g->name, a->name);
 }
@@ -1184,7 +1185,8 @@ static void local_rebuild(UiBridge *b)
     uint32_t kept = 0;
     SearchPattern pattern;
     int filtered = m->query[0] && !search_pattern_init(&pattern, m->query);
-    for (uint32_t i = 0; i < n; ++i) if (!filtered || search_pattern_matches(b->local[i].name, &pattern)) b->local[kept++] = b->local[i];
+    for (uint32_t i = 0; i < n; ++i) if (!(b->local[i].family && (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) &&
+        (!filtered || search_pattern_matches(b->local[i].name, &pattern))) b->local[kept++] = b->local[i];
     /* insertion sort: at most 512 entries, stable, no allocation */
     for (uint32_t i = 1; i < kept; ++i) {
         UiGame key = b->local[i]; uint32_t j = i;
@@ -1268,6 +1270,7 @@ static void model_account(UiModel *m, const NetworkStatus *n, int b_has_provider
     int usable = n->auth_state == 3 || network_library_usable(n) || epic || gog;
     /* Platform tabs need the provider selection of the catalog; a tab whose platform left the library falls back
      * to "Wszystkie". */
+    m->family_games = ready && usable && n->steam_catalog ? n->family_games : 0;
     m->providers = ready && usable && b_has_providers ? n->library_providers & LIBRARY_PROVIDERS_ALL : 0;
     if (!ui_tab_visible(m, m->tab)) m->tab = UI_TAB_ALL;
     m->library_failure = n->licenses_failure; m->retry_seconds = n->licenses_retry_seconds;
@@ -1290,6 +1293,10 @@ static void model_window(UiBridge *b, const NetworkStatus *n, const UiViewReques
     m->tab_counts[UI_TAB_FAVORITES] = b->favorite_state == FAV_LOADED || b->favorite_state == FAV_READONLY ? b->favorite_count : UI_UNKNOWN;
     for (unsigned p = 0; p < PROVIDER_COUNT; ++p)
         m->tab_counts[UI_TAB_STEAM + p] = ui_tab_visible(m, (int)(UI_TAB_STEAM + p)) ? n->provider_games[p] : UI_UNKNOWN;
+    if (m->family_games && (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) {
+        if (m->tab_counts[UI_TAB_ALL] >= m->family_games) m->tab_counts[UI_TAB_ALL] -= m->family_games;
+        if (m->tab_counts[UI_TAB_STEAM] != UI_UNKNOWN && m->tab_counts[UI_TAB_STEAM] >= m->family_games) m->tab_counts[UI_TAB_STEAM] -= m->family_games;
+    }
     m->favorites_loaded = b->favorite_state == FAV_LOADED || b->favorite_state == FAV_READONLY;
     if (m->library != UI_LIBRARY_READY && m->library != UI_LIBRARY_EMPTY) { m->total = 0; m->window_first = m->window_count = 0; b->window_key = 0; return; }
     if (local_tab(m->tab)) {
@@ -1298,6 +1305,8 @@ static void model_window(UiBridge *b, const NetworkStatus *n, const UiViewReques
         key = fnv(fnv(key, ints, sizeof(ints)), m->query, strlen(m->query));
         if (key != b->local_key) { b->local_key = key; local_rebuild(b); }
         m->total = b->local_count;
+        if (m->family_games && (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY) && !m->query[0])
+            m->tab_counts[m->tab] = m->total;
         if (first > m->total) first = m->total;
         if (count > m->total - first) count = m->total - first;
         m->window_first = first; m->window_count = count;
@@ -1306,6 +1315,7 @@ static void model_window(UiBridge *b, const NetworkStatus *n, const UiViewReques
         /* "Wszystkie" and the platform tabs show games, "DLC i inne" everything else (every platform). */
         int filter = m->tab == UI_TAB_OTHER ? UI_FILTER_NOT_GAMES : 0;
         unsigned providers = UI_TAB_PLATFORM(m->tab) ? 1u << (m->tab - UI_TAB_STEAM) : LIBRARY_PROVIDERS_ALL;
+        if (m->family_games && (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) providers |= LIBRARY_HIDE_FAMILY;
         /* O14: one call (one recompute) when the catalog offers it; else filter, then providers */
         if (b->ops.catalog_select ? b->ops.catalog_select(b->ops.context, filter, providers) != 0 :
             (b->ops.catalog_filter && b->ops.catalog_filter(b->ops.context, filter)) ||
@@ -1361,12 +1371,20 @@ static void model_carousel(UiBridge *b)
     }
     if (n) {
         m->carousel_kind = any_played ? UI_CAROUSEL_RECENT : UI_CAROUSEL_INSTALLED;
-        for (unsigned i = 0; i < n && m->carousel_count < UI_CAROUSEL_MAX; ++i) (void)game_lookup(b, b->installed[order[i]].appid, &m->carousel[m->carousel_count++]);
+        for (unsigned i = 0; i < n && m->carousel_count < UI_CAROUSEL_MAX; ++i) {
+            UiGame *g = &m->carousel[m->carousel_count];
+            (void)game_lookup(b, b->installed[order[i]].appid, g);
+            if (!g->family || !(m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) ++m->carousel_count;
+        }
     } else if (m->library != UI_LIBRARY_READY) {
         /* nothing installed: the Start screen says what the library needs */
     } else if (b->favorite_count) {
         m->carousel_kind = UI_CAROUSEL_FAVORITES;
-        for (uint32_t i = 0; i < b->favorite_count && m->carousel_count < UI_CAROUSEL_MAX; ++i) (void)game_lookup(b, b->favorites[i].appid, &m->carousel[m->carousel_count++]);
+        for (uint32_t i = 0; i < b->favorite_count && m->carousel_count < UI_CAROUSEL_MAX; ++i) {
+            UiGame *g = &m->carousel[m->carousel_count];
+            (void)game_lookup(b, b->favorites[i].appid, g);
+            if (!g->family || !(m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) ++m->carousel_count;
+        }
     } else if (m->tab == UI_TAB_ALL) {
         /* First games of the library in the current sort order. */
         uint32_t total = 0;
@@ -1388,7 +1406,7 @@ static void model_detail(UiBridge *b, const NetworkStatus *n, const UiViewReques
     /* 7 offline, other providers only; an installed game also without any library (its kept title, the sign-in gate) */
     if (!appid || (!network_library_owner(n)[0] && !installed_find(b, appid))) { if (m->detail.game.appid) memset(&m->detail, 0, sizeof(m->detail)); return; }
     UiGameDetail *d = &m->detail;
-    if (d->game.appid != appid || (!d->game.name[0] && b->detail_titles != b->titles_revision)) {
+    if (d->game.appid != appid || (GAME_ID_IS_STEAM(appid) && b->detail_catalog != n->catalog_revision) || (!d->game.name[0] && b->detail_titles != b->titles_revision)) {
         memset(d, 0, sizeof(*d));
         b->detail_titles = b->titles_revision;   /* a nameless game is looked up again once new titles are kept */
         int found = 0, kept = 0;
@@ -1423,6 +1441,11 @@ static void model_detail(UiBridge *b, const NetworkStatus *n, const UiViewReques
     }
     annotate(b, &d->game);
     const InstallScanEntry *e = installed_find(b, appid);
+    if (GAME_ID_IS_STEAM(appid)) {
+        ContractApp listed;
+        d->game.no_access = e && n->steam_catalog && !n->steam_from_disk && n->auth_state == 3 && network_steam_known(n) && b->ops.catalog_lookup &&
+                            b->ops.catalog_lookup(b->ops.context, appid, &listed) == 1;
+    }
     d->target_id = e ? e->target_id : 0; d->size_on_disk = e ? e->size_on_disk : 0;
     d->synchronized_at = n->metadata_updated_at ? n->metadata_updated_at : n->licenses_sync;
     d->has_sync = d->synchronized_at != 0; d->cached = n->metadata_from_disk != 0;
@@ -1821,6 +1844,9 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     } else if (in->kind == UI_INTENT_PREF_SGDB_COVERS) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.sgdb_covers = (uint8_t)in->value;  /* the images worker follows at the next sync (custom_covers_poll) */
+    } else if (in->kind == UI_INTENT_PREF_FAMILY) {
+        if (in->value > 1) { errno = EINVAL; return -1; }
+        next.ext_flags = in->value ? next.ext_flags & ~UI_EXT_HIDE_FAMILY : next.ext_flags | UI_EXT_HIDE_FAMILY;
     } else if (in->kind == UI_INTENT_PREF_DLC_TAB) {
         if (in->value > 1) { errno = EINVAL; return -1; }
         next.show_dlc_tab = (uint8_t)in->value; /* hidden while active: the next sync shows "Wszystkie" (model_account) */
@@ -1864,7 +1890,7 @@ static int prefs_change(UiBridge *b, const UiIntent *in)
     const int perf = in->kind == UI_INTENT_PREF_FPS_LIMIT || in->kind == UI_INTENT_PREF_HUD_CORNER || (size_change && in->value != 2) ||
                      in->kind == UI_INTENT_PREF_CLOUD || in->kind == UI_INTENT_PREF_SWITCH_KEYS;
     const int hz = in->kind == UI_INTENT_PREF_HZ;   /* 1.4.4: ui-hz.bin alone (ui-perf.bin stays what 1.4.3 reads) */
-    const int ext = in->kind == UI_INTENT_PREF_LIGHTBAR || in->kind == UI_INTENT_PREF_THEME ||
+    const int ext = in->kind == UI_INTENT_PREF_FAMILY || in->kind == UI_INTENT_PREF_LIGHTBAR || in->kind == UI_INTENT_PREF_THEME ||
                     (size_change && (in->value == 2 || (b->prefs.ext_flags & UI_EXT_HUD_XL)));
     /* 1.4.3 review: a ui-perf.bin written while "Zapisy w chmurze" was unknown holds the paused value (off) unless chosen now */
     if (perf) next.cloud_unknown = 0;
@@ -2705,7 +2731,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
-        b->returned=1;l->online_failure=report.online_failure;
+        b->returned=1;l->online_failure=report.online_failure;l->playing_blocked=report.playing_blocked;
         if(l->online_failure<=1&&report.online_start_stage>=SO_STAGE_TITLE&&report.online_start_stage<=SO_STAGE_SUD)
             m->last_launch_codes.online_stage=l->online_stage=report.online_start_stage;
         else if(l->online_failure&&l->online_failure<=14)
@@ -3138,7 +3164,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     cache_poll(b, n);
     titles_poll(b, n);
     languages_poll(b);
-    b->catalog_key = catalog_key(n);
+    b->catalog_key = catalog_key(n) ^ (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY);
     model_window(b, n, r);
     b->find_stale = 0;   /* lists rebuilt for the current tab/sort */
     model_carousel(b);
@@ -3244,7 +3270,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         return 0;
     /* ---- WP-J2 ---- */
     case UI_INTENT_DEFAULT_TARGET: case UI_INTENT_PREF_RENDERER: case UI_INTENT_PREF_TILES: case UI_INTENT_PREF_LANGUAGE:
-    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_SOUNDS:
+    case UI_INTENT_PREF_SYNC: case UI_INTENT_PREF_SGDB_COVERS: case UI_INTENT_PREF_DLC_TAB: case UI_INTENT_PREF_FAMILY: case UI_INTENT_PREF_SOUNDS:
     case UI_INTENT_PREF_FPS_LIMIT: case UI_INTENT_PREF_HUD_CORNER: case UI_INTENT_PREF_HUD_SIZE: case UI_INTENT_PREF_CLOUD: case UI_INTENT_PREF_SWITCH_KEYS:
     case UI_INTENT_PREF_HZ: case UI_INTENT_PREF_LIGHTBAR: case UI_INTENT_PREF_THEME: {
         int rc = prefs_change(b, in);

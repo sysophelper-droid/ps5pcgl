@@ -364,9 +364,19 @@ static const LocalNetOps fake_net = {NULL, n_connect, n_send, n_recv, n_shutdown
 
 /* ---- Steam presence hook (presence=1 starts, presence=2 fails, presence=3 the console glue) ---- */
 static unsigned presence_calls; static char presence_trace[256];
-static int presence_mode;
-static int f_presence(void *c, uint32_t appid)
+static int presence_mode,shared_mode,access_calls;
+static int f_access(void *c,uint32_t app,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel)
 {
+    (void)c;(void)app;(void)cancel;++access_calls;*family=1;
+    *owner=shared_mode==2?0:(uint32_t)player+1;
+    if(shared_mode==3)return STEAM_ACCESS_BLOCKED;
+    if(shared_mode==4&&access_calls==2)return STEAM_ACCESS_LOST;
+    if(shared_mode==5)return STEAM_ACCESS_UNKNOWN;
+    return 0;
+}
+static int f_presence(void *c, uint32_t appid,uint32_t player,uint32_t owner)
+{
+    if(appid&&shared_mode&&owner!=player+1)abort();
     (void)c; size_t n = strlen(presence_trace);
     snprintf(presence_trace + n, sizeof(presence_trace) - n, "%s%u", presence_calls++ ? "," : "", (unsigned)appid);
     if (presence_mode == 2) { errno = ECONNREFUSED; return -1; }
@@ -657,6 +667,7 @@ int main(int argc, char **argv)
     GameLaunchOps ops;
     ops_init(&ops, (int)num(argc, argv, "backend", 1));
 #if PS5PCGL_STEAM_ONLINE
+    extern int fixture_blocked;fixture_blocked=(int)num(argc,argv,"playing_blocked",0);
     ops.online_call=fixture_online_call;ops.tile=(int)num(argc,argv,"online_tile",0);
     fixture_links=(int)num(argc,argv,"links",1);fixture_sync=(int)num(argc,argv,"sync_fail",0);
     fixture_race=(int)num(argc,argv,"race",0);ops.polish=fixture_race;
@@ -699,6 +710,7 @@ int main(int argc, char **argv)
     ops.cover_light_appid = (uint32_t)num(argc, argv, "coverappid", 0); ops.cover_light = (uint32_t)num(argc, argv, "coverrgb", (long long)GAME_COVER_LIGHT_NONE);
     if (num(argc, argv, "noinstalled", 0)) ops.installed = NULL;
     if (fake.applangs) { if (!strcmp(fake.applangs, "none")) fake.applangs = ""; ops.app_languages = f_app_languages; }
+    shared_mode=(int)num(argc,argv,"family",0);if(shared_mode){ops.steam_access=f_access;if(fake.owns==1)fake.owns=2;}
     presence_mode = (int)num(argc, argv, "presence", 0);
     if (presence_mode == 1 || presence_mode == 2) ops.presence = f_presence;
     else if (presence_mode == 3) ops.presence = game_launch_presence_native;

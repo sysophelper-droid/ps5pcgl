@@ -16,7 +16,7 @@ typedef struct {
     RuntimeLaunchSpec *spec;
     uint64_t owner;
     atomic_int *cancel;
-    int tile;
+    int tile,blocked;
 } OnlineLaunch;
 void online_attach(SteamNative *);
 int online_options(uint64_t,uint32_t,SoOptions *,int save);

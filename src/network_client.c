@@ -109,7 +109,7 @@ struct NetworkClient {
     pthread_mutex_t lock;
     pthread_cond_t condition;
     pthread_cond_t call_condition;      /* NetworkNativeCall completion */
-    NetworkNativeCall *calls;unsigned call_count;int last_was_call;
+    NetworkNativeCall *calls;unsigned call_count;int last_was_call,call_running;
     atomic_int cancelled,stopping,resolver;
     int requested;
     unsigned login_generation;
@@ -146,7 +146,7 @@ static void release_owned_locked(NetworkClient *c)
     if(c->owned_apps)memset(c->owned_apps,0,c->owned_capacity*sizeof(ContractApp));
     memory_free(c->owned_apps);c->owned_apps=NULL;c->owned_capacity=0;
     library_index_destroy(c->catalog_index);c->catalog_index=NULL;++c->catalog_epoch;c->steam_committed=0;
-    c->status.library_providers=0;c->status.library_dropped=0;memset(c->status.provider_games,0,sizeof(c->status.provider_games));
+    c->status.library_providers=0;c->status.library_dropped=0;c->status.family_games=0;memset(c->status.provider_games,0,sizeof(c->status.provider_games));
 }
 static void release_part_locked(NetworkClient *c,unsigned p)
 {
@@ -225,10 +225,11 @@ static int apply_metadata_locked(NetworkClient *c,MetadataSnapshot *data,unsigne
     s->playtime_sync=data->playtime_sync;s->playtime_ready=data->playtime_ready;
     memcpy(s->playtime_counts,b->stats.playtime_counts,sizeof(s->playtime_counts));
     memcpy(s->catalog_counts,b->stats.counts,sizeof(s->catalog_counts));s->catalog_missing_names=b->stats.missing_names;
+    for(uint32_t i=0;i<b->count&&GAME_ID_IS_STEAM(b->apps[i].appid);++i)s->family_games+=b->apps[i].entitlement==CONTRACT_FAMILY;
     s->library_providers=b->stats.mask;s->library_dropped=b->stats.dropped;memcpy(s->provider_games,b->stats.provider_games,sizeof(s->provider_games));
     s->licenses_state=2;s->licenses_page=0;s->catalog_filter=c->default_catalog_filter;s->catalog_providers=LIBRARY_PROVIDERS_ALL;
     s->metadata_from_disk=disk;s->refresh_state=REFRESH_IDLE;s->licenses_failure=s->licenses_error=0;
-    if(provider==PROVIDER_STEAM){s->steam_synced_at=data->synchronized_at;s->steam_from_disk=disk;}   /* Konto Steam: its own part only */
+    if(provider==PROVIDER_STEAM){s->steam_synced_at=data->synchronized_at;s->steam_from_disk=disk;s->family_state=data->family_unavailable?NET_FAMILY_UNCONFIRMED:0;}   /* Konto Steam: its own part only */
     memset(b,0,sizeof(*b));++c->catalog_epoch;++s->catalog_revision;   /* B3: lists and open details read the catalog again */
     catalog_view_locked(c);++s->revision;return 0;
 }
@@ -246,7 +247,7 @@ static void parts_commit_locked(NetworkClient *c)
     (void)apply_metadata_locked(c,&data,PROVIDER_COUNT,&b,0);
 }
 /* Steam's part leaves the library; the other providers' parts stay (item 15). Status fields are the caller's. */
-static void steam_clear_locked(NetworkClient *c){release_owned_locked(c);c->steam_committed=0;c->status.steam_synced_at=0;c->status.steam_from_disk=0;}
+static void steam_clear_locked(NetworkClient *c){release_owned_locked(c);c->steam_committed=0;c->status.steam_synced_at=0;c->status.steam_from_disk=0;c->status.family_state=0;}
 #if PS5PCGL_BACKEND_NATIVE||defined(NETWORK_CLIENT_TEST)
 /* Steam's account is no longer known (error, signed out): its part leaves, the others are shown alone; the saved
  * Steam library is read again when the account is known again (load_metadata). */
@@ -1019,10 +1020,12 @@ static void *worker(void *context)
 #if PS5PCGL_BACKEND_NATIVE
         if(c->calls&&(!c->requested||!c->last_was_call)){
             NetworkNativeCall *call=c->calls;c->calls=call->next;call->next=NULL;--c->call_count;call->state=NETWORK_CALL_RUNNING;c->last_was_call=1;
-            int ready=native_call_ready_locked(c,call);
+            int ready=native_call_ready_locked(c,call);c->call_running=1;
             pthread_mutex_unlock(&c->lock);
             int result=ready?perform_native_call(c,call):NETWORK_CALL_OFFLINE;
             pthread_mutex_lock(&c->lock);
+            c->call_running=0;
+            if(c->requested&&c->job_generation==c->login_generation&&!atomic_load(&c->stopping))atomic_store(&c->cancelled,0);
             call->result=result;call->state=NETWORK_CALL_DONE;pthread_cond_broadcast(&c->call_condition);
             continue;
         }
@@ -1094,7 +1097,9 @@ NetworkClient *network_create_with_store(const char *directory)
  * invalidate in-flight replies before an old QR can be published. */
 static void queue_locked(NetworkClient *c,int mode,const char *attempt,unsigned generation)
 {
-    atomic_store(&c->cancelled,0);c->status.busy=1;c->status.phase=NET_DNS;c->status.mode=mode;
+    /* The running CM call still owns the transport cancellation flag. */
+    if(!c->call_running)atomic_store(&c->cancelled,0);
+    c->status.busy=1;c->status.phase=NET_DNS;c->status.mode=mode;
     c->status.result=0;c->status.verify_flags=0;c->status.elapsed_ms=0;++c->status.revision;
     c->job_generation=generation;
     memset(c->job_attempt,0,sizeof(c->job_attempt));
@@ -1313,7 +1318,7 @@ int network_catalog_set_providers(NetworkClient *c,unsigned providers)
  * two, same result as set_filter then set_providers (page reset when either changes, nothing when neither does). */
 int network_catalog_set_view(NetworkClient *c,int filter,unsigned providers)
 {
-    if(!c||filter<NETWORK_FILTER_NOT_GAMES||filter>5||!(providers&LIBRARY_PROVIDERS_ALL)||(providers&~LIBRARY_PROVIDERS_ALL)){errno=EINVAL;return -1;}
+    if(!c||filter<NETWORK_FILTER_NOT_GAMES||filter>5||!(providers&LIBRARY_PROVIDERS_ALL)||(providers&~(LIBRARY_PROVIDERS_ALL|LIBRARY_HIDE_FAMILY))){errno=EINVAL;return -1;}
     pthread_mutex_lock(&c->lock);
     if(!catalog_ready_locked(c)){pthread_mutex_unlock(&c->lock);return -1;}
     if(c->status.catalog_filter!=filter||c->status.catalog_providers!=providers){c->status.catalog_filter=filter;c->status.catalog_providers=providers;
@@ -1422,6 +1427,7 @@ void network_licenses_hide(NetworkClient *c)
 {
     if(!c)return;pthread_mutex_lock(&c->lock);
     if(c->ownership_loading) {c->ownership_loading=0;++c->login_generation;c->status.refresh_state=REFRESH_CANCELLED;
+        if(c->status.family_state==NET_FAMILY_CHECKING)c->status.family_state=NET_FAMILY_UNCONFIRMED;
         if(!committed(c)){c->status.licenses_state=0;c->status.licenses_count=0;}
         clear_incoming_locked(c);atomic_store(&c->cancelled,1);++c->status.revision;}
     pthread_mutex_unlock(&c->lock);
@@ -1790,10 +1796,12 @@ int network_owns_app_live(NetworkClient *c,uint32_t appid)
 {
     if(!c||!appid)return -1;
     int owned=-1;pthread_mutex_lock(&c->lock);
-    /* Live list: 1/0. Saved list (this session has not synced, or offline while reconnecting): -2 when listed, else -1. */
+    /* Live list: 1 personal, 2 shared, 0 absent. Saved list (this session has not synced, or offline while reconnecting): -2 when listed, else -1. */
     if(c->steam_committed&&catalog_ready_locked(c)&&c->owned_apps){
-        int found=owned_find_locked(c,appid)!=NULL;
-        owned=c->status.metadata_from_disk||c->status.auth_state!=3?(found?-2:-1):found;
+        const ContractApp *app=owned_find_locked(c,appid);
+        if(c->status.steam_from_disk||c->status.auth_state!=3)owned=app?-2:-1;
+        else if(app&&app->entitlement==CONTRACT_FAMILY)owned=c->status.family_state?-2:2;
+        else owned=app?1:0;
     }
     pthread_mutex_unlock(&c->lock);return owned;
 }
@@ -1834,10 +1842,13 @@ int network_native_call(NetworkClient *c,NetworkNativeCall *call,atomic_int *can
     if(network_native_submit(c,call))return -1;
     pthread_mutex_lock(&c->lock);
     while(call->state!=NETWORK_CALL_DONE){
-        if(cancel&&atomic_load(cancel)&&call->state==NETWORK_CALL_QUEUED&&call_unlink_locked(c,call)){
-            call->result=STEAM_IO_CANCELLED_CALL;call->state=NETWORK_CALL_DONE;break;
+        if(cancel&&atomic_load(cancel)){
+            if(call->state==NETWORK_CALL_QUEUED&&call_unlink_locked(c,call)){
+                call->result=STEAM_IO_CANCELLED_CALL;call->state=NETWORK_CALL_DONE;break;
+            }
+            if(call->state==NETWORK_CALL_RUNNING&&call->interruptible)atomic_store(&c->cancelled,1);
         }
-        struct timespec at;call_deadline(&at,100);pthread_cond_timedwait(&c->call_condition,&c->lock,&at);
+        struct timespec at;call_deadline(&at,call->interruptible?20:100);pthread_cond_timedwait(&c->call_condition,&c->lock,&at);
     }
     int result=call->result;pthread_mutex_unlock(&c->lock);return result;
 }
@@ -1846,6 +1857,7 @@ void network_native_withdraw(NetworkClient *c,NetworkNativeCall *call)
     if(!c||!call)return;
     pthread_mutex_lock(&c->lock);
     if(call->state==NETWORK_CALL_QUEUED&&call_unlink_locked(c,call)){call->result=STEAM_IO_CANCELLED_CALL;call->state=NETWORK_CALL_DONE;}
+    if(call->state==NETWORK_CALL_RUNNING&&call->interruptible)atomic_store(&c->cancelled,1);
     while(call->state==NETWORK_CALL_RUNNING||call->state==NETWORK_CALL_QUEUED){struct timespec at;call_deadline(&at,100);pthread_cond_timedwait(&c->call_condition,&c->lock,&at);}
     pthread_mutex_unlock(&c->lock);
 }

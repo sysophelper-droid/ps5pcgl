@@ -89,6 +89,36 @@ class LibraryMergeTests(unittest.TestCase):
         self.lib.memory_free(out)
         return rc, 0, rows, stats
 
+    def test_family_filter_retention_and_priority_across_providers(self):
+        l=self.lib
+        personal=self.apps(STEAM,[20,90],lambda _:0)
+        prior=self.apps(STEAM,[10,20,30,40,80,100],lambda _:0)
+        for i in [0,1,2,3,5]:prior[i].entitlement=3
+        out,count=C.POINTER(App)(),C.c_uint32()
+        self.assertEqual(l.library_merge(C.byref(Part(STEAM,personal,2)),1,C.byref(out),C.byref(count),None),0)
+        try:
+            self.assertEqual(l.library_retain_family(C.byref(out),C.byref(count),prior,len(prior),0,None,0),4)
+            self.assertEqual([(a.appid,a.entitlement,a.has_playtime) for a in out[:count.value]],
+                             [(10,3,0),(20,0,1),(30,3,0),(40,3,0),(90,0,0),(100,3,0)])
+            index=l.library_index_build(out,count)
+            try:
+                for mask,want in [(ALL,6),(ALL|65536,2),(1|65536,2),(1,6)]:
+                    self.assertEqual(l.library_index_select_providers(index,b'',0,mask,0),0)
+                    self.assertEqual(l.library_index_count(index),want)
+            finally:l.library_index_destroy(index)
+        finally:l.memory_free(out)
+        allowed=(C.c_uint32*1)(40)
+        out,count=C.POINTER(App)(),C.c_uint32()
+        try:
+            self.assertEqual(l.library_retain_family(C.byref(out),C.byref(count),prior,len(prior),0,allowed,1),1)
+            self.assertEqual(out[0].appid,40)
+        finally:l.memory_free(out)
+        duplicates=self.apps(STEAM,[5,5]);duplicates[0].entitlement=3;duplicates[1].name=b'personal'
+        self.assertEqual(self.merge([(STEAM,duplicates,2)])[2][0][2],b'personal')
+        full=self.apps(STEAM,range(1,20001));full[0].entitlement=3
+        _,_,rows,stats=self.merge([(STEAM,full,20000),(GOG,self.apps(GOG,[5]),1)])
+        self.assertEqual((rows[0][0],rows[-1][0],stats.dropped),(2,gid(GOG,5),1))
+
     def test_parts_in_any_order_become_one_ascending_array_with_contiguous_provider_ranges(self):
         rng = random.Random(66)
         locals_ = {p: sorted(rng.sample(range(1, 50000), n)) for p, n in [(STEAM, 900), (EPIC, 300), (GOG, 40), (LOCAL, 5)]}

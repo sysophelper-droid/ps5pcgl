@@ -33,11 +33,14 @@ int steam_cm_connect(SteamCM *c){
  cJSON_Delete(json);if(rc)return rc;
  unsigned char hello[16];SteamWriter w;sw_init(&w,hello,sizeof(hello));sw_var(&w,1,65580);return steam_cm_send(c,9805,(SteamSlice){hello,w.size},0,NULL);
 }
-int steam_cm_send(SteamCM *c,unsigned kind,SteamSlice body,uint64_t job,const char *method){
+static int send_until(SteamCM *c,unsigned kind,SteamSlice body,uint64_t job,const char *method,uint64_t deadline){
  if(!c||!c->tls||body.size>STEAM_MESSAGE_LIMIT-1024)return STEAM_IO_PROTOCOL;
  unsigned char header[512];SteamWriter h;sw_init(&h,header,sizeof(header));sw_fixed(&h,1,(kind==9804||kind==9805)?0:c->steamid);sw_var(&h,2,(kind==9804||kind==9805)?0:(uint32_t)c->session);if(job)sw_fixed(&h,10,job);if(method)sw_string(&h,12,method);sw_var(&h,32,1);if(h.error)return STEAM_IO_LIMIT;
  size_t n=8+h.size+body.size;unsigned char *message=memory_alloc(n);if(!message)return STEAM_IO_LIMIT;steam_put32(message,kind|0x80000000u);steam_put32(message+4,(uint32_t)h.size);memcpy(message+8,header,h.size);if(body.size)memcpy(message+8+h.size,body.data,body.size);
- int rc=steam_ws_send(c->tls,2,message,n,np_milliseconds()+8000);memset(message,0,n);memory_free(message);if(rc)c->broken=1;return rc;
+ int rc=steam_ws_send(c->tls,2,message,n,deadline);memset(message,0,n);memory_free(message);if(rc)c->broken=1;return rc;
+}
+int steam_cm_send(SteamCM *c,unsigned kind,SteamSlice body,uint64_t job,const char *method){
+ return send_until(c,kind,body,job,method,np_milliseconds()+8000);
 }
 static int dispatch(SteamCM *c,SteamSlice packet,unsigned depth){
  if(depth>4||packet.size<8)return STEAM_IO_PROTOCOL;uint32_t raw=steam_le32(packet.data),size=steam_le32(packet.data+4);unsigned kind=raw&0x7fffffffu;
@@ -58,7 +61,7 @@ static int dispatch(SteamCM *c,SteamSlice packet,unsigned depth){
   size_t at=0;unsigned count=0;int rc=0;while(at<all.size){if(all.size-at<4||++count>4096){rc=STEAM_IO_PROTOCOL;break;}uint32_t n=steam_le32(all.data+at);at+=4;if(!n||n>all.size-at){rc=STEAM_IO_PROTOCOL;break;}rc=dispatch(c,(SteamSlice){all.data+at,n},depth+1);if(rc)break;at+=n;}if(plain)memset(plain,0,(size_t)unzipped);memory_free(plain);return rc;
  }
  uint64_t target=0;if(sr_u64(header,11,&target)<0)return STEAM_IO_PROTOCOL;
- if(c->waiting&&target==c->waiting){if(c->seen||kind!=c->expected)return STEAM_IO_PROTOCOL;if(c->part){int part_rc=c->part(c->part_context,body);if(part_rc<0)return part_rc;c->seen=part_rc==1;return 0;}uint64_t result=2;if(sr_u64(header,13,&result)<0)return STEAM_IO_PROTOCOL;c->result=(int)result;c->reply=memory_alloc(body.size+1);if(!c->reply)return STEAM_IO_LIMIT;memcpy(c->reply,body.data,body.size);c->reply[body.size]=0;c->reply_size=body.size;c->seen=1;}
+ if(c->waiting&&target==c->waiting){if(c->seen||kind!=c->expected)return STEAM_IO_PROTOCOL;if(c->part){int part_rc=c->part(c->part_context,body);if(part_rc<0)return part_rc;c->seen=part_rc==1;return 0;}uint64_t result=2;if(sr_u64(header,13,&result)<0||result>INT32_MAX)return STEAM_IO_PROTOCOL;c->result=(int)result;c->reply=memory_alloc(body.size+1);if(!c->reply)return STEAM_IO_LIMIT;memcpy(c->reply,body.data,body.size);c->reply[body.size]=0;c->reply_size=body.size;c->seen=1;}
  else if(c->notify)return c->notify(c->context,kind,header,body);
  return 0;
 }
@@ -75,7 +78,8 @@ static unsigned expected_reply(unsigned kind){
 }
 int steam_cm_request(SteamCM *c,unsigned kind,SteamSlice body,const char *method,unsigned timeout,SteamSlice *reply,int *result){
  if(c->reply)memset(c->reply,0,c->reply_size);memory_free(c->reply);c->reply=NULL;c->reply_size=0;c->seen=0;c->waiting=++c->job;c->expected=expected_reply(kind);
- int rc=steam_cm_send(c,kind,body,c->waiting,method);if(rc){c->waiting=0;return rc;}uint64_t end=np_milliseconds()+timeout;
+ uint64_t start=np_milliseconds(),end=start+timeout;
+ int rc=send_until(c,kind,body,c->waiting,method,timeout<8000?end:start+8000);if(rc){c->waiting=0;return rc;}
  while(!c->seen){uint64_t now=np_milliseconds();if(now>=end){rc=STEAM_IO_TIMEOUT;break;}rc=steam_cm_pump(c,(unsigned)(end-now));if(rc)break;}
  c->waiting=0;if(rc)return rc;*reply=(SteamSlice){c->reply,c->reply_size};*result=c->result;return 0;
 }

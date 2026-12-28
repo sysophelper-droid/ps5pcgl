@@ -38,7 +38,7 @@ int contract_library(int w,Provider *p,uint32_t *ids,unsigned capacity,unsigned 
     int ok=s.count<=CONTRACT_MAX_LIBRARY_GAMES&&(s.apps||!s.count);
     for(uint32_t i=0;ok&&i<s.count;++i){uint32_t id=s.apps[i].appid;ok=game_id_valid(id)&&(int)GAME_ID_PROVIDER(id)==ops(w)->id;for(uint32_t j=0;ok&&j<i;++j)ok=s.apps[j].appid!=id;}
     for(uint32_t i=0;i<s.count&&i<capacity;++i)ids[i]=s.apps[i].appid;
-    *count=s.count;*tagged=ok;memory_free(s.apps);return 0;
+    *count=s.count;*tagged=ok;memory_free(s.family_allowed);memory_free(s.apps);return 0;
 }
 int contract_known(int w,const char *owner,uint32_t id){return ops(w)->artwork_known(owner,id);}
 int contract_cover(int w,const char *owner,uint32_t id,size_t *size){

@@ -2,10 +2,25 @@
 #ifndef PS5PCGL_STEAM_NATIVE_INTERNAL_H
 #define PS5PCGL_STEAM_NATIVE_INTERNAL_H
 #include "steam_native.h"
+#include "memory_budget.h"
 #define STEAM_TOKEN_MAX 8192
 #define STEAM_LICENSE_MAX 20000
 #define STEAM_APP_CACHE_MS 60000u
 typedef struct {uint32_t id;uint64_t token;} SteamLicense;
+#define STEAM_FAMILY_MEMBERS 6u
+#define STEAM_FAMILY_LICENSES ((STEAM_FAMILY_MEMBERS-1)*STEAM_LICENSE_MAX)
+#define STEAM_FAMILY_APPS 20000u
+#define STEAM_FAMILY_PACKAGE_APPS 524288u
+#define STEAM_FAMILY_DEPOTS 262144u
+typedef struct {uint32_t id,owner;uint64_t token;} FamilyLicense;
+typedef struct {uint32_t id;unsigned char owners,dlc,licensed;} FamilyGrant;
+typedef struct {
+ FamilyGrant *apps,*depots;size_t count,depot_count;
+ uint32_t owners[STEAM_FAMILY_MEMBERS];unsigned generation;uint64_t player;int ready;
+} SteamFamily;
+static inline void steam_family_clear(SteamFamily *f){
+ memory_free(f->apps);memory_free(f->depots);*f=(SteamFamily){0};
+}
 /* Installed only by the app's account worker. A notification never performs CM I/O. */
 enum { NATIVE_QR, NATIVE_RESTORE, NATIVE_CONNECT, NATIVE_CONNECTED, NATIVE_DISCONNECT, NATIVE_CLEAR, NATIVE_LOGOUT };
 typedef struct {
@@ -20,6 +35,10 @@ struct SteamNative {
  char token[STEAM_TOKEN_MAX+1];uint64_t steamid,client_id;unsigned char request_id[128];size_t request_size;
  uint64_t qr_deadline,next_poll,last_heartbeat,last_renewal;unsigned heartbeat,retries;uint64_t next_retry,retry_deadline;
  int logged_on,license_ready;unsigned license_generation;SteamLicense *licenses;size_t license_count;
+ FamilyLicense *foreign;size_t foreign_count;int foreign_limit;
+ SteamFamily family; /* CM grants, never serialized */
+ uint32_t playing_owner,presence_player,presence_app,presence_owner;
+ int presence_blocked;
  char store_directory[1024];int store_enabled,store_state,restore_checked;
  unsigned char saved_digest[32];uint64_t store_retry;
  /* Task 41: CDN cell from CMsgClientLogonResponse.cell_id (0 = unknown) and
@@ -32,7 +51,7 @@ struct SteamNative {
   * reconnect) and Steam's ClientPlayingSessionState (another device plays: playtime is not counted here). */
  uint32_t playing_app;int playing_blocked;
  /* Diagnostic aggregate of the last license list (catalog.breakdown 30-33, docs/research/STEAM_GAME_COUNT.md section 6):
-  * [0] own Expired skipped, [1] other owner skipped (Steam Family), [2] kept with a problem flag, [3] kept with any flag. */
+  * [0] own Expired skipped, [1] other owner seen (Steam Family), [2] kept with a problem flag, [3] kept with any flag. */
  uint32_t license_stats[4];
  /* Variant B (docs/research/STEAM_GAME_COUNT.md section 7): the last successful Player.GetOwnedGames#1 list of this sign-in
   * (sorted AppIDs, managed), bound to owned_games_owner = steamid; freed by steam_native_cancel. Never logged. */
@@ -42,6 +61,7 @@ struct SteamNative {
   * freed by steam_native_cancel. Public product data only, never logged. */
  uint32_t app_cache_id;unsigned char *app_cache_text;size_t app_cache_size;uint64_t app_cache_change,app_cache_at,app_cache_owner;
  /* Catalog progress for Konto Steam (steam_native_set_progress; NULL none). */
+ SteamCatalogPreview preview;void *preview_context;
  SteamSyncProgress progress;void *progress_context;
 };
 static inline void steam_native_progress(SteamNative *s,unsigned step,size_t done,size_t total){
@@ -69,6 +89,19 @@ typedef struct {int source,query;uint32_t list_size,list_reported,matched,moved,
 #define STEAM_OWNED_REPLY_LIMIT (4u*1024u*1024u)   /* response bytes (no appinfo: ~10 bytes per entry) */
 void steam_catalog_classify(ContractApp *apps,const unsigned char *origin,size_t count,const uint32_t *list,size_t list_count,int source,SteamCatalogClassification *out);
 void steam_catalog_classification_emit(const SteamCatalogClassification *c);
+/* Shared by the library and install/launch after a restart or reconnect. */
+int steam_sorted_has(const uint32_t *list,size_t count,uint32_t id);
+static inline const FamilyGrant *steam_family_find(const FamilyGrant *v,size_t n,uint32_t id){
+ size_t lo=0,hi=n;while(lo<hi){size_t m=lo+(hi-lo)/2;if(v[m].id<id)lo=m+1;else hi=m;}
+ return lo<n&&v[lo].id==id?v+lo:NULL;
+}
+static inline uint32_t steam_family_owner(const SteamNative *s,uint32_t app){
+ const SteamFamily *f=&s->family;
+ if(!app||!f->ready||f->generation!=s->license_generation||f->player!=s->steamid)return 0;
+ const FamilyGrant *a=steam_family_find(f->apps,f->count,app);
+ if(a&&!a->dlc)for(unsigned i=0;i<STEAM_FAMILY_MEMBERS;++i)if(a->owners&(1u<<i))return f->owners[i];
+ return 0;
+}
 void steam_native_disconnect(SteamNative *);
 int steam_native_token_identity(const char *token,uint64_t *id);
 void steam_secure_zero(void *data,size_t size);
@@ -91,6 +124,7 @@ int steam_pics_access_tokens(SteamNative *s,const uint32_t *apps,size_t count,ui
  * < 0 aborts the request with that code. */
 enum {STEAM_PICS_FOUND,STEAM_PICS_MISSING_TOKEN,STEAM_PICS_UNKNOWN};
 typedef int (*SteamPicsVisitor)(void *context,uint32_t id,int state,uint64_t change_number,SteamSlice buffer);
+int steam_pics_family(SteamNative *,const uint32_t *,const uint64_t *,size_t,SteamPicsVisitor,void *,unsigned);
 int steam_pics_product(SteamNative *s,int packages,const uint32_t *ids,const uint64_t *tokens,size_t count,SteamPicsVisitor visitor,void *context);
 /* steam_cm.c: 1 when a send/receive failed (possibly mid-frame) or there is
  * no transport, so the CM stream must not be reused; 0 when only a complete

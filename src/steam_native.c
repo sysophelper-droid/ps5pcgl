@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#include <unistd.h>
+#include <fcntl.h>
 void steam_secure_zero(void *p,size_t n){volatile unsigned char *v=p;while(n--)*v++=0;}
 static int auth_error(int r){return r==5||r==15||r==18||r==26||r==27||r==63||r==65||r==85||r==88||r==121;}
 int steam_native_token_identity(const char *token,uint64_t *id){
@@ -29,8 +31,28 @@ int steam_native_token_identity(const char *token,uint64_t *id){
 static void lifecycle(SteamNative *s,unsigned event){
  if(s->hooks)s->hooks->session(s,event,(SteamSlice){0});
 }
-void steam_native_disconnect(SteamNative *s){lifecycle(s,NATIVE_DISCONNECT);steam_cm_destroy(s->cm);s->cm=NULL;s->logged_on=0;s->license_ready=0;memory_free(s->licenses);s->licenses=NULL;s->license_count=0;memory_free(s->owned_depots);s->owned_depots=NULL;s->owned_depot_count=0;s->owned_depot_ready=0;memory_free(s->owned_pkg_apps);s->owned_pkg_apps=NULL;s->owned_pkg_app_count=0;}
-static void invalid(SteamNative *s){lifecycle(s,NATIVE_LOGOUT);steam_artwork_clear();steam_native_disconnect(s);steam_secure_zero(s->token,sizeof(s->token));steam_secure_zero(s->request_id,sizeof(s->request_id));s->request_size=0;s->steamid=0;s->status.state=8;memset(s->status.steamid,0,sizeof(s->status.steamid));memset(s->status.challenge,0,sizeof(s->status.challenge));steam_secure_zero(s->status.persona,sizeof(s->status.persona));steam_secure_zero(s->saved_digest,sizeof(s->saved_digest));
+static void licences_clear(SteamNative *s){
+ if(s->licenses)steam_secure_zero(s->licenses,s->license_count*sizeof(*s->licenses));
+ if(s->foreign)steam_secure_zero(s->foreign,s->foreign_count*sizeof(*s->foreign));
+ memory_free(s->licenses);memory_free(s->foreign);s->licenses=NULL;s->foreign=NULL;
+ s->license_count=s->foreign_count=0;s->foreign_limit=s->license_ready=0;steam_family_clear(&s->family);
+ memset(s->license_stats,0,sizeof(s->license_stats));
+}
+void steam_native_disconnect(SteamNative *s){lifecycle(s,NATIVE_DISCONNECT);steam_cm_destroy(s->cm);s->cm=NULL;s->logged_on=0;licences_clear(s);memory_free(s->owned_depots);s->owned_depots=NULL;s->owned_depot_count=0;s->owned_depot_ready=0;memory_free(s->owned_pkg_apps);s->owned_pkg_apps=NULL;s->owned_pkg_app_count=0;}
+static void clear_presence(SteamNative *s){
+ s->playing_app=s->playing_owner=s->presence_app=s->presence_player=s->presence_owner=0;s->playing_blocked=s->presence_blocked=0;
+}
+static void discard_request(SteamNative *s){
+ if(s->store_enabled){
+  char file[1056];snprintf(file,sizeof(file),"%s/presence.req",s->store_directory);(void)unlink(file);
+  snprintf(file,sizeof(file),"%s/presence.req.tmp",s->store_directory);(void)unlink(file);
+ }
+}
+static void clear_account_cache(SteamNative *s){
+ memory_free(s->app_cache_text);s->app_cache_text=NULL;s->app_cache_size=0;s->app_cache_id=0;s->app_cache_owner=0;
+ memory_free(s->owned_games);s->owned_games=NULL;s->owned_game_count=0;s->owned_games_owner=0;
+}
+static void invalid(SteamNative *s){discard_request(s);clear_presence(s);clear_account_cache(s);lifecycle(s,NATIVE_LOGOUT);steam_artwork_clear();steam_native_disconnect(s);steam_secure_zero(s->token,sizeof(s->token));steam_secure_zero(s->request_id,sizeof(s->request_id));s->request_size=0;s->steamid=0;s->status.state=8;memset(s->status.steamid,0,sizeof(s->status.steamid));memset(s->status.challenge,0,sizeof(s->status.challenge));steam_secure_zero(s->status.persona,sizeof(s->status.persona));steam_secure_zero(s->saved_digest,sizeof(s->saved_digest));
  if(s->store_enabled){(void)steam_session_store_begin_logout(s->store_directory);(void)steam_session_store_clear_credentials(s->store_directory);s->store_state=STEAM_STORE_PENDING;}}
 static void persist(SteamNative *s){
  if(!s->store_enabled||s->status.state!=3||s->logged_on!=1||!s->token[0]||np_milliseconds()<s->store_retry)return;
@@ -70,6 +92,70 @@ static int persona_text(const char *s){const unsigned char *p=(const unsigned ch
  for(size_t i=0;i<n;){unsigned c=p[i],k=c<0x80?0:(c&0xe0)==0xc0?1:(c&0xf0)==0xe0?2:(c&0xf8)==0xf0?3:9;if(k==9||i+k>=n)return 0;if(c<32||c==127)return 0;
   uint32_t v=k?c&(0x3fu>>k):c;for(unsigned j=1;j<=k;++j){if((p[i+j]&0xc0)!=0x80)return 0;v=(v<<6)|(p[i+j]&0x3f);}
   if((k==1&&v<0x80)||(k==2&&(v<0x800||(v>=0xd800&&v<=0xdfff)))||(k==3&&(v<0x10000||v>0x10ffff))||(v>=0x80&&v<0xa0))return 0;i+=k+1;}return 1;}
+/* Keep owner/package pairs separate, including their PICS tokens. The optional
+ * allocation can fail or fill before the last personal licence arrives. */
+static int foreign_order(const void *x,const void *y){
+ const FamilyLicense *a=x,*b=y;
+ if(a->owner!=b->owner)return a->owner<b->owner?-1:1;
+ return a->id<b->id?-1:a->id>b->id;
+}
+static int license_list(SteamNative *s,SteamSlice body){
+ uint64_t result=2;if(body.size>STEAM_MESSAGE_LIMIT||sr_u64(body,1,&result)!=1||result!=1)return STEAM_IO_PROTOCOL;
+ SteamLicense *own=memory_calloc(STEAM_LICENSE_MAX,sizeof(*own));if(!own)return STEAM_IO_LIMIT;
+ size_t count=0,n=0,cap=0;FamilyLicense *foreign=NULL;int limit=0,rc=STEAM_IO_PROTOCOL;
+ uint32_t stats[4]={0},skipped=0;SteamReader r;sr_init(&r,body);
+ while(sr_next(&r)>0)if(r.field==2){
+  uint64_t id=0,owner=0,flags=0,token=0;
+  if(r.wire!=2)goto done;
+  SteamReader row;sr_init(&row,r.bytes);unsigned seen=0;int personal=0,bad=0;
+  while(sr_next(&row)>0){
+   if(row.field!=1&&row.field!=7&&row.field!=12&&row.field!=17)continue;
+   /* Owner can be the last field. Validate the whole row before deciding
+    * whether its error affects the player's transaction. */
+   if(row.field==12&&row.number==(uint32_t)s->steamid)personal=1;
+   if(row.wire||(seen&(1u<<row.field))||(row.field!=17&&row.number>UINT32_MAX)){bad=1;continue;}
+   seen|=1u<<row.field;
+   if(row.field==1)id=row.number;else if(row.field==7)flags=row.number;else if(row.field==12)owner=row.number;else token=row.number;
+  }
+  if(row.error&&!owner)goto done;
+  if(!personal){
+   if(row.error||bad||!(seen&2)){++stats[1];++skipped;continue;}
+   ++stats[1];if(!owner||!id||(flags&8)||limit)continue;
+   if(n==cap){
+    size_t next=cap?cap*2:64;if(next>STEAM_FAMILY_LICENSES)next=STEAM_FAMILY_LICENSES;
+    FamilyLicense *more=next>cap?memory_realloc(foreign,next*sizeof(*more)):NULL;
+    if(!more){limit=1;continue;}foreign=more;cap=next;
+   }
+   foreign[n++]=(FamilyLicense){(uint32_t)id,(uint32_t)owner,token};continue;
+  }
+  if(bad||row.error||!(seen&2))goto done;
+  if(flags&8){++stats[0];continue;}
+  size_t i;for(i=0;i<count;++i)if(own[i].id==id)break;
+  if(i<count){if(own[i].token!=token)goto done;continue;}
+  if(count==STEAM_LICENSE_MAX){rc=STEAM_IO_LIMIT;goto done;}
+  own[count++]=(SteamLicense){(uint32_t)id,token};
+  if(flags&(4|16|32|1024|2048|8192))++stats[2];if(flags)++stats[3];
+ }
+ if(r.error)goto done;
+ if(n)qsort(foreign,n,sizeof(*foreign),foreign_order);
+ size_t kept=0,members=0;
+ for(size_t i=0,next;i<n&&!limit;i=next){
+  int conflict=0;next=i+1;
+  while(next<n&&!foreign_order(foreign+i,foreign+next)){if(foreign[i].token!=foreign[next].token)conflict=1;++next;}
+  if(conflict){skipped+=(uint32_t)(next-i);continue;}
+  if(!kept||foreign[kept-1].owner!=foreign[i].owner){if(++members>=STEAM_FAMILY_MEMBERS){limit=1;break;}}
+  foreign[kept++]=foreign[i];
+ }
+ if(limit)kept=0;
+ if(n>kept)steam_secure_zero(foreign+kept,(n-kept)*sizeof(*foreign));
+ licences_clear(s);s->licenses=own;s->license_count=count;own=NULL;
+ if(kept){s->foreign=foreign;s->foreign_count=kept;foreign=NULL;}
+ s->foreign_limit=limit;s->license_ready=1;++s->license_generation;memcpy(s->license_stats,stats,sizeof(stats));rc=0;
+ diag_emit(DIAG_CATALOG_BREAKDOWN,83,(int)skipped);
+done:
+ if(own)steam_secure_zero(own,count*sizeof(*own));if(foreign)steam_secure_zero(foreign,n*sizeof(*foreign));
+ memory_free(own);memory_free(foreign);return rc;
+}
 int steam_native_notify(void *ctx,unsigned kind,SteamSlice header,SteamSlice body){
  SteamNative *s=ctx;(void)header;
  if((kind==767||kind==766)&&s->hooks){s->hooks->friends(s,kind,body);return 0;}
@@ -82,29 +168,29 @@ int steam_native_notify(void *ctx,unsigned kind,SteamSlice header,SteamSlice bod
  /* ClientAccountInfo (B1): persona_name (1) shown in Ustawienia, never logged. Optional: a missing, oversized or invalid
   * name leaves "" and never breaks the CM session; Steam may send it twice (the last one wins, also an invalid one). */
  if(kind==768){char name[129]={0};int ok=sr_string(body,1,name,sizeof(name))==1&&persona_text(name);if(ok)memcpy(s->status.persona,name,sizeof(name));else steam_secure_zero(s->status.persona,sizeof(s->status.persona));steam_secure_zero(name,sizeof(name));diag_emit(DIAG_STEAM_STAGE,ok?16:17,0);return 0;}
- if(kind==9600){uint64_t blocked=0;if(sr_u64(body,2,&blocked)<0)return STEAM_IO_PROTOCOL;s->playing_blocked=blocked!=0;return 0;}   /* ClientPlayingSessionState */
+ if(kind==9600){uint64_t blocked=0;if(sr_u64(body,2,&blocked)<0)return STEAM_IO_PROTOCOL;s->playing_blocked=blocked!=0;if(blocked&&s->playing_app)s->presence_blocked=1;return 0;}   /* ClientPlayingSessionState */
  if(kind==757){uint64_t result=0;if(sr_u64(body,1,&result)<0)return STEAM_IO_PROTOCOL;s->status.result=(int)result;s->logged_on=-1;s->status.state=auth_error((int)result)?8:7;return 0;}
- if(kind==780){uint64_t result=2;if(sr_u64(body,1,&result)<0||result!=1)return STEAM_IO_PROTOCOL;
-  SteamLicense *licenses=memory_calloc(STEAM_LICENSE_MAX,sizeof(*licenses));if(!licenses)return STEAM_IO_LIMIT;size_t count=0;SteamReader r;sr_init(&r,body);
-  uint32_t stats[4]={0};   /* catalog.breakdown 30-33: counts only */
-  while(sr_next(&r)>0)if(r.field==2){uint64_t id=0,owner=0,flags=0,token=0;if(r.wire!=2||sr_u64(r.bytes,1,&id)!=1||id>UINT32_MAX||sr_u64(r.bytes,12,&owner)<0||sr_u64(r.bytes,7,&flags)<0||sr_u64(r.bytes,17,&token)<0){memory_free(licenses);return STEAM_IO_PROTOCOL;}
-   if(owner!=(uint32_t)s->steamid)++stats[1];else if(flags&8)++stats[0];
-   if(owner!=(uint32_t)s->steamid||(flags&8))continue;if(count==STEAM_LICENSE_MAX){memory_free(licenses);return STEAM_IO_LIMIT;}
-   size_t i;for(i=0;i<count;++i)if(licenses[i].id==id)break;if(i<count){if(licenses[i].token!=token){memory_free(licenses);return STEAM_IO_PROTOCOL;}continue;}licenses[count++]=(SteamLicense){(uint32_t)id,token};
-   if(flags&(4|16|32|1024|2048|8192))++stats[2];if(flags)++stats[3];   /* Pending, Cancelled*, FraudLock, NotActivated, PendingRefund */
-  }
-  if(r.error){memory_free(licenses);return STEAM_IO_PROTOCOL;}memory_free(s->licenses);s->licenses=licenses;s->license_count=count;s->license_ready=1;++s->license_generation;
-  memcpy(s->license_stats,stats,sizeof(stats));
- }
+ if(kind==780)return license_list(s,body);
  return 0;
 }
+void steam_native_set_preview(SteamNative *s,SteamCatalogPreview cb,void *context){s->preview=cb;s->preview_context=cb?context:NULL;}
 void steam_native_set_progress(SteamNative *s,SteamSyncProgress progress,void *context){if(s){s->progress=progress;s->progress_context=progress?context:NULL;}}
-SteamNative *steam_native_create(atomic_int *cancelled){SteamNative *s=memory_calloc(1,sizeof(*s));if(s){s->cancelled=cancelled;s->status.poll_ms=1000;}return s;}
-void steam_native_cancel(SteamNative *s){if(!s)return;lifecycle(s,NATIVE_CLEAR);memory_free(s->app_cache_text);s->app_cache_text=NULL;s->app_cache_size=0;s->app_cache_id=0;s->app_cache_owner=0;memory_free(s->owned_games);s->owned_games=NULL;s->owned_game_count=0;s->owned_games_owner=0;steam_artwork_clear();steam_native_disconnect(s);steam_secure_zero(s->token,sizeof(s->token));steam_secure_zero(s->request_id,sizeof(s->request_id));s->request_size=0;s->steamid=0;s->playing_app=0;s->playing_blocked=0;steam_secure_zero(&s->status,sizeof(s->status));s->status=(SteamNativeStatus){.state=5,.poll_ms=1000};}
+/* The standalone presence process reads its request before creating its one
+ * session. Never use a lender from a different saved login or a previous game. */
+static struct {uint32_t app,player,owner;} presence;
+void steam_native_presence_bind(uint32_t app,uint32_t player,uint32_t owner){
+ presence.app=app;presence.player=player;presence.owner=owner;
+}
+SteamNative *steam_native_create(atomic_int *cancelled){
+ SteamNative *s=memory_calloc(1,sizeof(*s));if(s){s->cancelled=cancelled;s->status.poll_ms=1000;
+  s->presence_app=presence.app;s->presence_player=presence.player;s->presence_owner=presence.owner;}
+ if(presence.app)steam_secure_zero(&presence,sizeof(presence));return s;
+}
+void steam_native_cancel(SteamNative *s){if(!s)return;lifecycle(s,NATIVE_CLEAR);clear_account_cache(s);steam_artwork_clear();steam_native_disconnect(s);steam_secure_zero(s->token,sizeof(s->token));steam_secure_zero(s->request_id,sizeof(s->request_id));s->request_size=0;s->steamid=0;clear_presence(s);steam_secure_zero(&s->status,sizeof(s->status));s->status=(SteamNativeStatus){.state=5,.poll_ms=1000};}
 void steam_native_destroy(SteamNative *s){if(!s)return;steam_native_cancel(s);steam_secure_zero(s,sizeof(*s));memory_free(s);}
 static int connect_cm(SteamNative *s){s->cm=steam_cm_create(s->cancelled,steam_native_notify,s);return s->cm?steam_cm_connect(s->cm):STEAM_IO_LIMIT;}
 int steam_native_begin(SteamNative *s){
- lifecycle(s,NATIVE_LOGOUT);steam_native_cancel(s);s->restore_checked=1;
+ discard_request(s);lifecycle(s,NATIVE_LOGOUT);steam_native_cancel(s);s->restore_checked=1;
  if(s->store_enabled){int error=steam_session_store_begin_logout(s->store_directory);if(steam_session_store_clear_credentials(s->store_directory))error=-1;if(!error&&steam_session_store_finish_logout(s->store_directory))error=-1;s->store_state=error?STEAM_STORE_ERROR:STEAM_STORE_EMPTY;steam_secure_zero(s->saved_digest,sizeof(s->saved_digest));s->store_retry=0;}
  /* An unwritable store (e.g. read-only private root) must not block login: the
   * session then stays in RAM and the UI reports that it will not be remembered. */
@@ -122,7 +208,7 @@ static int logon(SteamNative *s){
  rc=w.error?STEAM_IO_LIMIT:steam_cm_send(s->cm,5514,(SteamSlice){request,w.size},0,NULL);steam_secure_zero(request,sizeof(request));if(rc)return rc;
  uint64_t deadline=np_milliseconds()+30000;for(uint64_t now;!s->logged_on&&(now=np_milliseconds())<deadline;){rc=steam_cm_pump(s->cm,(unsigned)(deadline-now));if(rc)return rc;}
  if(s->logged_on!=1)return s->status.state==8?STEAM_IO_PROTOCOL:STEAM_IO_TIMEOUT;s->status.state=3;s->status.result=1;snprintf(s->status.steamid,sizeof(s->status.steamid),"%llu",(unsigned long long)s->steamid);s->status.challenge[0]=0;s->retries=0;s->last_renewal=np_milliseconds();
- if(s->playing_app&&games_played(s,s->playing_app))s->playing_app=0;   /* the new CM session plays the same game */
+ if(s->playing_app&&games_played(s,s->playing_app))s->playing_app=s->playing_owner=0;   /* the new CM session plays the same game */
  persist(s);lifecycle(s,NATIVE_CONNECTED);
  if(s->hooks&&s->hooks->flush(s)){steam_native_interrupt(s);return STEAM_IO_ERROR;}
  return 0;
@@ -130,18 +216,29 @@ static int logon(SteamNative *s){
 /* CMsgClientGamesPlayed: games_played (1) = [{game_id (2, fixed64) = appid}] (steam-user gamesPlayed); empty = none. */
 static int games_played(SteamNative *s,uint32_t appid){
  unsigned char body[32],game[16];SteamWriter w,g;sw_init(&w,body,sizeof(body));
- if(appid){sw_init(&g,game,sizeof(game));sw_fixed(&g,2,appid);sw_bytes(&w,1,game,g.size);}
+ if(appid){
+  if(s->presence_app&&(s->presence_app!=appid||s->presence_player!=(uint32_t)s->steamid))return STEAM_IO_PROTOCOL;
+  uint32_t owner=s->playing_app==appid?s->playing_owner:s->presence_app?s->presence_owner:steam_family_owner(s,appid);
+  sw_init(&g,game,sizeof(game));sw_fixed(&g,2,appid);
+  if(owner)sw_var(&g,12,owner); /* GamePlayed.owner_id is the copy owner's account ID */
+  if(g.error)return STEAM_IO_LIMIT;sw_bytes(&w,1,game,g.size);s->playing_owner=owner;
+ }else s->playing_owner=0;
  return w.error?STEAM_IO_LIMIT:steam_cm_send(s->cm,5410,(SteamSlice){w.size?body:NULL,w.size},0,NULL);
 }
 int steam_native_games_played(SteamNative *s,uint32_t appid){
  if(!s||(appid&&!game_id_steam_appid(appid)))return STEAM_IO_PROTOCOL;
  if(s->status.state!=3||s->logged_on!=1||!s->cm){s->playing_app=0;return STEAM_IO_PROTOCOL;}   /* offline: no report, nothing queued */
- int rc=games_played(s,appid);if(rc)return rc;s->playing_app=appid;if(!appid)s->playing_blocked=0;return 0;
+ int rc=games_played(s,appid);if(rc)return rc;s->playing_app=appid;if(!appid)s->playing_blocked=0;else if(s->playing_blocked)s->presence_blocked=1;return 0;
 }
 int steam_native_playing_blocked(const SteamNative *s){return s&&s->playing_blocked;}
 uint32_t steam_native_playing_app(const SteamNative *s){return s&&s->status.state==3&&s->logged_on==1?s->playing_app:0;}
 /* Presence payload end (docs/PLAYTIME.md): ClientLogOff on a live CM, then RAM only is wiped; the saved session stays. */
-void steam_native_log_off(SteamNative *s){if(!s)return;if(s->cm&&s->logged_on==1)(void)steam_cm_send(s->cm,706,(SteamSlice){0},0,NULL);steam_native_cancel(s);s->status.state=0;s->restore_checked=1;}
+void steam_native_log_off(SteamNative *s){if(!s)return;
+ if(s->presence_blocked&&s->store_enabled){
+  char file[1056];snprintf(file,sizeof(file),"%s/presence.blocked",s->store_directory);
+  int fd=open(file,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(fd>=0)close(fd);
+ }
+ if(s->cm&&s->logged_on==1)(void)steam_cm_send(s->cm,706,(SteamSlice){0},0,NULL);steam_native_cancel(s);s->status.state=0;s->restore_checked=1;}
 int steam_native_reconnect(SteamNative *s){if(!s->token[0]){s->status.state=0;return 0;}uint64_t id;if(steam_native_token_identity(s->token,&id)||id!=s->steamid){invalid(s);return STEAM_IO_PROTOCOL;}
  /* The saved token names its owner: publish it before the CM answers, so a restore without network keeps the cached library. */
  snprintf(s->status.steamid,sizeof(s->status.steamid),"%llu",(unsigned long long)s->steamid);if(s->status.state!=7){s->retries=0;s->retry_deadline=np_milliseconds()+240000;s->next_retry=np_milliseconds()+5000;}s->status.state=7;int rc=logon(s);if(rc&&s->status.state==8)invalid(s);return rc;}
@@ -169,7 +266,7 @@ void steam_native_status(const SteamNative *s,SteamNativeStatus *out){*out=s?s->
 int steam_native_logout(SteamNative *s){
  /* A durable local marker fences restore until credential/metadata cleanup
   * finishes. A live CM receives ClientLogOff; other devices are unaffected. */
- int error=0;if(s->store_enabled)error=steam_session_store_begin_logout(s->store_directory);
+ discard_request(s);int error=0;if(s->store_enabled)error=steam_session_store_begin_logout(s->store_directory);
  lifecycle(s,NATIVE_LOGOUT);
  if(s->cm&&s->logged_on==1)(void)steam_cm_send(s->cm,706,(SteamSlice){0},0,NULL);steam_native_cancel(s);s->status.state=0;s->restore_checked=1;steam_secure_zero(s->saved_digest,sizeof(s->saved_digest));
  if(s->store_enabled){if(steam_session_store_clear_credentials(s->store_directory))error=-1;s->store_state=STEAM_STORE_PENDING;}

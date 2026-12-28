@@ -310,6 +310,11 @@ class UiScreensTests(unittest.TestCase):
     def test_theme_change_animates_only_snow_and_restores_steam(self):
         self.assertTrue(self.run_harness("themes")["themes"])
 
+    def test_family_badge_details_revocation_and_conditional_setting_pl_en(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(self.run_harness("family",d)["family"])
+            self.assertEqual(len(list(Path(d).glob("*.ppm"))),10)
+
     def test_settings_full_list_draws_every_label(self):
         """1.4.3 console: with offline installers, Steam + Epic + GOG signed in, runtime .37 rows, updates and the service the
         left column of Ustawienia was empty (an items[0] test took the list for a menu). 1.4.3 UX round: in that full console

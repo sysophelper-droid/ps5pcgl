@@ -13,7 +13,7 @@
 #undef fstatat
 #undef renameat
 #undef fsync
-int fixture_links=1,fixture_load=1,fixture_race,fixture_sync,fixture_expect_warning;
+int fixture_blocked,fixture_links=1,fixture_load=1,fixture_race,fixture_sync,fixture_expect_warning;
 static pthread_t revoker;
 static atomic_int started,finished;
 static void *revoke_thread(void *arg)
@@ -106,6 +106,7 @@ int fixture_online_call(void *ctx,uint64_t owner,int (*fn)(void *,SteamNative *)
     assert(!steam_native_notify(&s,766,(SteamSlice){0},(SteamSlice){0}));
     s.hooks->session(&s,NATIVE_CONNECTED,(SteamSlice){0});
     assert(!s.hooks->flush(&s)&&!sent);
+    s.playing_blocked=fixture_blocked;
     int rc=fn(arg,&s);
     s.hooks->session(&s,NATIVE_CLEAR,(SteamSlice){0});
     steam_secure_zero(&s,sizeof(s));return rc;

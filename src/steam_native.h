@@ -9,6 +9,8 @@ enum {STEAM_STORE_RAM,STEAM_STORE_EMPTY,STEAM_STORE_SAVED,STEAM_STORE_PENDING,ST
 /* persona: Steam display name (ClientAccountInfo, EMsg 768) of the logged-on account, kept in RAM only (shown, never
  * logged); "" until Steam sends it, wiped with the session (cancel/logout/invalid), kept across a reconnect (7). */
 typedef struct {int state,result;unsigned poll_ms;uint64_t expires_at;char steamid[21],challenge[256],persona[129];} SteamNativeStatus;
+/* Single-use binding from the private presence request, consumed by the payload's only session. */
+void steam_native_presence_bind(uint32_t app,uint32_t player,uint32_t owner);
 SteamNative *steam_native_create(atomic_int *cancelled);
 void steam_native_destroy(SteamNative *);
 int steam_native_begin(SteamNative *);
@@ -34,6 +36,8 @@ int steam_native_catalog(SteamNative *,MetadataSnapshot *snapshot);
  * catalog, never under its own locks; counts only (no ids, no names). NULL progress: none (default). */
 enum {STEAM_SYNC_CONNECT=1,STEAM_SYNC_LICENSES,STEAM_SYNC_APPS,STEAM_SYNC_PLAYTIME,STEAM_SYNC_OWNED};
 typedef void (*SteamSyncProgress)(void *context,unsigned step,uint32_t done,uint32_t total);
+typedef void (*SteamCatalogPreview)(void *,const MetadataSnapshot *);
+void steam_native_set_preview(SteamNative *,SteamCatalogPreview,void *);
 void steam_native_set_progress(SteamNative *,SteamSyncProgress progress,void *context);
 int steam_native_cover(const char *owner,uint32_t appid,atomic_int *cancelled,unsigned char **body,size_t *size);
 /* Play session of the signed-in account (docs/PLAYTIME.md): CMsgClientGamesPlayed (EMsg 5410, game_id = appid) so

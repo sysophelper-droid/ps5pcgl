@@ -69,7 +69,7 @@ in later tasks; the current PS5 probe fetches one test page.
 | appid | integer 1..4294967295 |
 | name | non-empty text, at most 256 UTF-8 bytes; a name made only of spaces is an error |
 | app_type | game, dlc, tool, demo, unknown; determining the type does not yet mean filtering the library |
-| entitlement | owned, free, temporary, family; the DTO alone does not declare support for a given license |
+| entitlement | owned, free, temporary, family; the DTO alone does not declare support for a given license · [Steam Families in the native library](STEAM_FAMILY.md) |
 | cover_key | null or a key of 1..128 characters a-z, 0-9, underscore and hyphen; it is not an arbitrary URL or path |
 | playtime_minutes | null or integer minutes 0..4294967295; the field is required |
 | last_played_at | null or Unix UTC seconds 0..253402300799 |

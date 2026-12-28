@@ -27,11 +27,12 @@ static int filter_value = 0, catalog_ok = 1;
 static int fake_filter(void *c, int filter) { (void)c; ++filter_calls; filter_value = filter; return catalog_ok ? 0 : -1; }
 static unsigned providers_value;
 static int fake_providers(void *c, unsigned providers) { (void)c; providers_value = providers; return catalog_ok ? 0 : -1; }
-static uint32_t bumped_appid, bumped_minutes;
+static uint32_t bumped_appid, bumped_minutes, family_id;
 static void app(uint32_t i, ContractApp *a)
 {
     memset(a, 0, sizeof(*a));
     a->appid = 10000u + i;
+    if (a->appid == family_id) a->entitlement = CONTRACT_FAMILY;
     a->app_type = i % 10 == 9 ? 1 : 0;
     a->has_playtime = 1; a->playtime_minutes = i;
     if (a->appid == bumped_appid) a->playtime_minutes = bumped_minutes;   /* B3: playtime after a session */
@@ -694,6 +695,35 @@ static int select_view(void)
     return 0;
 }
 
+static int family_library(void)
+{
+    targets(); signed_in(); family_id = 10001; net.steam_catalog = 1; net.family_games = 1;
+    installed_count = 1; installed[0].appid = family_id; installed[0].state = INSTALL_INSTALLED; installed[0].target_id = STORAGE_ID_USB(0);
+    UiBridgeOps o = ops(); o.catalog_select = fake_select;
+    UiBridge *b = ui_bridge_create(&o); CHECK(b, 8500);
+    const UiModel *m = settle(b, 0, 10, family_id);
+    CHECK(m->window[1].family && m->detail.game.family && !m->detail.game.no_access && m->family_games == 1, 8501);
+    CHECK(!(m->prefs.ext_flags & UI_EXT_HIDE_FAMILY) && m->carousel_count == 1, 8502);
+    UiIntent hide = {UI_INTENT_PREF_FAMILY, 0, 0};
+    CHECK(!ui_bridge_intent(b, &hide, clock_ms), 8503);
+    m = settle(b, 0, 10, family_id);
+    CHECK((providers_value & LIBRARY_HIDE_FAMILY) && !m->carousel_count && m->tab_counts[UI_TAB_ALL] == 89, 8504);
+    ui_bridge_destroy(b); b = ui_bridge_create(&o); CHECK(b, 8505);
+    m = settle(b, 0, 10, family_id);
+    CHECK(m->prefs.ext_flags & UI_EXT_HIDE_FAMILY, 8506);
+    UiIntent tab = {UI_INTENT_TAB, 0, UI_TAB_INSTALLED}; CHECK(!ui_bridge_intent(b,&tab,clock_ms),8507);
+    m = settle(b,0,10,family_id); CHECK(!m->total,8508);
+    net.family_games=0; ++net.catalog_revision; catalog_count=1;
+    m = settle(b,0,10,family_id);
+    CHECK(m->total==1 && !m->detail.game.family && m->detail.game.no_access && m->detail.game.install==UI_INSTALL_INSTALLED,8509);
+    net.steam_from_disk=1; ++net.catalog_revision;
+    m=settle(b,0,10,family_id); CHECK(!m->detail.game.no_access,8511); /* old title alone is not a revocation */
+    net.steam_from_disk=0;net.auth_state=7; ++net.catalog_revision;
+    m=settle(b,0,10,family_id); CHECK(!m->detail.game.no_access,8512);
+    net.auth_state=3; ++net.catalog_revision;catalog_count=100;family_id=0;
+    m = settle(b,0,10,10001); CHECK(!m->detail.game.no_access && !m->detail.game.family,8510);
+    ui_bridge_destroy(b);printf("{\"family\":true}\n");return 0;
+}
 static int installed_tabs(void)
 {
     targets();
@@ -4489,6 +4519,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "favorites")) rc = favorites();
     else if (!strcmp(argv[1], "window")) rc = window();
     else if (!strcmp(argv[1], "select_view")) rc = select_view();
+    else if (!strcmp(argv[1], "family")) rc = family_library();
     else if (!strcmp(argv[1], "installed")) rc = installed_tabs();
     else if (!strcmp(argv[1], "intents")) rc = intents();
     else if (!strcmp(argv[1], "covers")) rc = covers();

@@ -343,6 +343,36 @@ static int thumb_fetch(NetworkClient *c,const char *owner,uint32_t appid,atomic_
 _Static_assert(STEAM_SYNC_CONNECT==NET_SYNC_CONNECT&&STEAM_SYNC_LICENSES==NET_SYNC_LICENSES&&STEAM_SYNC_APPS==NET_SYNC_APPS&&
                STEAM_SYNC_PLAYTIME==NET_SYNC_PLAYTIME&&STEAM_SYNC_OWNED==NET_SYNC_OWNED,"Steam sync steps are network steps");
 typedef struct {NetworkClient *client;unsigned generation;} SyncProgress;
+/* A failed family query is not a revocation. Merge only this sign-in's previously
+ * committed family games. Never replace the disk cache if this copy failed. */
+static int retain_shared(SyncProgress *p,MetadataSnapshot *d){
+    NetworkClient *c=p->client;int added=0;
+    pthread_mutex_lock(&c->lock);
+    if(c->login_generation==p->generation&&c->steam_committed&&network_steam_known(&c->status))
+        added=library_retain_family(&d->apps,&d->count,c->owned_apps,(uint32_t)c->owned_capacity,d->playtime_ready,d->family_allowed,d->family_allowed_count);
+    pthread_mutex_unlock(&c->lock);
+    if(added>0){
+        LibraryMergeStats stats;library_merge_stats(d->apps,d->count,&stats);
+        memcpy(d->counts,stats.counts,sizeof(d->counts));memcpy(d->playtime_counts,stats.playtime_counts,sizeof(d->playtime_counts));d->missing_names=stats.missing_names;
+    }
+    return added;
+}
+/* Make the complete personal library browsable before the first optional CM
+ * request. The final transaction alone updates disk and ends the refresh. */
+static void personal_preview(void *context,const MetadataSnapshot *personal){
+    SyncProgress *p=context;NetworkClient *c=p->client;MetadataSnapshot d=*personal;CatalogBuild b={0};
+    d.apps=memory_alloc((d.count?d.count:1)*sizeof(*d.apps));if(!d.apps)return;
+    if(d.count)memcpy(d.apps,personal->apps,d.count*sizeof(*d.apps));
+    if(retain_shared(p,&d)>=0&&!catalog_build(c,PROVIDER_STEAM,d.apps,d.count,&b)){
+        pthread_mutex_lock(&c->lock);
+        if(c->login_generation==p->generation&&!cancelled(c)&&c->ownership_loading&&network_steam_known(&c->status)&&
+           !apply_metadata_locked(c,&d,PROVIDER_STEAM,&b,0)){
+            c->status.refresh_state=REFRESH_LOADING;c->status.family_state=NET_FAMILY_CHECKING;
+        }
+        pthread_mutex_unlock(&c->lock);
+    }
+    catalog_build_release(&b);memory_free(d.apps);
+}
 static void sync_progress(void *context,unsigned step,uint32_t done,uint32_t total){
     SyncProgress *p=context;NetworkClient *c=p->client;if(step>=NET_SYNC_COUNT)return;
     pthread_mutex_lock(&c->lock);
@@ -456,14 +486,27 @@ static void perform_native(NetworkClient *c,int mode,unsigned generation,const c
     }
     if(mode>=12&&mode<=15&&!rc){
         SyncProgress progress={c,generation};if(ops->library_progress)ops->library_progress(c->provider,sync_progress,&progress);
+        SteamNative *native=provider_steam_native(c->provider);
+        steam_native_set_preview(native,personal_preview,&progress);
         MetadataSnapshot data={0};rc=ops->library(c->provider,&data);CatalogBuild build={0};
+        steam_native_set_preview(native,NULL,NULL);
+        int retained=!rc&&data.family_unavailable?retain_shared(&progress,&data):0;
+        if(!rc&&data.family_unavailable)diag_emit(DIAG_CATALOG_BREAKDOWN,80,retained<0?0:retained);
+        memory_free(data.family_allowed);data.family_allowed=NULL;
         if(ops->library_progress)ops->library_progress(c->provider,NULL,NULL);
         if(!rc)sync_progress(&progress,NET_SYNC_SAVE,0,0);   /* the catalog is built and saved to metadata.bin */
         if(!rc&&catalog_build(c,(unsigned)ops->id,data.apps,data.count,&build))rc=STEAM_IO_LIMIT;
         pthread_mutex_lock(&c->lock);int valid=c->login_generation==generation&&!cancelled(c)&&c->ownership_loading;pthread_mutex_unlock(&c->lock);
         if(!valid&&!rc)rc=STEAM_IO_CANCELLED;
         int error=0;ProviderStatus state;native_state(c,&state);char owner[sizeof(c->metadata_owner)];memcpy(owner,state.owner,sizeof(owner));owner[sizeof(owner)-1]=0;native_wipe_state(&state);
-        if(!rc)error=metadata_cache_save(c->credential_directory,owner,native_cache_binding,&data)?(errno?errno:EIO):0;
+        if(!rc&&retained>0){
+            SteamArtwork *art=memory_calloc(data.count,sizeof(*art));
+            if(art){for(uint32_t i=0;i<data.count;++i){
+                art[i].appid=data.apps[i].appid;
+                if(!steam_artwork_lookup(owner,art[i].appid,art[i].path))strcpy(art[i].path,"library_600x900.jpg");
+            }if(steam_artwork_replace(owner,art,data.count))memory_free(art);}
+        }
+        if(!rc)error=retained<0?ENOMEM:metadata_cache_save(c->credential_directory,owner,native_cache_binding,&data)?(errno?errno:EIO):0;
         pthread_mutex_lock(&c->lock);
         if(c->login_generation==generation&&!cancelled(c)&&c->ownership_loading){
             if(!rc&&apply_metadata_locked(c,&data,(unsigned)ops->id,&build,0))rc=STEAM_IO_LIMIT;

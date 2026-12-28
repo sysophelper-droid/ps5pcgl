@@ -148,7 +148,7 @@ typedef struct {
     uint8_t has_playtime, favorite;
     uint8_t install;     /* UI_INSTALL_* */
     uint8_t progress;    /* 0..100 while downloading, UI_PROGRESS_UNKNOWN otherwise */
-    uint8_t reserved[3];
+    uint8_t family, no_access, reserved;
     char name[UI_NAME_BYTES];
 } UiGame;
 
@@ -336,7 +336,8 @@ typedef struct {
 /* ui-ext.bin bits 2..3. An absent file selects Steam and older builds preserve both bits. */
 #define UI_EXT_THEME_SHIFT 2u
 #define UI_EXT_THEME_MASK (3u << UI_EXT_THEME_SHIFT)
-#define UI_EXT_KNOWN (UI_EXT_LIGHTBAR_OFF | UI_EXT_HUD_XL | UI_EXT_THEME_MASK)
+#define UI_EXT_HIDE_FAMILY (1u << 4)
+#define UI_EXT_KNOWN (UI_EXT_HIDE_FAMILY | UI_EXT_LIGHTBAR_OFF | UI_EXT_HUD_XL | UI_EXT_THEME_MASK)
 _Static_assert(UI_THEME_COUNT == (UI_EXT_THEME_MASK >> UI_EXT_THEME_SHIFT) + 1, "ui-ext theme field");
 static inline unsigned ui_prefs_theme(const UiPrefs *p) { return (p->ext_flags & UI_EXT_THEME_MASK) >> UI_EXT_THEME_SHIFT; }
 #define UI_SWITCH_KEYS_COUNT 3u   /* GAME_SWITCH_PRESET_PROFILE, ARROWS, WASD */
@@ -756,7 +757,7 @@ typedef struct {
     I18nCode reason_code;    /* FAILED: the detail as key + parameters (GameLaunchReport.reason_code), id 0 = none;
                                 drawn with i18n_code_text (active language) */
     uint8_t memory_fix;      /* 1.4.5 RESULT: UI_MEMFIX_* - the memory fix question for this game (game_launch_memory_offer) */
-    uint8_t online_failure,online_stage;
+    uint8_t online_failure,online_stage,playing_blocked;
     uint8_t relaunch_changes; /* RESULT with saved hand-off changes: SESSION_CHANGE_* */
 } UiLaunch;
 static inline int ui_launch_upload_pending(const UiLaunch *launch){
@@ -790,6 +791,7 @@ typedef struct {
     char query[SEARCH_MAX_BYTES+1];
     uint32_t total;      /* entries in the current tab after the query */
     uint32_t tab_counts[UI_TAB_COUNT]; /* UI_UNKNOWN when unknown */
+    uint32_t family_games;
     unsigned providers;  /* item 66: platforms in the library (bit = PROVIDER_*), 0 while unknown */
     uint32_t window_first, window_count;
     UiGame window[UI_WINDOW_MAX];
@@ -953,6 +955,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_LAN_WEB,          /* 1.4.5 (docs/LAN_ACCESS.md): value = 1 start / 0 stop the "Dostęp przez sieć" server */
        UI_INTENT_PREF_THEME,       /* UI_THEME_* in ui-ext.bin */
        UI_INTENT_ONLINE,
+       UI_INTENT_PREF_FAMILY, /* 1 show, 0 hide */
        UI_INTENT_COUNT };
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;

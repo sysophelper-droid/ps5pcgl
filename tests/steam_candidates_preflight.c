@@ -160,7 +160,7 @@ int main(void){
  }
  if(!probed)printf("null");
  printf(",\"depot_failed_stage\":%d,\"depot_failed_error\":%d",failed_stage,failed_error);
- memory_free(info);memory_free(sc.info);free(sc.games);free(pool);memory_free(data.apps);
+ memory_free(info);memory_free(sc.info);free(sc.games);free(pool);memory_free(data.family_allowed);memory_free(data.apps);
  steam_native_logout(s);steam_native_destroy(s);MemoryStats st;memory_stats(&st);
  printf(",\"managed_end\":%llu}\n",(unsigned long long)st.current);
  return login||catalog||st.current?1:0;

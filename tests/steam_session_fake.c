@@ -16,6 +16,10 @@ void fake_enqueue(unsigned op,unsigned kind,const void *body,size_t size,const c
 unsigned fake_remaining(void){return queued-used;}
 SteamNative *fake_create(void){return steam_native_create(&cancelled);}
 int fake_secret_present(SteamNative *s){return s->token[0]!=0||s->request_size!=0;}
+size_t fake_foreign_count(SteamNative *s){return s->foreign_count;}
+int fake_list(SteamNative *s,const unsigned char *data,size_t size){
+ return steam_native_notify(s,780,(SteamSlice){0},(SteamSlice){data,size});
+}
 size_t fake_license_count(SteamNative *s){return s->license_count;}
 static struct Step *take(unsigned op,unsigned kind,SteamSlice body,const char *method){if(used==queued)return NULL;struct Step *s=&steps[used++];if(s->op!=op||s->kind!=kind||s->size!=body.size||(body.size&&memcmp(s->body,body.data,body.size))||strcmp(s->method,method?method:""))return NULL;return s;}
 SteamCM *steam_cm_create(atomic_int *a,SteamNotification cb,void *ctx){(void)a;SteamCM *c=memory_calloc(1,sizeof(*c));if(c){c->cb=cb;c->ctx=ctx;}return c;}

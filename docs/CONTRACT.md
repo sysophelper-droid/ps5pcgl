@@ -69,7 +69,7 @@ w dalszych zadaniach; obecna sonda PS5 pobiera jedną stronę testową.
 | appid | liczba całkowita 1..4294967295 |
 | name | niepusty tekst, najwyżej 256 bajtów UTF-8; nazwa z samych spacji jest błędem |
 | app_type | game, dlc, tool, demo, unknown; określenie typu nie oznacza jeszcze filtrowania biblioteki |
-| entitlement | owned, free, temporary, family; samo DTO nie deklaruje obsługi danej licencji |
+| entitlement | owned, free, temporary, family; samo DTO nie deklaruje obsługi danej licencji · [Rodzina Steam w bibliotece natywnej](STEAM_FAMILY.md) |
 | cover_key | null albo klucz 1..128 znaków a-z, 0-9, podkreślenia i myślnika; nie jest dowolnym URL ani ścieżką |
 | playtime_minutes | null albo całkowite minuty 0..4294967295; pole jest wymagane |
 | last_played_at | null albo sekundy Unix UTC 0..253402300799 |

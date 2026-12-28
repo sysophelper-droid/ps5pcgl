@@ -97,6 +97,9 @@ void download_dlc_status(DownloadManager *d,DownloadDlcStatus *out){(void)d;mems
 int download_set_dlc(DownloadManager *d,uint32_t appid,uint32_t dlc,int enabled){(void)d;(void)appid;(void)dlc;(void)enabled;errno=ENOTSUP;return -1;}
 int download_set_steam_path(DownloadManager *d,uint32_t appid,int on){(void)d;(void)appid;(void)on;errno=ENOTSUP;return -1;}
 int steam_cloud_prepare_folders(const SteamCloudLocation *l,const SteamAppInstallInfo *i,unsigned *c){(void)l;(void)i;if(c)*c=0;return 0;}   /* L2: no Cloud module in this stack */
+int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel){
+ (void)dm;(void)appid;(void)player;(void)cancel;*owner=0;*family=0;return 0;
+}
 int download_app_info(DownloadManager *d,uint32_t appid,SteamAppInstallInfo *info,uint8_t owned[STEAM_APPINFO_DEPOTS],atomic_int *cancel){
     (void)d;(void)appid;(void)info;(void)owned;(void)cancel;++dm_calls;errno=ENOTCONN;return -1;}   /* a Steam appinfo query: never for GOG */
 int download_set_language(DownloadManager *d,const char *language){(void)d;(void)language;return 0;}

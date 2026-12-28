@@ -22,6 +22,7 @@ enum { LIBERR_NONE, LIBERR_SERVICE, LIBERR_TIMEOUT, LIBERR_CERTIFICATE,
        LIBERR_SESSION, LIBERR_PAIRING, LIBERR_STORAGE, LIBERR_VERSION, LIBERR_INTERNAL, LIBERR_MEMORY };
 #define LIBRARY_MAX_RETRIES 3
 enum { REFRESH_IDLE, REFRESH_LOADING, REFRESH_FAILED, REFRESH_CANCELLED };
+enum { NET_FAMILY_IDLE, NET_FAMILY_CHECKING, NET_FAMILY_UNCONFIRMED };
 /* Step of a Steam library sync while refresh_state is REFRESH_LOADING (sync_step; Konto Steam "Synchronizuj bibliotekę",
  * docs/STEAM_LIBRARY_SYNC.md). Native: STEAM_SYNC_* of steam_native.h with sync_fetched/sync_total = licences or apps done
  * of all (0/0 = no count), then NET_SYNC_SAVE; the legacy service: pages of NET_SYNC_APPS. Counts only, never ids. */
@@ -60,7 +61,7 @@ typedef struct {
     unsigned library_providers,catalog_providers;
     unsigned library_parts;          /* bit p: a part of provider p (Epic, GOG, local) is attached (network_catalog_attach) */
     int steam_catalog;               /* Steam's part (also an empty one) is in the committed catalog (item 15) */
-    uint32_t provider_games[PROVIDER_COUNT],library_dropped;
+    uint32_t provider_games[PROVIDER_COUNT],library_dropped,family_games,family_state;
     int show_playtime,playtime_ready;
     uint32_t playtime_counts[3];
     uint64_t playtime_sync;
@@ -108,7 +109,7 @@ int network_catalog_set_filter(NetworkClient *client,int filter);
 /* Provider selection of the catalog view (item 66 platform tabs): mask of PROVIDER_* bits, LIBRARY_PROVIDERS_ALL for
  * every platform. Resets the page when it changes. 0, or -1 (EINVAL: no known bit; catalog not ready). */
 int network_catalog_set_providers(NetworkClient *client,unsigned providers);
-/* O14: both of the above under one lock with one selection pass (the UI tab change): same values, same page reset;
+/* Also accepts LIBRARY_HIDE_FAMILY in the provider mask. O14: both of the above under one lock with one selection pass (the UI tab change): same values, same page reset;
  * 0 (unchanged too), or -1 (EINVAL: filter or mask invalid, nothing changed; catalog not ready). */
 int network_catalog_set_view(NetworkClient *client,int filter,unsigned providers);
 /* Commits the library part of another provider (Epic, GOG, local; Steam's part comes from the account worker) into
@@ -284,10 +285,11 @@ static inline int network_launch_sign_in(const NetworkStatus *s,unsigned known_m
 /* Ownership from the loaded catalog (sorted owned apps, DLC included):
  * 1 owned, 0 not owned, -1 unknown (no catalog for the signed-in account). */
 int network_owns_app(NetworkClient *client,uint32_t appid);
-/* Licence gates (launch, SteamStub unwrap, DLC unlock): as network_owns_app
+/* Licence gates (launch, SteamStub unwrap, DLC unlock): 1 personal, 2 shared (revalidate the copy), 0 absent, -1 unknown.
+ * As network_owns_app
  * but only from a library synchronized with Steam in this session; -2 when
  * the catalog is the on-disk snapshot of an earlier session (a refund or an
- * expired licence would still be listed there). */
+ * expired licence would still be listed there), or a retained Family row. */
 int network_owns_app_live(NetworkClient *client,uint32_t appid);
 /* Calls run on the network worker, which alone owns the CM session
  * (SteamNative). Other threads queue a call and wait or poll for it; the
@@ -305,6 +307,7 @@ typedef struct NetworkNativeCall {
     NetworkNativeFn run; void *context;
     char owner[21];
     int state,result;                 /* written by the client under its lock */
+    int interruptible;               /* forward cancel to an active CM read */
     struct NetworkNativeCall *next;   /* internal queue link */
 } NetworkNativeCall;
 /* 0 queued, -1 errno: EINVAL, EBUSY (call already queued/running or queue
@@ -314,7 +317,7 @@ int network_native_submit(NetworkClient *client,NetworkNativeCall *call);
 int network_native_poll(NetworkClient *client,NetworkNativeCall *call);
 /* Blocking submit+wait for worker threads (never the UI thread). While the
  * call is queued, *cancel (may be NULL) withdraws it (STEAM_IO_CANCELLED);
- * a running call is always awaited (CM requests are bounded by timeouts).
+ * a running call is awaited after signalling cancellation if interruptible.
  * Returns call->result, or -1 when submit failed. */
 int network_native_call(NetworkClient *client,NetworkNativeCall *call,atomic_int *cancel);
 /* Removes a queued call, or waits until a running one finishes. */

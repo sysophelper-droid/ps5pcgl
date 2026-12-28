@@ -107,6 +107,7 @@ enum {
     APP_ITEM_SET_THEME,
     APP_ITEM_ONLINE, APP_ITEM_ONLINE_ROW,
     APP_ITEM_VALVE_ROW, APP_ITEM_VALVE_AUTO, APP_ITEM_VALVE_CHECK, APP_ITEM_VALVE_CANCEL,
+    APP_ITEM_SET_FAMILY,
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */

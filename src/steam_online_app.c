@@ -82,6 +82,7 @@ static int prepare(void *context,SteamNative *s)
 {
     OnlineLaunch *x=context;Session *v=s->online;SoLaunch l=x->launch;
     if(!v||x->owner!=s->steamid)return SO_AUTH;
+    if(s->playing_blocked){x->blocked=1;return SO_AUTH;}
     if(v->app==x->spec->appid)l.social=v->selection;
     steam_secure_zero(&v->selection,sizeof(v->selection));
     l.account=&v->account;l.friends=v->friends;
@@ -97,6 +98,7 @@ static int prepare(void *context,SteamNative *s)
     so_stage(&l,SO_STAGE_INDEX);
     int recorded=online_record(x->spec,x->owner);if(recorded)return recorded;
     int rc=so_prepare(s,&l,x->spec);
+    if(rc==SO_AUTH&&s->playing_blocked)x->blocked=1;
     steam_secure_zero(&l.social,sizeof(l.social));
     return rc;
 }

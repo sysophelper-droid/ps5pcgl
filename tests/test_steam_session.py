@@ -21,9 +21,10 @@ class NativeSessionTests(unittest.TestCase):
  @classmethod
  def setUpClass(cls):
   cls.tmp=tempfile.TemporaryDirectory();out=Path(cls.tmp.name)/'session.dylib'
-  subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-dynamiclib','-I',str(ROOT/'src'),'-I',str(ROOT/'.toolchain/mbedtls-3.6.7/include'),'-DMBEDTLS_CONFIG_FILE="tls_config.h"',*[str(ROOT/p) for p in ['tests/steam_session_fake.c','src/steam_native.c','src/steam_session_store.c','src/session_store.c','src/private_store.c','src/settings_platform.c','src/steam_artwork.c','src/steam_vdf.c','src/steam_wire.c','src/memory_budget.c','src/qr_code.c','src/contract_json.c']],str(ROOT/'.toolchain/tls/host/libmbedtls.a'),'-o',str(out)],check=True)
+  subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-dynamiclib','-DSTEAM_PRESENCE_BIND_TEST','-I',str(ROOT/'src'),'-I',str(ROOT/'.toolchain/mbedtls-3.6.7/include'),'-DMBEDTLS_CONFIG_FILE="tls_config.h"',*[str(ROOT/p) for p in ['tests/steam_session_fake.c','src/steam_native.c','src/steam_presence.c','src/steam_session_store.c','src/session_store.c','src/private_store.c','src/settings_platform.c','src/steam_artwork.c','src/steam_vdf.c','src/steam_wire.c','src/memory_budget.c','src/qr_code.c','src/contract_json.c']],str(ROOT/'.toolchain/tls/host/libmbedtls.a'),'-o',str(out)],check=True)
   cls.lib=C.CDLL(str(out));l=cls.lib;l.fake_create.restype=C.c_void_p;l.fake_enqueue.argtypes=[C.c_uint,C.c_uint,C.c_void_p,C.c_size_t,C.c_char_p,C.c_void_p,C.c_size_t,C.c_int,C.c_int,C.c_uint64];l.fake_clock.argtypes=[C.c_uint64];l.fake_license_count.argtypes=[C.c_void_p];l.fake_license_count.restype=C.c_size_t;l.fake_secret_present.argtypes=[C.c_void_p];l.steam_native_status.argtypes=[C.c_void_p,C.POINTER(Status)];l.steam_native_token_identity.argtypes=[C.c_char_p,C.POINTER(C.c_uint64)]
   for name in ['begin','poll','cancel','logout','destroy','reconnect','renew','interrupt','restore','finish_logout','storage_state']:getattr(l,'steam_native_'+name).argtypes=[C.c_void_p]
+  l.fake_foreign_count.argtypes=[C.c_void_p];l.fake_list.argtypes=[C.c_void_p,C.c_char_p,C.c_size_t]
   l.steam_native_set_store.argtypes=[C.c_void_p,C.c_char_p];l.steam_session_store_load.argtypes=[C.c_char_p,C.c_void_p]
  @classmethod
  def tearDownClass(cls):cls.lib.fake_reset();cls.tmp.cleanup()
@@ -55,10 +56,58 @@ class NativeSessionTests(unittest.TestCase):
   self.authenticated();self.assertEqual(self.status().owner.decode(),str(ACCOUNT));self.assertFalse(self.status().challenge);self.step(1,706);self.assertEqual(self.lib.steam_native_logout(self.s),0);self.assertEqual(self.status().state,0);self.assertEqual(self.lib.fake_secret_present(self.s),0);self.assertFalse(self.status().owner);self.assertEqual(self.lib.fake_remaining(),0)
  def test_wrong_cm_identity_invalidates_token(self):
   t=token();self.assertEqual(self.begin(),0);self.poll_reply(b(3,t));self.logon(t,id=ACCOUNT+1);self.lib.fake_clock(2000);self.assertLess(self.lib.steam_native_poll(self.s),0);self.assertEqual(self.status().state,8);self.assertEqual(self.lib.fake_secret_present(self.s),0)
- def test_own_license_filter_excludes_shared_expired_and_deduplicates(self):
+ def test_own_and_family_licenses_are_separate_expired_skipped_and_deduplicated(self):
   self.authenticated();own=ACCOUNT&0xffffffff
   license=lambda id,owner=own,flags=0:v(1,id)+v(12,owner)+v(7,flags)+v(17,9)
   self.step(2,780,reply=v(1,1)+b(2,license(0))+b(2,license(10))+b(2,license(10))+b(2,license(20,own+1))+b(2,license(30,flags=8)));self.assertEqual(self.lib.steam_native_poll(self.s),0);self.assertEqual(self.lib.fake_license_count(self.s),2)
+  self.assertEqual(self.lib.fake_foreign_count(self.s),1)
+ def test_tokens_are_per_owner_and_replacement_is_atomic(self):
+  self.authenticated();own=ACCOUNT&0xffffffff;l=self.lib
+  def lic(owner,key,flags=0):return b(2,v(1,10)+v(12,owner)+v(7,flags)+v(17,key))
+  def push(body):
+   body=v(1,1)+body;return l.fake_list(self.s,body,len(body))
+  for rows in [(lic(own,1),lic(own+1,2),lic(own+2,3)),(lic(own+1,2),lic(own+2,3),lic(own,1))]:
+   self.assertEqual(push(b''.join(rows)+rows[0]+lic(own+3,4,8)+lic(0,5)),0)
+   self.assertEqual((l.fake_license_count(self.s),l.fake_foreign_count(self.s)),(1,2))
+  for bad in [lic(own,1)+lic(own,2),lic(own+1,1)[:-1],b(2,v(1,1)+v(7,1<<32)+v(12,own)),b(2,v(12,own)+v(12,own+1))]:
+   self.assertEqual(push(bad),-6);self.assertEqual((l.fake_license_count(self.s),l.fake_foreign_count(self.s)),(1,2))
+  for bad in [lic(own+1,2)+lic(own+1,3)+lic(own+1,2),lic(own+(1<<32),8),b(2,v(12,own+1)),
+              b(2,v(1,1<<32)+v(12,own+1)),b(2,v(1,1)+v(7,1<<32)+v(12,own+1)),
+              b(2,v(1,1)+v(12,own+1)+v(17,1)+v(17,2)),b(2,v(1,1)+v(12,own+1)+bytes([56,128]))]:
+   self.assertEqual(push(bad+lic(own+2,9)+lic(own,1)),0)
+   self.assertEqual((l.fake_license_count(self.s),l.fake_foreign_count(self.s)),(1,1))
+  self.assertEqual(push(lic(own,1)),0);self.assertEqual(l.fake_foreign_count(self.s),0)
+  self.assertEqual(push(lic(own+1,2)),0);l.steam_native_interrupt(self.s)
+  self.assertEqual((l.fake_license_count(self.s),l.fake_foreign_count(self.s)),(0,0))
+ def test_family_capacity_cannot_displace_last_personal_license(self):
+  self.authenticated();own=ACCOUNT&0xffffffff;l=self.lib
+  for n,members in [(20001,5),(100001,5),(6,6)]:
+   rows=v(1,1)+b''.join(b(2,v(1,i+1)+v(12,own+1+i%members)) for i in range(n))+b(2,v(1,9)+v(12,own))
+   self.assertEqual(l.fake_list(self.s,rows,len(rows)),0);self.assertEqual(l.fake_license_count(self.s),1)
+   self.assertEqual(l.fake_foreign_count(self.s),n if n==20001 else 0)
+  l.steam_native_cancel(self.s);self.assertEqual(l.fake_foreign_count(self.s),0)
+ def test_family_presence_handoff_bound_to_player_resends_and_clears(self):
+  l=self.lib;l.steam_native_games_played.argtypes=[C.c_void_p,C.c_uint32];l.steam_native_log_off.argtypes=[C.c_void_p]
+  l.steam_presence_request_take.argtypes=[C.c_char_p,C.c_uint64,C.c_void_p];l.steam_presence_take_blocked.argtypes=[C.c_char_p]
+  d=self.configure_store();t=self.authenticated();own=ACCOUNT&0xffffffff
+  for player in [own+4,own]:
+   l.steam_native_destroy(self.s);p=d/'presence.req'
+   p.write_bytes(struct.pack('<8sIIQQII',b'PSPRES2',220,0,1800000000,1800000000,player,own+3))
+   self.assertEqual(l.steam_presence_request_take(os.fsencode(d),1800000000,C.create_string_buffer(48)),0);self.assertFalse(p.exists())
+   self.s=l.fake_create();l.steam_native_set_store(self.s,os.fsencode(d));self.logon(t);self.assertEqual(l.steam_native_restore(self.s),0)
+   if player!=own:
+    self.assertLess(l.steam_native_games_played(self.s,220),0);continue
+   game=b(1,fixed(2,220)+v(12,own+3))
+   self.step(1,5410,game);self.assertEqual(l.steam_native_games_played(self.s,220),0)
+   l.steam_native_interrupt(self.s);l.fake_clock(15000);self.logon(t);self.step(1,5410,game);self.assertEqual(l.steam_native_poll(self.s),0)
+   self.step(2,9600,reply=v(2,1));self.assertEqual(l.steam_native_poll(self.s),0)
+   self.step(1,5410);self.assertEqual(l.steam_native_games_played(self.s,0),0);self.step(1,706);l.steam_native_log_off(self.s)
+   self.assertEqual(l.steam_presence_take_blocked(os.fsencode(d)),1);self.assertEqual(l.steam_presence_take_blocked(os.fsencode(d)),0)
+   l.steam_native_destroy(self.s);self.s=l.fake_create();l.steam_native_set_store(self.s,os.fsencode(d))
+   self.logon(t);self.assertEqual(l.steam_native_restore(self.s),0)
+   self.step(1,5410,b(1,fixed(2,220)));self.assertEqual(l.steam_native_games_played(self.s,220),0)
+   p.write_bytes(b'pending');self.step(1,706);l.steam_native_logout(self.s);self.assertFalse(p.exists())
+  self.assertEqual(l.fake_remaining(),0)
  def test_network_disconnect_reconnects_without_new_qr_and_reuses_only_RAM_token(self):
   t=self.authenticated();self.step(2,0,rc=-1);self.assertEqual(self.lib.steam_native_poll(self.s),-1);self.assertEqual(self.status().state,7);self.assertFalse(self.status().challenge);self.lib.fake_clock(7000);self.logon(t);self.assertEqual(self.lib.steam_native_poll(self.s),0);self.assertEqual(self.status().state,3);self.assertEqual(self.lib.fake_remaining(),0)
  def test_invalid_token_from_server_clears_credential_and_identity(self):

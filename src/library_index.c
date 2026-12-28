@@ -25,7 +25,8 @@ LibraryIndex *library_index_build(const ContractApp *apps,uint32_t count){
 void library_index_destroy(LibraryIndex *index){if(index)memset(index,0,index->bytes);memory_free(index);}
 int library_index_select(LibraryIndex *index,const char *query,int filter,int sort){return library_index_select_providers(index,query,filter,LIBRARY_PROVIDERS_ALL,sort);}
 int library_index_select_providers(LibraryIndex *index,const char *query,int filter,unsigned providers,int sort){
- if(!index||!search_query_valid(query)||filter<LIBRARY_FILTER_NOT_GAMES||filter>5||sort<0||sort>=SORT_COUNT||!(providers&=LIBRARY_PROVIDERS_ALL))return -1;
+ if(!index||!search_query_valid(query)||filter<LIBRARY_FILTER_NOT_GAMES||filter>5||sort<0||sort>=SORT_COUNT||!(providers&LIBRARY_PROVIDERS_ALL))return -1;
+ providers&=LIBRARY_PROVIDERS_ALL|LIBRARY_HIDE_FAMILY;
  if(index->selected&&index->filter==filter&&index->sort==sort&&index->providers==providers&&!strcmp(index->query,query))return 0;
  if(!index->selected||strcmp(index->query,query)){
   SearchPattern pattern;if(search_pattern_init(&pattern,query))return -1;
@@ -33,6 +34,7 @@ int library_index_select_providers(LibraryIndex *index,const char *query,int fil
   memcpy(index->query,query,strlen(query)+1);
  }
  index->count=0;for(uint32_t i=0;i<index->total;++i){uint32_t at=index->orders[sort][i];
+  if((providers&LIBRARY_HIDE_FAMILY)&&GAME_ID_IS_STEAM(index->apps[at].appid)&&index->apps[at].entitlement==CONTRACT_FAMILY)continue;
   if(index->mask[at]&&(providers==LIBRARY_PROVIDERS_ALL||(providers>>GAME_ID_PROVIDER(index->apps[at].appid)&1u))&&(filter==-1||(filter==LIBRARY_FILTER_NOT_GAMES?index->apps[at].app_type!=0:index->apps[at].app_type==filter)))index->matches[index->count++]=at;}
  index->filter=filter;index->sort=sort;index->providers=providers;index->selected=1;return 0;
 }

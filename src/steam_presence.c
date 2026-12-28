@@ -3,6 +3,9 @@
 /* Steam presence payload logic and its app-side start/stop (docs/PLAYTIME.md section 2). No network code here: the
  * payload (console/presence_payload.c) binds SteamPresenceOps to steam_native, the app binds the send to elfldr. */
 #include "steam_presence.h"
+#if PS5PCGL_NATIVE_APP || defined(STEAM_PRESENCE_BIND_TEST)
+#include "steam_native.h"
+#endif
 #include "game_id.h"
 #include "app_paths.h"
 #include <errno.h>
@@ -25,7 +28,8 @@ static int path_of(char *out,const char *root,const char *name){
 /* Write a whole small file (0600) through a temporary name and rename: readers never see a partial record. */
 static int write_file(const char *root,const char *name,const void *data,size_t size){
     char path[PATH_MAX_LEN],tmp[PATH_MAX_LEN+8];if(path_of(path,root,name))return -1;snprintf(tmp,sizeof(tmp),"%s.tmp",path);
-    int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd<0)return -1;
+    if(unlink(tmp)&&errno!=ENOENT)return -1;
+    int fd=open(tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,0600);if(fd<0)return -1;
     ssize_t got=size?write(fd,data,size):0;int error=got==(ssize_t)size?0:(got<0?errno:EIO);
     if(close(fd)&&!error)error=errno;if(!error&&rename(tmp,path))error=errno;
     if(error){(void)unlink(tmp);errno=error;return -1;}return 0;
@@ -49,7 +53,18 @@ int steam_presence_request_decode(const unsigned char *in,size_t size,uint64_t n
 int steam_presence_request_take(const char *root,uint64_t now,SteamPresenceRequest *r){
     char path[PATH_MAX_LEN];if(!r||path_of(path,root,"presence.req"))return -1;
     int fd=open(path,O_RDONLY|O_NOFOLLOW);if(fd<0)return errno==ENOENT?1:-1;
-    unsigned char data[STEAM_PRESENCE_REQUEST_SIZE+1];ssize_t got=read(fd,data,sizeof(data));close(fd);(void)unlink(path);
+    /* An open descriptor survives unlink, including if the reader dies mid-read. */
+    if(unlink(path)){close(fd);return -1;}
+    unsigned char data[STEAM_PRESENCE_REQUEST_SIZE+9];ssize_t got=read(fd,data,sizeof(data));close(fd);
+#if PS5PCGL_NATIVE_APP || defined(STEAM_PRESENCE_BIND_TEST)
+    /* Family-only v2 envelope. The payload consumes the binding before logon.
+     * Old readers reject the length instead of reporting the game as personal. */
+    if(got==STEAM_PRESENCE_REQUEST_SIZE+8&&data[6]=='2'){
+        data[6]='1';uint32_t player=get32(data+32),owner=get32(data+36);
+        if(!player||!owner||player==owner||steam_presence_request_decode(data,32,now,r))return -1;
+        steam_native_presence_bind(r->appid,player,owner);memset(data,0,sizeof(data));return 0;
+    }
+#endif
     return got>0&&!steam_presence_request_decode(data,(size_t)got,now,r)?0:-1;
 }
 
@@ -171,21 +186,40 @@ int steam_presence_running(const char *root,uint64_t now){
 /* ---- app side ---------------------------------------------------------------------------------------- */
 int steam_presence_stop(const SteamPresenceLaunchOps *o,const char *root){
     if(!o||!root)return 0;
+    /* Startup runs this even without a runtime journal, including after a crash. */
+    remove_file(root,"presence.req");remove_file(root,"presence.req.tmp");
     if(!steam_presence_running(root,o->now(o->context))){remove_file(root,"presence.stop");remove_file(root,"presence.run");return 0;}
     if(write_file(root,"presence.stop",NULL,0))return 1;
     for(unsigned waited=0;waited<STEAM_PRESENCE_STOP_WAIT_MS&&exists(root,"presence.run",NULL);waited+=100)o->sleep_ms(o->context,100);
     remove_file(root,"presence.stop");remove_file(root,"presence.run");return 1;
 }
 int steam_presence_start(const SteamPresenceLaunchOps *o,const char *root,uint32_t appid,const unsigned char *elf,size_t size,int *step){
+    return steam_presence_start_copy(o,root,appid,elf,size,step,0,0);
+}
+int steam_presence_take_blocked(const char *root){
+    int blocked=exists(root,"presence.blocked",NULL);remove_file(root,"presence.blocked");return blocked;
+}
+int steam_presence_start_copy(const SteamPresenceLaunchOps *o,const char *root,uint32_t appid,const unsigned char *elf,size_t size,int *step,uint32_t player,uint32_t owner){
     int local;int *s=step?step:&local;*s=PRESENCE_STEP_REQUEST;
     if(!o||!root||!game_id_steam_appid(appid)){errno=EINVAL;return -1;}
-    (void)steam_presence_stop(o,root);
+    (void)steam_presence_stop(o,root);(void)steam_presence_take_blocked(root);
     if(!elf||!size||size>STEAM_PRESENCE_ELF_LIMIT){*s=PRESENCE_STEP_ELF;errno=ENOENT;return -1;}
-    uint64_t now=o->now(o->context);SteamPresenceRequest r={appid,now,now};unsigned char data[STEAM_PRESENCE_REQUEST_SIZE];
+    uint64_t now=o->now(o->context);SteamPresenceRequest r={appid,now,now};unsigned char data[STEAM_PRESENCE_REQUEST_SIZE+8];
     steam_presence_request_encode(&r,data);
-    if(write_file(root,"presence.req",data,sizeof(data)))return -1;
+    if(owner){
+        if(!player||player==owner){errno=EINVAL;return -1;}
+        data[6]='2';put32(data+32,player);put32(data+36,owner);
+    }
+    int rc=write_file(root,"presence.req",data,owner?sizeof(data):STEAM_PRESENCE_REQUEST_SIZE);
+    memset(data,0,sizeof(data));if(rc)return -1;
     *s=PRESENCE_STEP_SEND;
     if(o->send(o->context,elf,size)){int error=errno?errno:EIO;remove_file(root,"presence.req");errno=error;return -1;}
+    /* elfldr accepting bytes does not mean a payload started. For v2 only,
+     * wait for unlink before leaving the app. A late payload gets no binding. */
+    if(owner){
+        for(unsigned i=0;i<100&&exists(root,"presence.req",NULL);++i)o->sleep_ms(o->context,20);
+        if(exists(root,"presence.req",NULL)){remove_file(root,"presence.req");errno=ETIMEDOUT;return -1;}
+    }
     return 0;
 }
 void steam_presence_cancel(const SteamPresenceLaunchOps *o,const char *root){

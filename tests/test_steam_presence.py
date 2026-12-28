@@ -155,6 +155,20 @@ class SteamPresenceTests(unittest.TestCase):
         self.assertEqual(json.loads('[1' + out), [RUNNING, ENDED])
 
     # ---- app side -----------------------------------------------------------------------------------------
+    def test_unread_family_request_and_startup_after_crash(self):
+        self.assertEqual(self.h('unread'), dict(rc=-1, sends=1, sleeps=100))
+        request = self.dir / 'presence.req'
+        temp = self.dir / 'presence.req.tmp'
+        self.assertFalse(request.exists())
+        # Simulate the app dying after rename but before the payload gets the request.
+        crash=subprocess.run([self.exe,'crash',self.dir],env=ENV,capture_output=True,timeout=10)
+        self.assertEqual(crash.returncode,42)
+        self.assertEqual(request.stat().st_mode & 0o777,0o600)
+        self.assertEqual(request.read_bytes()[:8],b'PSPRES2\0')
+        temp.write_bytes(request.read_bytes()[:38])
+        self.h('stop', 0, 0)
+        self.assertFalse(request.exists() or temp.exists())
+
     def test_app_start_writes_the_request_and_sends_the_payload(self):
         r = self.h('start', 220, 64, 0, 0, 0)
         self.assertEqual((r['rc'], r['sends'], r['sent'], r['request'], r['take'], r['appid']), (0, 1, 64, 1, 0, 220))

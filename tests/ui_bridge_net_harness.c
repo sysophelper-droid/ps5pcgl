@@ -278,6 +278,9 @@ void download_storage_targets(DownloadManager *d, StorageTargetList *out)
     t->id = STORAGE_ID_INTERNAL; t->kind = STORAGE_KIND_INTERNAL; t->status = (uint8_t)target_status;
     snprintf(t->mount, sizeof(t->mount), "/data"); snprintf(t->games, sizeof(t->games), "/data/ps5steam/games");
 }
+int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel){
+ (void)dm;(void)appid;(void)player;(void)cancel;*owner=0;*family=0;return 0;
+}
 int download_app_info(DownloadManager *d, uint32_t appid, SteamAppInstallInfo *info, uint8_t owned[STEAM_APPINFO_DEPOTS], atomic_int *cancel)
 {
     (void)d; (void)cancel; ++app_info_calls; memset(info, 0, sizeof(*info)); memset(owned, 0, STEAM_APPINFO_DEPOTS); info->appid = appid; return 0;
@@ -432,8 +435,8 @@ static int memfix_offer_calls, memfix_offer_before_finish, memfix_fix_calls, mem
 int game_launch_memory_offer(const GameLaunchOps *o, const RuntimeJournal *j, const RuntimeSessionReport *s)
 { (void)o; (void)s; ++memfix_offer_calls; memfix_offer_before_finish = !finish_calls; return j && j->appid == 777 && j->state == RUNTIME_STATE_ENDED; }
 int game_launch_memory_fix(uint32_t appid, int accept) { ++memfix_fix_calls; memfix_fix_appid = appid; memfix_fix_accept = accept; return 0; }
-int game_launch_presence_native(void *c, uint32_t appid) { (void)c; (void)appid; return 0; }
-void game_launch_presence_stop(void) {}
+int game_launch_presence_native(void *c, uint32_t appid,uint32_t player,uint32_t owner) { (void)player;(void)owner;(void)c; (void)appid; return 0; }
+int game_launch_presence_stop(void) {return 0;}
 int game_launch_profiles_cleanup(const GameLaunchOps *o, unsigned *dropped)
 {
     CHECK(o && o->installed); ++cleanup_calls;
@@ -844,6 +847,11 @@ int main(void)
                            !strcmp(locate_dir, "/data/ps5steam/games/steam-120205") && owns_seen == 1 &&
                            steamid_seen == 76561190000000042ull && app_info_calls == 1 && !strcmp(name_seen, "Gra 00205") &&
                            installed_seen == 2 && cancel_initial == 0); }
+    owns_value=-1;
+    { int error=0; (void)ui_bridge_net_test_launch(0,0x12345u,&error);CHECK(owns_seen==-1); }
+    owns_value=-2;status.auth_state=7;
+    { int error=0; (void)ui_bridge_net_test_launch(0,GAME,&error);CHECK(owns_seen==-2&&steamid_seen==76561190000000042ull); }
+    owns_value=1;status.auth_state=3;
     app_state.queued = 3;
     { int error = 0; (void)ui_bridge_net_test_launch(0, GAME, &error); CHECK(locate_seen == 2); }
     app_state.queued = -1; app_state.install_state = INSTALL_BROKEN;

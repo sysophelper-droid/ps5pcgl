@@ -3807,6 +3807,34 @@ class GameLaunchTests(unittest.TestCase):
         (self.game / '.ps5steam/install.rec').unlink()
         self.assert_failed(self.run_launch(), E['NOT_INSTALLED'], STAGE['INSTALL'], 'niekompletne')
 
+    def test_family_copy_offline_access_loss_block_and_player_binding(self):
+        self.runtime()
+        self.install()
+        save = self.game / 'saves/slot'
+        save.parent.mkdir(exist_ok=True)
+        save.write_bytes(b'local save')
+        out = self.run_launch('start', family=1, presence=1, cloudfolders=1)
+        self.assertEqual((out['start']['rc'],out['presence_calls'],out['cloud_steamid']),(0,1,STEAMID))
+        out = self.run_launch('start', family=2, presence=1, owns=-2, appinfo=1)
+        self.assertEqual((out['start']['rc'],out['presence_calls'],out['prepare']['appinfo_cached']),(0,0,1))
+        for args,why in [({'family':3},'blocked'),({'family':5},'confirm'),({'family':1,'appinfo':-23},'license'),({'owns':0},'Family')]:
+            out = self.run_launch('start', **args)
+            self.assertEqual(out['prepare']['rc'],-1)
+            self.assertIn(why,out['prepare']['reason_en'])
+        for args in [{'family':4},{'family':1,'steamid_start':STEAMID+1}]:
+            out=self.run_launch('start', presence=1, **args)
+            self.assertEqual((out['start']['rc'],out['presence_calls'],out['launches']),(-1,0,0))
+        self.assertEqual(save.read_bytes(),b'local save')
+        self.assertTrue((self.game / 'bin/Game.exe').is_file())
+
+    def test_personal_start_with_saved_appinfo_after_cm_failure(self):
+        self.runtime()
+        self.install()
+        self.assertEqual(self.run_launch()['prepare']['rc'],0)
+        for owns,rc in [(1,-5),(-2,-5),(-2,1)]:
+            out=self.run_launch('start',owns=owns,appinfo=rc)
+            self.assertEqual((out['start']['rc'],out['prepare']['appinfo_cached']),(0,1))
+
     def test_offline_launch_with_saved_licence_and_cached_launch_data(self):
         # The player's decision 2026-10-26: installed games start offline. A licence from the saved library (-2) opens the
         # gate; an online start caches the launch data (.ps5steam/appinfo.bin) that a later offline start uses.

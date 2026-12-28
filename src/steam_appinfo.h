@@ -5,6 +5,8 @@
 #ifndef PS5PCGL_STEAM_APPINFO_H
 #define PS5PCGL_STEAM_APPINFO_H
 #include <stdint.h>
+/* Terminal licence answers must not fall through to the offline appinfo cache. */
+enum {STEAM_ACCESS_LOST=-20,STEAM_ACCESS_BLOCKED=-21,STEAM_ACCESS_UNKNOWN=-22,STEAM_ACCESS_DENIED=-23};
 #define STEAM_APPINFO_DEPOTS 64
 #define STEAM_APPINFO_LAUNCH 16
 #define STEAM_APPINFO_CLOUD 16

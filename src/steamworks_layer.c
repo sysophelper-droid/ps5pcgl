@@ -488,7 +488,7 @@ static int discover(const char *root,char (**paths)[STEAMWORKS_PATH_MAX],unsigne
 }
 int steamworks_apply(const char *root,const char *emulator_dir,const SteamworksIdentity *id,const SteamworksLicense *license,SteamworksResult *r){
  if(!r)return STEAMWORKS_E_ARGUMENT;memset(r,0,sizeof(*r));
- if(!license||license->owned!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
+ if(!license||license->confirmed!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
  if(!valid_identity(id)||!root||!*root||!emulator_dir||!*emulator_dir)return finish(r,STEAMWORKS_E_ARGUMENT,EINVAL,NULL);
  diag_emit(DIAG_RUNTIME_STAGE,STAGE_APPLY,0);
  /* Back from the steamclient mode: its folder and steam_appid.txt go before the library is swapped. */
@@ -598,7 +598,7 @@ static int client_copy(const char *emulator_dir,const char *client,const char *n
 }
 int steamworks_apply_client(const char *root,const char *emulator_dir,int arch,const char *appid_dir,const SteamworksIdentity *id,const SteamworksLicense *license,SteamworksResult *r){
  if(!r)return STEAMWORKS_E_ARGUMENT;memset(r,0,sizeof(*r));
- if(!license||license->owned!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
+ if(!license||license->confirmed!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
  if(!valid_identity(id)||!root||!*root||!emulator_dir||!*emulator_dir||(arch!=32&&arch!=64)||!rel_dir_ok(appid_dir?appid_dir:""))return finish(r,STEAMWORKS_E_ARGUMENT,EINVAL,NULL);
  if(!steamworks_client_ready(emulator_dir,arch))return finish(r,STEAMWORKS_E_EMULATOR,ENOENT,NULL);
  diag_emit(DIAG_RUNTIME_STAGE,STAGE_CLIENT,arch);
@@ -742,7 +742,7 @@ int steamworks_local_inspect(const char *root,const char *exe,int import_arch,ui
 }
 int steamworks_apply_local(const char *root,const char *exe,const SteamworksLocal *local,const char *emulator_dir,const SteamworksIdentity *id,const SteamworksLicense *license,SteamworksResult *r){
  if(!r)return STEAMWORKS_E_ARGUMENT;memset(r,0,sizeof(*r));
- if(!license||license->owned!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
+ if(!license||license->confirmed!=1||!id||license->appid!=id->appid||license->steamid!=id->steamid||!license->appid||!license->steamid)return finish(r,STEAMWORKS_E_LICENSE,EPERM,NULL);
  if(!local||local->verdict!=STEAMWORKS_LOCAL_READY||!root||!*root||!exe||!*exe||exe[0]=='/'||strstr(exe,"..")||!emulator_dir||!*emulator_dir||!valid_identity(id))return finish(r,STEAMWORKS_E_ARGUMENT,EINVAL,NULL);
  unsigned added=0;
  if(local->add){

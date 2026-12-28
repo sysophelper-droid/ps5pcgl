@@ -13,6 +13,7 @@ void diag_emit(diag_event e,int r,int x){(void)e;(void)r;(void)x;}
 uint64_t np_milliseconds(void){return 0;}
 void steam_secure_zero(void *p,size_t n){memset(p,0,n);}
 void steam_native_interrupt(SteamNative *s){(void)s;}
+int steam_family_refresh(SteamNative *s){(void)s;return STEAM_IO_PROTOCOL;}
 int steam_native_ready(SteamNative *s){(void)s;return STEAM_IO_PROTOCOL;}
 int steam_native_keepalive(SteamNative *s){(void)s;return STEAM_IO_PROTOCOL;}
 int steam_native_wait_licenses(SteamNative *s,unsigned t){(void)s;(void)t;return STEAM_IO_PROTOCOL;}

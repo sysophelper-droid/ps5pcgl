@@ -83,6 +83,7 @@ typedef enum {
     DL_ERR_INTERNAL=15,
     DL_ERR_EXISTS=16,      /* local game: a folder of that name already exists on the destination (never overwritten) */
     DL_ERR_INNO_FORMAT, DL_ERR_INNO_VERSION, DL_ERR_INNO_CHECKSUM, DL_ERR_INNO_ENCRYPTED, DL_ERR_INNO_BZIP2, DL_ERR_INNO_LIMIT,
+    DL_ERR_ACCESS_LOST,DL_ERR_ACCESS_UNKNOWN,
     DL_ERR_COUNT
 } DownloadError;
 /* Short advice shown under an error (download_hint_key / download_hint_text). */
@@ -345,6 +346,7 @@ int download_parse_dlc_list(const unsigned char *text,size_t size,uint32_t *out,
  * Steamworks layer). 0 ok, NETWORK_CALL_OFFLINE signed out, STEAM_IO_* CM
  * error (STEAM_IO_CANCELLED when *cancel withdrew the queued call), -1 EINVAL.
  * On failure *info and dlc_owned are zeroed. */
+int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel);
 int download_app_info(DownloadManager *dm,uint32_t appid,SteamAppInstallInfo *info,uint8_t dlc_owned[STEAM_APPINFO_DEPOTS],atomic_int *cancel);
 
 /* ---- Night 2026-11-15 L2: DLC of an installed Steam game and its steamapps path (docs/STEAM_INSTALL_L2.md) ----

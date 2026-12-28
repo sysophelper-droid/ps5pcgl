@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 struct SteamNative {atomic_int *cancelled;SteamNativeStatus status;};
 static atomic_int fault;
 static atomic_uint image_calls;
@@ -16,10 +17,18 @@ static uint64_t reconnect_at;
 static uint64_t fake_ms(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000;}
 void adapter_cover_fixture(const char *path){image_fixture=path;atomic_store(&image_calls,0);}
 unsigned adapter_cover_calls(void){return atomic_load(&image_calls);}
+int adapter_wait_cancel(void *ctx,SteamNative *s){
+ atomic_store((atomic_int *)ctx,1);
+ for(unsigned i=0;i<1000;++i){if(atomic_load(s->cancelled))return STEAM_IO_CANCELLED;usleep(1000);}
+ return STEAM_IO_TIMEOUT;
+}
 void adapter_fault(int n){atomic_store(&fault,n);}
 SteamNative *steam_native_create(atomic_int *cancelled){SteamNative *s=memory_calloc(1,sizeof(*s));if(s)s->cancelled=cancelled;return s;}
 /* Konto Steam progress (docs/STEAM_LIBRARY_SYNC.md): kept for the slow catalog (fault 2), which reports apps 1/3. */
 static SteamSyncProgress fake_progress;static void *fake_progress_context;
+static SteamCatalogPreview preview;
+static void *preview_context;
+void steam_native_set_preview(SteamNative *s,SteamCatalogPreview cb,void *context){(void)s;preview=cb;preview_context=context;}
 void steam_native_set_progress(SteamNative *s,SteamSyncProgress progress,void *context){(void)s;fake_progress=progress;fake_progress_context=context;}
 void steam_native_cancel(SteamNative *s){s->status=(SteamNativeStatus){.state=5};}
 void steam_native_destroy(SteamNative *s){if(s){steam_artwork_clear();memory_free(s);}}
@@ -44,9 +53,17 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
  MetadataSnapshot value={.count=3,.packages=2,.show_playtime=1,.playtime_ready=1,.counts={2,1,0,0,0,0},.playtime_counts={2,1,1}};
  value.apps=memory_calloc(3,sizeof(ContractApp));if(!value.apps)return STEAM_IO_LIMIT;
  value.apps[0]=(ContractApp){.appid=20,.has_playtime=1,.playtime_minutes=109,.name="A game",.source_type="game"};
+ if(getenv("DM_FAKE_FAMILY"))value.apps[0].entitlement=CONTRACT_FAMILY;
  value.apps[1]=(ContractApp){.appid=30,.has_playtime=1,.playtime_minutes=0,.name="B game",.source_type="game"};
  value.apps[2]=(ContractApp){.appid=40,.app_type=1,.name="DLC",.source_type="dlc"};
- value.synchronized_at=value.updated_at=value.playtime_sync=(uint64_t)time(NULL);*out=value;return 0;
+ value.synchronized_at=value.updated_at=value.playtime_sync=(uint64_t)time(NULL);
+ if(mode==10)value.apps[1].entitlement=CONTRACT_FAMILY;
+ if(mode==11||mode==12){
+  value.apps[1].appid=35;
+  if(preview)preview(preview_context,&value);
+  if(mode==11){usleep(150000);value.family_unavailable=1;steam_native_interrupt(s);}
+ }
+ *out=value;return 0;
 }
 /* Parallel fetchers: a delay per thumbnail request and the most requests seen in flight at once. */
 static atomic_uint cover_delay_ms,cover_inflight,cover_inflight_max;

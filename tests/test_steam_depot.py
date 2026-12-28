@@ -121,7 +121,7 @@ class SteamDepotTests(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory(); d = Path(cls.tmp.name)
         out = d / 'depot.dylib'
-        subprocess.run([*CC, '-dynamiclib', '-I', str(ROOT / 'src'), *[str(ROOT / p) for p in ['tests/steam_depot_fake.c', 'src/steam_depot.c', 'src/steam_catalog.c', 'src/steam_vdf.c', 'src/steam_wire.c', 'src/steam_artwork.c', 'src/memory_budget.c']], '-o', str(out)], check=True)
+        subprocess.run([*CC, '-dynamiclib', '-I', str(ROOT / 'src'), *[str(ROOT / p) for p in ['tests/steam_depot_fake.c', 'src/steam_depot.c', 'src/steam_catalog.c', 'src/steam_family.c', 'src/steam_vdf.c', 'src/steam_wire.c', 'src/steam_artwork.c', 'src/memory_budget.c']], '-o', str(out)], check=True)
         l = cls.lib = C.CDLL(str(out))
         global DEPOT_STAGE, DEPOT_FAILED
         DEPOT_STAGE, DEPOT_FAILED = l.test_diag_id(0), l.test_diag_id(1)
@@ -477,6 +477,74 @@ class SteamDepotTests(unittest.TestCase):
     def licenses(self, items):
         ids = [i for i, _ in items]; tokens = [t for _, t in items]
         self.lib.test_licenses((C.c_uint32 * len(ids))(*ids), (C.c_uint64 * len(tokens))(*tokens), len(ids))
+
+    def test_personal_and_unlisted_access_never_pumps_or_waits_for_licenses(self):
+        l=self.lib;l.test_block(1);owner=C.c_uint32(55)
+        l.steam_native_access.argtypes=[C.c_void_p,C.c_uint32,C.c_int,C.c_int,C.POINTER(C.c_uint32)]
+        for state,logged,ready in [(3,1,1),(3,1,0),(7,0,0)]:
+            l.test_state(state,logged,ready)
+            for family in [0,-1]:
+                for play in [0,1]:
+                    self.assertEqual(l.steam_native_access(self.s,20,family,play,C.byref(owner)),0)
+                    self.assertEqual(owner.value,0)
+        self.assertEqual((l.test_requests(),l.test_interrupts()),(0,0))
+
+    def test_family_refresh_once_per_generation_even_with_repeated_play_and_install_checks(self):
+        from tests.test_steam_catalog import PLAYER, shared, family_requests, product, kv_billing
+        l=self.lib;owner=C.c_uint32()
+        l.test_foreign.argtypes=[C.c_uint32,C.c_uint32,C.c_uint64]
+        l.steam_native_access.argtypes=[C.c_void_p,C.c_uint32,C.c_int,C.c_int,C.POINTER(C.c_uint32)]
+        self.licenses([(0,0),(10,1)])
+        l.test_foreign(PLAYER+1,11,2)
+        self.enqueue(8903,product([0,10],True,[0,1]),b(3,v(1,0)+b(5,kv_billing(0,[25],0)))+b(3,v(1,10)+b(5,kv_billing(10,[26],12))))
+        family_requests(self,shared(20)+shared(25)+shared(26))
+        self.enqueue(8903,product([11],True,[2]),b(3,v(1,11)+b(5,kv(11,[20,25,26],[201]))))
+        l.test_block(1)
+        for app in [25,26]: # acquired personally since saving the Family row
+            self.assertEqual(l.steam_native_access(self.s,app,1,1,C.byref(owner)),0)
+            self.assertEqual(owner.value,0)
+        self.assertEqual(l.steam_native_access(self.s,20,1,1,C.byref(owner)),-21)
+        for playing in [0,0,1,1,0,0]:
+            l.test_block(0)
+            self.assertEqual(l.steam_native_access(self.s,20,1,playing,C.byref(owner)),0)
+            self.assertEqual(owner.value,(PLAYER+1)&0xffffffff)
+        self.assertEqual((l.test_requests(),l.test_remaining()),(4,0))
+        self.assertEqual([l.test_timeout(i) for i in [1,2,3]],[10000,20000,15000])
+        # A new licence list invalidates that copy. Now Play is the first caller.
+        self.licenses([])
+        family_requests(self,shared(20))
+        self.enqueue(8903,product([11],True,[2]),b(3,v(1,11)+b(5,kv(11,[20],[201]))))
+        for playing in [1,0,1]:
+            self.assertEqual(l.steam_native_access(self.s,20,1,playing,C.byref(owner)),0)
+        self.assertEqual((l.test_requests(),l.test_remaining()),(7,0))
+        self.assertEqual([l.test_timeout(i) for i in [4,5,6]],[10000,20000,15000])
+        l.test_block(1)
+        self.assertEqual(l.steam_native_access(self.s,20,1,1,C.byref(owner)),-21)
+
+    def test_family_online_ownership_copy_scoped_depots_dlc_and_revocation(self):
+        from tests.test_steam_catalog import PLAYER, shared, family_requests, product, fixed
+        l=self.lib
+        l.test_foreign.argtypes=[C.c_uint32,C.c_uint32,C.c_uint64]
+        l.steam_native_copy_content.argtypes=[C.c_void_p,C.c_uint32,C.c_uint32,C.c_uint32]
+        l.steam_native_access.argtypes=[C.c_void_p,C.c_uint32,C.c_int,C.c_int,C.POINTER(C.c_uint32)]
+        self.licenses([(10,123)])
+        for i in [1,2]:l.test_foreign(PLAYER+i,12,1000+i)
+        self.enqueue(8903,product([10],True,[123]),b(3,v(1,10)+b(5,kv(10,[15],[150]))))
+        family_requests(self,shared(15)+shared(20,extra=fixed(2,PLAYER+2))+shared(40,kind=32)+shared(41,kind=32)+
+                        shared(42,kind=32,owner=PLAYER+2)+shared(43,kind=32,reason=7)+shared(44,reason=999))
+        for key,apps,depots in [(1001,[20,40,43,44,45],[201,401,411,431]),(1002,[20,42],[202,421])]:
+            self.enqueue(8903,product([12],True,[key]),b(3,v(1,12)+b(5,kv(12,apps,depots))))
+        owner=C.c_uint32()
+        self.assertEqual(l.steam_native_access(self.s,15,1,1,C.byref(owner)),0);self.assertEqual(owner.value,0)
+        self.assertEqual(l.steam_native_access(self.s,20,1,1,C.byref(owner)),0);self.assertEqual(owner.value,(PLAYER+1)&0xffffffff)
+        self.assertEqual([l.steam_native_owns_app(self.s,i) for i in [15,20,40,44,45]],[1,1,0,0,0])
+        self.assertEqual([l.steam_native_copy_content(self.s,20,d,a) for d,a in [(0,201),(0,202),(40,0),(41,411),(41,0),(42,421),(43,431)]],[1,0,1,1,0,0,0])
+        self.assertEqual(l.steam_native_copy_content(self.s,15,40,0),0)
+        self.assertEqual(l.steam_native_owns_depot(self.s,421),0)
+        self.licenses([]);family_requests(self,None,v(2,1))
+        self.assertEqual(l.steam_native_access(self.s,20,1,1,C.byref(owner)),-20)
+        self.assertEqual(l.steam_native_copy_content(self.s,20,40,0),0)
+        self.assertEqual(l.test_remaining(),0)
 
     def test_owned_depots_from_package_depotids_with_cache_and_generation(self):
         self.licenses([(10, 123), (11, 0), (0, 0)])

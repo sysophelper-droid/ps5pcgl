@@ -224,6 +224,7 @@ static int size_unknown_view;   /* wave 4: the size query timed out ("Rozmiar ni
 static int unsupported_view;    /* Epic A: a game of a publisher's launcher ("Nieobsługiwane: wymaga launchera wydawcy") */
 static int eos_view;            /* Epic B: an installed Epic game built on Epic Online Services */
 static int gog_view;            /* GOG A: a GOG game without a Windows version ("Zainstaluj…" disabled: wkrótce) */
+static int family_case,family_install;
 static int tile_view;           /* 2026-10-28: UI_TILE_* of the game on the details screen */
 static int last_view;           /* night 2026-11-15 P1: the details show "Ostatnia sesja: ..." (missing MFC) */
 static void sync_model(const UiViewRequest *r)
@@ -234,9 +235,15 @@ static void sync_model(const UiViewRequest *r)
     if (count > UI_WINDOW_MAX) count = UI_WINDOW_MAX;
     model.window_first = first; model.window_count = count;
     for (uint32_t i = 0; i < count; ++i) game(&model.window[i], first + i);
+    if (family_install && count) {
+        model.window[0].install = family_install;
+        model.window[0].family = family_case == 1;
+    }
     if (r->detail_appid && r->detail_appid != model.detail.game.appid) {
         memset(&model.detail, 0, sizeof(model.detail));
         game(&model.detail.game, GAME_ID_LOCAL(r->detail_appid) - 1000u);
+        if (family_install) model.detail.game.install = family_install;
+        model.detail.game.family = family_case == 1; model.detail.game.no_access = family_case == 2;
         model.detail.valid = 1; model.detail.has_sync = 1; model.detail.synchronized_at = 1761300000;
         model.detail.required_bytes = 23ull << 30; model.detail.has_profile = 1; model.detail.compat = 1;
         model.detail.drm = 2; model.detail.cloud = 1; model.detail.last_played = 1761200000;
@@ -2238,6 +2245,61 @@ static unsigned list_labels(uint64_t *clock, const char *what, unsigned *rows_ou
     *rows_out += rows; *values_out += values;
     return missing;
 }
+/* Compare the same frame with and without the Family marker. Only its band
+ * may change, well away from the top badge, logo, title and file status. */
+static int family_pixels(int top,int bottom){
+    int changed=0;
+    for(int y=0;y<(int)H;++y)if(memcmp(pixels+y*W,reference+y*W,W*sizeof(*pixels))){
+        if(y<top||y>=bottom){fprintf(stderr,"unexpected Family pixels at y=%d\n",y);return 0;}
+        changed=1;
+    }
+    return changed;
+}
+static int family_labels(const char *dir)
+{
+    uint64_t clock=1000;
+    for (unsigned en=0;en<2;++en) {
+        view_lang=en?"en":"pl";Frame f;char name[48];
+        for(int update=0;update<2;++update){
+            family_install=update?UI_INSTALL_UPDATE:UI_INSTALL_INSTALLED;
+            unsigned label=update?I18N_STATE_INSTALL_UPDATE:I18N_STATE_INSTALL_INSTALLED;
+            setup(60);nav_open(&nav,NAV_LICENSES);nav_grid(&nav,60,6);
+            for(int detail=0;detail<2;++detail){
+                if(detail){shell.game_appid=1006;nav_open(&nav,NAV_GAME);}
+                family_case=0;model.detail.game.appid=0;
+                f=capture_frame(&clock);if(check(&f,"personal"))return 1;
+                f=capture_frame(&clock);memcpy(reference,pixels,sizeof(pixels));
+                family_case=1;model.detail.game.appid=0;f=capture_frame(&clock);
+                if(check(&f,"family")||!seen_text(i18n_text(detail?I18N_FAMILY_DETAIL:I18N_FAMILY_BADGE)))return 2;
+                if(!detail&&!seen_text(i18n_text(label)))return 3;
+                if(dir){snprintf(name,sizeof(name),"%s-%s-%d",view_lang,detail?"details":"grid",update);write_ppm(dir,name);}
+                if(!family_pixels(detail?176:455,detail?225:545))return 7;
+            }
+        }
+        family_install=0;
+        model.detail.game.appid=0;family_case=2;
+        f=capture_frame(&clock);if(check(&f,"revoked")||!seen_text(i18n_text(I18N_FAMILY_REMOVED)))return 4;
+        family_case=0;setup(60);steam_synced();nav_open(&nav,NAV_LOGIN);
+        net.family_state=NET_FAMILY_CHECKING;model.steam_sync.state=UI_STEAM_SYNC_LOADING;
+        f=capture_frame(&clock);if(check(&f,"checking")||!seen_text(i18n_text(I18N_FAMILY_CHECKING)))return 8;
+        net.family_state=NET_FAMILY_UNCONFIRMED;model.steam_sync.state=UI_STEAM_SYNC_READY;
+        f=capture_frame(&clock);if(check(&f,"unconfirmed")||!seen_text(i18n_text(I18N_FAMILY_UNCONFIRMED)))return 9;
+        if(dir){snprintf(name,sizeof(name),"%s-account",view_lang);write_ppm(dir,name);}
+        net.auth_state=7;model.account=UI_ACCOUNT_RECONNECTING;
+        f=capture_frame(&clock);if(check(&f,"reconnecting")||!seen_text(i18n_text(I18N_FAMILY_UNCONFIRMED)))return 10;
+        for(unsigned shared=0;shared<2;++shared){
+            setup(60);model.family_games=shared;open_group(APP_GROUP_GENERAL);
+            Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
+            unsigned shown=0;for(unsigned i=0;i<shell.item_count;++i)shown+=shell.items[i].item==APP_ITEM_SET_FAMILY;
+            if(shown!=shared)return 5;
+            if(shared){
+                nav_list(&nav,shell.item_count);nav_focus(&nav,item_row(APP_ITEM_SET_FAMILY));
+                f=capture_frame(&clock);if(check(&f,"filter")||!seen_text(i18n_text(I18N_FAMILY_SHOW)))return 6;
+            }
+        }
+    }
+    printf("{\"family\":true}\n");return 0;
+}
 static int settings_labels(void)
 {
     /* 1.4.3 UX round: the full console state of the first 1.4.3 trial (Steam + Epic + GOG signed in, offline installers,
@@ -2563,6 +2625,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "texts")) rc = texts();
     else if (!strcmp(argv[1], "hints")) rc = hints();
     else if (!strcmp(argv[1], "updates")) rc = updates_screens();
+    else if (!strcmp(argv[1], "family")) rc = family_labels(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1], "badges")) rc = badges();
     else if (!strcmp(argv[1], "transitions")) rc = transitions_check();
     else if (!strcmp(argv[1], "capture") && argc > 2) rc = capture(argv[2]);

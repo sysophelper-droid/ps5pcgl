@@ -38,6 +38,8 @@ state, and the stages `steam.stage` 10–13 reached diagnostics only.
 - The state is visible whatever started the sync: the row, the □ menu, the first load after sign-in, “Sync
   libraries at start”.
 
+Between steps 5 and 6, the personal library is available while Steam checks [Family games](STEAM_FAMILY.md). If the check fails, the account screen says the list may be out of date. Cached shared rows still need online confirmation when connected.
+
 **Accounts** (`NAV_ACCOUNTS`): while syncing, each account row's value shows “Syncing 3/6…” (Steam) or
 “Syncing…” (Epic, GOG), after a failure “Sync failed”; otherwise the account name as before.
 The account rows in Settings show the same values.

@@ -48,8 +48,8 @@ enum {
 };
 
 /* Result of the caller's licence check for the signed-in account. The
- * layer refuses to act unless owned==1 and appid/steamid match the identity. */
-typedef struct {uint32_t appid;uint64_t steamid;uint8_t owned;} SteamworksLicense;
+ * layer refuses to act unless confirmed==1 and appid/steamid match the identity. */
+typedef struct {uint32_t appid;uint64_t steamid;uint8_t confirmed;} SteamworksLicense;
 
 typedef struct {
     uint32_t appid;
@@ -172,7 +172,7 @@ typedef struct {
 /* exe: the start file, install-relative with '/'; import_arch: 32/64 when it imports steam_api(64).dll as a regular
  * (not delay-load) import, else 0; match_appid: the library's AppID of the folder (cover match), 0 none. 0 or -1 errno. */
 int steamworks_local_inspect(const char *install_root,const char *exe,int import_arch,uint32_t match_appid,SteamworksLocal *out);
-/* local->verdict must be READY and identity/licence those of steamworks_apply (owned==1 for identity->appid): a
+/* local->verdict must be READY and identity/licence those of steamworks_apply (confirmed==1 for identity->appid): a
  * missing steam_api goes beside the start file first (STEAMWORKS_ADDED_SUFFIX note written before it, removed with it by
  * steamworks_restore), then steamworks_apply. Status as steamworks_apply; result->added. */
 int steamworks_apply_local(const char *install_root,const char *exe,const SteamworksLocal *local,const char *emulator_dir,const SteamworksIdentity *identity,const SteamworksLicense *license,SteamworksResult *result);

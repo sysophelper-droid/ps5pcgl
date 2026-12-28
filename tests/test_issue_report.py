@@ -31,7 +31,7 @@ class IssueReportTests(unittest.TestCase):
         if model is not None:
             env["ISSUE_MODEL"] = str(model)
         result = subprocess.run([self.program, *map(str, (mode, consent, cap, store, target)), name],
-                                capture_output=True, text=True, check=True, timeout=15, env=env)
+                                capture_output=True, text=True, check=True, timeout=15, env=env, cwd=self.work.name)
         flag, url = result.stdout.splitlines()
         self.assertLess(len(url), cap)
         if int(flag) == -1:
@@ -43,6 +43,16 @@ class IssueReportTests(unittest.TestCase):
         query = parse_qs(u.query, keep_blank_values=True, strict_parsing=True, errors="strict")
         self.assertTrue(all(len(v) == 1 for v in query.values()))
         return int(flag), url, {k: v[0] for k, v in query.items()}
+
+    def test_problem_url_unchanged_with_pending_presence_files(self):
+        import struct
+        expected=self.report(consent=1)
+        for name in ['presence.req','presence.req.tmp']:
+            path=Path(self.work.name)/name
+            path.write_bytes(struct.pack('<8sIIQQII',b'PSPRES2',220,0,1800000000,1800000000,12345678,98765432))
+            self.addCleanup(path.unlink)
+        self.assertEqual(self.report(consent=1),expected)
+        self.assertNotIn('98765432',expected[1])
 
     def test_online_stage_is_numeric_bounded_and_survives_qr_trimming(self):
         for stage in (100, 120, 123, 129, 130, 200, 213, 220, 223, 232, 233):

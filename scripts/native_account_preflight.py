@@ -18,7 +18,7 @@ ROOT=ps5.ROOT
 def run(output, reject_only=False, covers_only=False, cover_appid=None, canonical_artwork=False):
     work=ROOT/'build/native-account-preflight';work.mkdir(parents=True,exist_ok=True)
     source,archive=network_deps.build(host=True)
-    files=['steam_native.c','steam_session_store.c','session_store.c','private_store.c','settings_platform.c','steam_catalog.c','steam_artwork.c','steam_vdf.c','steam_cm.c','steam_wire.c','steam_inflate.c','steam_transport.c','memory_budget.c','net_platform.c','tls_platform.c','qr_code.c','contract_json.c','cover_image.c','performance.c']
+    files=['steam_native.c','steam_session_store.c','session_store.c','private_store.c','settings_platform.c','steam_catalog.c','steam_family.c','steam_artwork.c','steam_vdf.c','steam_cm.c','steam_wire.c','steam_inflate.c','steam_transport.c','memory_budget.c','net_platform.c','tls_platform.c','qr_code.c','contract_json.c','cover_image.c','performance.c']
     program=work/'client'
     subprocess.run(['/usr/bin/clang','-std=c11','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-pthread','-I',str(ROOT/'src'),'-I',str(source/'include'),'-DMBEDTLS_CONFIG_FILE="tls_config.h"',str(ROOT/'tests/steam_account_preflight.c'),*[str(ROOT/'src'/f) for f in files],str(archive),'-o',str(program)],check=True,capture_output=True)
     vault=ROOT/'.toolchain/session-vault';helper=vault/'ps5steam-keychain';stamp=json.loads((vault/'build.json').read_text())

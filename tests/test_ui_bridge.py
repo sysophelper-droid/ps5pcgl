@@ -68,6 +68,9 @@ class UiBridgeTests(unittest.TestCase):
         self.assertTrue(result["select_view"])
         self.assertGreaterEqual(result["select_calls"], result["steps"])
 
+    def test_family_marker_filter_reload_and_installed_game_after_loss(self):
+        self.assertTrue(self.run_scenario("family")["family"])
+
     def test_installed_tab_recent_carousel_profiles_and_download_overlay(self):
         self.assertTrue(self.run_scenario("installed")["installed"])
 

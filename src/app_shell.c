@@ -140,6 +140,10 @@ static void push_install_items(AppShell *s,const UiModel *m,uint32_t appid,int w
         else if(state==UI_INSTALL_QUEUED||state==UI_INSTALL_DOWNLOADING||state==UI_INSTALL_PAUSED||state==UI_INSTALL_REMOVING)
             push(s,APP_ITEM_CANCEL,m->downloads_feature==UI_FEATURE_READY);
         return;}
+    if(g&&g->no_access&&(state==UI_INSTALL_INSTALLED||state==UI_INSTALL_UPDATE||state==UI_INSTALL_BROKEN)){
+        push(s,APP_ITEM_UNINSTALL,m->manage_feature==UI_FEATURE_READY);
+        return;
+    }
     switch(state){
     case UI_INSTALL_INSTALLED: case UI_INSTALL_UPDATE:
         push(s,APP_ITEM_PLAY,m->launch_feature==UI_FEATURE_READY);
@@ -202,6 +206,7 @@ static void push_group_items(AppShell *s,const UiModel *m,unsigned group)
         push(s,APP_ITEM_SET_START,1);
         push(s,APP_ITEM_SET_RENDERER,prefs);
         push(s,APP_ITEM_SET_DLC_TAB,prefs);
+        if(m->family_games)push(s,APP_ITEM_SET_FAMILY,prefs);
         push(s,APP_ITEM_SET_LIGHTBAR,prefs);
         push(s,APP_ITEM_SET_THEME,prefs);
         break;
@@ -472,7 +477,7 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
         I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME,I18N_ONLINE_TITLE,I18N_ONLINE_WORKING,
-        I18N_VALVE_ROW,I18N_VALVE_AUTO,I18N_VALVE_CHECK,I18N_VALVE_CANCEL};
+        I18N_VALVE_ROW,I18N_VALVE_AUTO,I18N_VALVE_CHECK,I18N_VALVE_CANCEL,I18N_FAMILY_SHOW};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
     if(m&&it->item==APP_ITEM_ONLINE_ROW){
@@ -608,6 +613,8 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
             put(value,capacity,m->prefs.sync_start?I18N_COMMON_YES:I18N_COMMON_NO);
         else if(it->item==APP_ITEM_SET_SGDB_AUTO&&m&&m->prefs.state!=UI_PREFS_LOADING)   /* new searches need the key */
             put(value,capacity,!m->prefs.sgdb_covers?I18N_COMMON_NO:m->sgdb_key==UI_SGDB_KEY_NONE?I18N_SHELL_VALUE_YES_NO_KEY:I18N_COMMON_YES);
+        else if(it->item==APP_ITEM_SET_FAMILY&&m&&m->prefs.state!=UI_PREFS_LOADING)
+            put(value,capacity,m->prefs.ext_flags&UI_EXT_HIDE_FAMILY?I18N_COMMON_NO:I18N_COMMON_YES);
         else if(it->item==APP_ITEM_SET_DLC_TAB&&m&&m->prefs.state!=UI_PREFS_LOADING)
             put(value,capacity,m->prefs.show_dlc_tab?I18N_COMMON_YES:I18N_COMMON_NO);
         else if(it->item==APP_ITEM_SET_APP_LANGUAGE)app_shell_app_language_text(i18n_preference(),value,capacity);
@@ -1614,6 +1621,7 @@ static void settings_item(AppShell *s,Navigation *n,const UiModel *m,int item,in
     case APP_ITEM_ACCOUNT_STEAM:if(!dir)nav_open(n,NAV_LOGIN);break;   /* Konto Steam: state, QR sign-in, sign-out */
     case APP_ITEM_SET_SYNC:add_intent(a,UI_INTENT_PREF_SYNC,0,m->prefs.sync_start?0u:1u);break;
     case APP_ITEM_SET_SGDB_AUTO:add_intent(a,UI_INTENT_PREF_SGDB_COVERS,0,m->prefs.sgdb_covers?0u:1u);break;
+    case APP_ITEM_SET_FAMILY:add_intent(a,UI_INTENT_PREF_FAMILY,0,!!(m->prefs.ext_flags&UI_EXT_HIDE_FAMILY));break;
     case APP_ITEM_SET_DLC_TAB:add_intent(a,UI_INTENT_PREF_DLC_TAB,0,m->prefs.show_dlc_tab?0u:1u);break;
     case APP_ITEM_SET_SOUNDS:add_intent(a,UI_INTENT_PREF_SOUNDS,0,m->prefs.sounds_off?1u:0u);break;   /* value 1 = on */
     /* runtime .37: cross/right next, left previous */

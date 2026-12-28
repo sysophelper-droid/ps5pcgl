@@ -6,7 +6,7 @@ import tempfile
 import unittest
 ROOT=Path(__file__).resolve().parent.parent
 class App(C.Structure):
-    _fields_=[('appid',C.c_uint32),('app_type',C.c_int),('has_playtime',C.c_int),('playtime_minutes',C.c_uint32),('name',C.c_char*257),('source_type',C.c_char*49)]
+    _fields_=[('appid',C.c_uint32),('app_type',C.c_int),('has_playtime',C.c_int),('playtime_minutes',C.c_uint32),('name',C.c_char*257),('source_type',C.c_char*49),('entitlement',C.c_uint8)]
 class LibrarySortTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

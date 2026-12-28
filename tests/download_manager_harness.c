@@ -430,6 +430,11 @@ int main(int argc,char **argv){
   else if(!strcmp(cmd,"pending")){uint32_t ids[DOWNLOAD_CLOUD_PENDING_MAX];unsigned n=download_cloud_pending(dm,ids,DOWNLOAD_CLOUD_PENDING_MAX);
    printf("{\"cmd\":\"pending\",\"appids\":[");for(unsigned k=0;k<n;++k)printf("%s%u",k?",":"",ids[k]);printf("]}\n");}
   else if(!strcmp(cmd,"http"))http(a);
+  else if(!strcmp(cmd,"access")){
+   uint32_t owner=0;int family=0;atomic_int cancel=0;
+   rc=download_steam_access(dm,appid,UINT64_C(76561198000000001),&owner,&family,&cancel);
+   printf("{\"cmd\":\"access\",\"live\":%d,\"rc\":%d,\"family\":%d,\"copy\":%d}\n",network_owns_app_live(net,appid),rc,family,owner!=0);
+  }
   else if(!strcmp(cmd,"appinfo"))appinfo(appid);
   else if(!strcmp(cmd,"installed")){uint32_t ids[8];unsigned n=download_installed(dm,ids,8);printf("{\"cmd\":\"installed\",\"appids\":[");
    for(unsigned k=0;k<n;++k)printf("%s%u",k?",":"",ids[k]);printf("]}\n");}

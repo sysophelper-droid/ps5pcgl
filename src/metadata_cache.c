@@ -110,6 +110,7 @@ static int validate(const MetadataSnapshot *s,unsigned provider)
  for(uint32_t i=0;i<s->count;++i){const ContractApp *a=&s->apps[i];
   if(!a->appid||(i&&a->appid<=s->apps[i-1].appid)||a->app_type<0||a->app_type>5||(a->has_playtime!=0&&a->has_playtime!=1)||!text_valid(a->name,sizeof(a->name),0)||!text_valid(a->source_type,sizeof(a->source_type),1)||(!a->has_playtime&&a->playtime_minutes))return 0;
   if(provider==PROVIDER_STEAM?!game_id_steam_appid(a->appid):(!game_id_valid(a->appid)||GAME_ID_PROVIDER(a->appid)!=provider))return 0;   /* Steam: AppID < 2^28 (game_id.h) */
+  if(a->entitlement&&(provider!=PROVIDER_STEAM||a->app_type||a->entitlement!=CONTRACT_FAMILY))return 0;
   counts[a->app_type]++;missing+=!a->name[0];known+=a->has_playtime;zero+=a->has_playtime&&!a->playtime_minutes;
  }
  return !memcmp(counts,s->counts,sizeof(counts))&&missing==s->missing_names&&(!s->show_playtime?(!known&&!s->playtime_ready&&!s->playtime_sync):
@@ -117,7 +118,7 @@ static int validate(const MetadataSnapshot *s,unsigned provider)
    (s->playtime_ready?(s->playtime_sync>0):(!known&&!s->playtime_sync)));
 }
 static void encode_app(unsigned char out[RECORD],const ContractApp *a)
-{memset(out,0,RECORD);put(out,a->appid,4);put(out+4,(unsigned)a->app_type,4);put(out+8,(unsigned)a->has_playtime,4);put(out+12,a->playtime_minutes,4);memcpy(out+16,a->name,strlen(a->name));memcpy(out+273,a->source_type,strlen(a->source_type));}
+{memset(out,0,RECORD);put(out,a->appid,4);put(out+4,(unsigned)a->app_type,3);out[7]=a->entitlement;put(out+8,(unsigned)a->has_playtime,4);put(out+12,a->playtime_minutes,4);memcpy(out+16,a->name,strlen(a->name));memcpy(out+273,a->source_type,strlen(a->source_type));}
 static int safe_file(const char *directory,const char *name,int flags,unsigned owner)
 {
  char p[1200];snprintf(p,sizeof(p),"%s/%s",directory,name);int fd=open(p,flags|O_NOFOLLOW,0600);if(fd<0)return -1;
@@ -177,7 +178,7 @@ int metadata_cache_load_provider(const char *directory,unsigned provider,const c
  for(uint32_t index=0;index<value.count;){uint32_t count=value.count-index;if(count>200)count=200;size_t bytes=(size_t)count*RECORD;
   if(transfer(fd,buffer,bytes,0))goto done;checksum=crc(checksum,buffer,bytes);
   for(uint32_t j=0;j<count;++j){const unsigned char *p=buffer+j*RECORD;ContractApp *a=&value.apps[index+j];
-   a->appid=(uint32_t)get(p,4);a->app_type=(int)get(p+4,4);a->has_playtime=(int)get(p+8,4);a->playtime_minutes=(uint32_t)get(p+12,4);memcpy(a->name,p+16,257);memcpy(a->source_type,p+273,49);
+   a->appid=(uint32_t)get(p,4);a->app_type=(int)get(p+4,3);a->entitlement=p[7];a->has_playtime=(int)get(p+8,4);a->playtime_minutes=(uint32_t)get(p+12,4);memcpy(a->name,p+16,257);memcpy(a->source_type,p+273,49);
    if(a->app_type>=0&&a->app_type<6)value.counts[a->app_type]++;value.missing_names+=!a->name[0];
    value.playtime_counts[0]+=a->has_playtime==1;value.playtime_counts[1]+=a->has_playtime==1&&!a->playtime_minutes;
   }index+=count;
@@ -215,7 +216,7 @@ done:
  {int error=errno;if(fd>=0)close(fd);if(rc)remove_file(directory,t.temporary,uid);close(lock);close(dir);errno=error;}return rc;
 }
 
-void metadata_cache_release(MetadataSnapshot *snapshot){if(snapshot){if(snapshot->apps)memset(snapshot->apps,0,(size_t)snapshot->count*sizeof(*snapshot->apps));memory_free(snapshot->apps);memset(snapshot,0,sizeof(*snapshot));}}
+void metadata_cache_release(MetadataSnapshot *snapshot){if(snapshot){if(snapshot->apps)memset(snapshot->apps,0,(size_t)snapshot->count*sizeof(*snapshot->apps));memory_free(snapshot->apps);memory_free(snapshot->family_allowed);memset(snapshot,0,sizeof(*snapshot));}}
 
 int metadata_cache_clear_all(const char *directory)
 {int rc=0,error=0;for(unsigned p=0;p<PROVIDER_COUNT;++p)if(metadata_cache_clear_provider(directory,p)){rc=-1;if(!error)error=errno;}if(rc)errno=error?error:EIO;return rc;}

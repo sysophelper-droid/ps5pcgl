@@ -28,8 +28,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum {OP_APPINFO,OP_KEY,OP_CODE,OP_SERVERS,OP_OWNS,OP_CLOUD_CHECK,OP_CLOUD_APPLY,OP_CLOUD_INTENT,OP_APPTEXT,OP_COUNT};
-static const char *const OPS[OP_COUNT]={"appinfo","key","code","servers","owns","cloud_check","cloud_apply","cloud_intent","apptext"};
+enum {OP_APPINFO,OP_KEY,OP_CODE,OP_SERVERS,OP_OWNS,OP_CLOUD_CHECK,OP_CLOUD_APPLY,OP_CLOUD_INTENT,OP_APPTEXT,OP_ACCESS,OP_COUNT};
+static const char *const OPS[OP_COUNT]={"appinfo","key","code","servers","owns","cloud_check","cloud_apply","cloud_intent","apptext","access"};
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static unsigned calls[OP_COUNT],failed_calls[OP_COUNT];
 static unsigned long long code_next;int code_seen;
@@ -98,7 +98,13 @@ int steam_native_owns_depot(SteamNative *s,uint32_t depot){
  while(fgets(line,sizeof(line),f)){char w[32];unsigned d;if(sscanf(line,"%31s %u",w,&d)==2&&!strcmp(w,"owns")&&d==depot)owned=1;}
  fclose(f);return owned;
 }
-int steam_native_owns_app(SteamNative *s,uint32_t appid){
+int steam_native_access(SteamNative *s,uint32_t appid,int family,int playing,uint32_t *owner){
+ (void)s;(void)appid;(void)playing;int rc=begin_call(OP_ACCESS,NULL);if(rc)return rc;*owner=family>0?1:0;return family>0&&getenv("DM_FAKE_LOST")?STEAM_ACCESS_LOST:0;
+}
+int steam_native_copy_content(SteamNative *s,uint32_t appid,uint32_t dlc,uint32_t depot){
+ (void)s;(void)appid;(void)depot;return dlc==41;
+}
+int steam_native_personal_app(SteamNative *s,uint32_t appid){
  (void)s;FILE *f=config();if(!f)return STEAM_IO_ERROR;char line[512];int owned=0;
  while(fgets(line,sizeof(line),f)){char w[32];unsigned d;if(sscanf(line,"%31s %u",w,&d)==2&&!strcmp(w,"ownsapp")&&d==appid)owned=1;}
  fclose(f);return owned;

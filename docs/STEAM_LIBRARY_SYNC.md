@@ -37,6 +37,8 @@ lokalnymi) albo sam przy starcie. W trakcie nic nie było widać: ekran „Konto
 - Stan widać niezależnie od tego, co uruchomiło synchronizację: wiersz, menu □, pierwsze wczytanie po zalogowaniu,
   „Synchronizuj biblioteki przy starcie”.
 
+Między krokami 5 i 6 można już przeglądać własną bibliotekę, gdy Steam sprawdza [gry rodziny](STEAM_FAMILY.md). Jeśli sprawdzenie się nie uda, okno konta informuje, że lista może być nieaktualna. Przy dostępie do sieci zapisane gry rodziny wymagają potwierdzenia.
+
 **Konta** (`NAV_ACCOUNTS`): wartość wiersza każdego konta w trakcie pokazuje „Synchronizacja 3/6…” (Steam) albo
 „Synchronizacja…” (Epic, GOG), po błędzie „Błąd synchronizacji”; poza tym nazwę konta jak dotąd. Te same wartości mają
 wiersze kont w Ustawieniach.

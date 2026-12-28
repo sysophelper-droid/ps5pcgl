@@ -269,6 +269,11 @@ static int fail(GameLaunchReport *r,int error,int sys,unsigned reason)
     I18nCode c;i18n_code_set(&c,reason);
     return fail_code(r,error,sys,&c);
 }
+static int access_failure(GameLaunchReport *r,int access){
+    if(access==STEAM_ACCESS_BLOCKED)return fail(r,GAME_LAUNCH_E_REFUSED,EBUSY,I18N_FAMILY_BLOCKED);
+    if(access==STEAM_ACCESS_UNKNOWN)return fail(r,GAME_LAUNCH_E_OFFLINE,ENOTCONN,I18N_FAMILY_UNKNOWN);
+    return fail(r,GAME_LAUNCH_E_LICENSE,EACCES,I18N_FAMILY_LOST);
+}
 /* The profile's compatibility note as the detail: its code, a note without a code (free text of an older record) as it is,
  * else the fallback key (NO_REASON: none). */
 static int fail_note(GameLaunchReport *r,int error,int sys,const GameProfile *p,unsigned fallback)
@@ -940,7 +945,7 @@ static const GameRecipe recipes[]={
      * without the two files, with game fixes off, and when the player chose other graphics than Direct3D 12. */
     {0,"CONTROLResonant.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,CONTROL_ENV,NULL},
     {0,"AlanWake2.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,ALAN_ENV,NULL},
-    {0,"Deathloop.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_VK_DRIVER=deathloop\n" DEATHLOOP_TIER "=1",NULL},
+    {0,"Deathloop.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_VK_DRIVER=deathloop\n" DEATHLOOP_TIER "=1\nPW_SUD_FAST=31",NULL},
     /* #8: CrashRpt waits for a handshake the completed CrashSender cannot send. Engine only, never the launcher. */
     {0,beam_engine,"crashrpt.dll",0,0,NULL,"-nocrashreport",NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
@@ -1897,19 +1902,27 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     stage(o,r,GAME_LAUNCH_STAGE_LICENSE);
     uint64_t steamid=o->steamid?o->steamid(o->context):0;
     int owned=o->owns?o->owns(o->context,appid):-1;
-    if(owned==0) return fail(r,GAME_LAUNCH_E_LICENSE,EACCES,NO_REASON);
-    /* -2: only the library saved by an earlier session lists it (a refund, an
-     * ended free weekend or a revoked family share would still be there). */
-    /* -2: the library saved by an earlier session lists it. Offline play and a library not refreshed this session use
-     * it (the player's decision 2026-10-26: files are on the console; a refund only shows after a manual sync). */
+    if(owned==0) return access_failure(r,STEAM_ACCESS_LOST);
+    if(owned==2&&!o->steam_access)return access_failure(r,STEAM_ACCESS_UNKNOWN);
+    /* A saved personal licence is sufficient. A retained Family row also
+     * returns -2, so the adapter checks its marker before asking the CM. */
     if(owned==-2) r->licence_cached=1;
     if((owned<0&&owned!=-2)||!steamid) return fail(r,GAME_LAUNCH_E_OFFLINE,ENOTCONN,I18N_MOD_LAUNCH_REASON_SIGN_IN);
+    int family=0;
+    if(o->steam_access)r->steam_player=(uint32_t)steamid;
+    if(owned!=1&&o->steam_access){
+        uint32_t owner=0;
+        int access=o->steam_access(o->context,appid,steamid,&owner,&family,cancel);
+        if(cancelled(cancel))return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
+        if(access)return access_failure(r,access);
+    }
     /* 4. executable: appinfo launch options + PE analysis */
     stage(o,r,GAME_LAUNCH_STAGE_EXECUTABLE);
     GameProfile *p=&w->profile;
     if(profile_load(appid,p)<0) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PROFILE_DAMAGED);
     int rc=o->app_info?o->app_info(o->context,appid,&w->info,w->dlc_owned,cancel):-1;
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
+    if(rc==STEAM_ACCESS_LOST||rc==STEAM_ACCESS_UNKNOWN||rc==STEAM_ACCESS_BLOCKED||rc==STEAM_ACCESS_DENIED)return access_failure(r,rc);
     /* Offline: the launch data of the last online start (per game folder). */
     if(!rc) (void)appinfo_cache_save(w->game,appid,&w->info,w->dlc_owned);
     else if(!appinfo_cache_load(w->game,appid,&w->info,w->dlc_owned)) {rc=0;r->appinfo_cached=1;}
@@ -2128,7 +2141,18 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
             }
             if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
         }
-        for(uint32_t i=0;i<w->record.depot_count&&i<INSTALL_MAX_DEPOTS;++i) if(w->record.depots[i].manifest_gid) w->depots[depots++]=w->record.depots[i].depot_id;
+        for(uint32_t i=0;i<w->record.depot_count&&i<INSTALL_MAX_DEPOTS;++i)if(w->record.depots[i].manifest_gid){
+            uint32_t depot=w->record.depots[i].depot_id;
+            if(family){
+                /* An installed depot can belong to a previously selected copy. */
+                unsigned k=0;
+                while(k<w->info.depot_count&&k<STEAM_APPINFO_DEPOTS&&w->info.depots[k].depot_id!=depot)++k;
+                if(k>=w->info.depot_count||k>=STEAM_APPINFO_DEPOTS)continue;
+                uint32_t extra=w->info.depots[k].dlc_appid;
+                if(extra&&(!w->dlc_owned[k]||install_options_dlc_off(&w->opts,extra)))continue;
+            }
+            w->depots[depots++]=depot;
+        }
         SteamworksIdentity id;memset(&id,0,sizeof(id));
         uint32_t sdk[STEAMWORKS_SOURCE_SDK_APPS];   /* Source SDK Base apps the account owns (Black Mesa: 215), item 23a */
         id.owned_apps=sdk;id.owned_app_count=steamworks_source_sdk_owned(o->owns,o->context,appid,sdk,STEAMWORKS_SOURCE_SDK_APPS);
@@ -2231,6 +2255,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         w->online.launch.language=language;
         r->online_stage=w->online.tile?SO_STAGE_TILE:SO_STAGE_LOGIN;
         rc=online_prepare(&w->online,o->context,o->online_call);
+        if(rc&&w->online.blocked&&!cancelled(cancel))return access_failure(r,STEAM_ACCESS_BLOCKED);
         if(rc||cancelled(cancel))return online_fail(r,cancelled(cancel)?SO_CANCEL:rc);
         r->online_stage=SO_STAGE_PROFILE;
     }
@@ -3582,7 +3607,16 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     request.runtime_dir=app_paths_private_runtime();
     request.appid=appid;request.origin=origin;memcpy(request.profile_sha256,r->profile_sha256,sizeof(request.profile_sha256));
     /* Steam presence: the payload keeps the account "in game" while our app is closed (docs/PLAYTIME.md section 2). */
-    int presence=0;
+    int presence=0,family=0;uint32_t copy=0;
+    uint64_t player=!epic&&!local&&!gog&&o->steamid?o->steamid(o->context):0;
+    if(!epic&&!local&&!gog&&o->steam_access){
+        int listed=o->owns?o->owns(o->context,appid):-1;
+        if(!player||(prepared&&prepared->steam_player!=(uint32_t)player)||(listed!=1&&listed!=2&&listed!=-2)){
+            access_failure(r,STEAM_ACCESS_LOST);goto done;
+        }
+        int access=listed==1?0:o->steam_access(o->context,appid,player,&copy,&family,NULL);
+        if(access){access_failure(r,access);goto done;}
+    }
 #if PS5PCGL_STEAM_ONLINE
     if(prepared&&prepared->online){
         r->online=1;
@@ -3594,7 +3628,7 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
     }
 #endif
     if(!epic&&!local&&!gog&&!r->online&&o->presence){
-        if(o->steamid&&o->steamid(o->context)){presence=!o->presence(o->context,appid);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,presence?PRESENCE_APP_STARTED:0);}
+        if(player&&(!family||copy)){presence=!o->presence(o->context,appid,(uint32_t)player,copy);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,presence?PRESENCE_APP_STARTED:0);}
         else diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_NO_SESSION);
     }
     if(runtime_launch_start(o->backend,&request,&r->launch)){int error=errno?errno:EIO;
@@ -3603,7 +3637,7 @@ int game_launch_start(const GameLaunchOps *o,uint32_t appid,int origin,const Gam
             if(gog)(void)gog_playtime_end(root,r->launch.session,appid,0,0,0);
             else (void)epic_playtime_end(root,r->launch.session,appid,0,0,0);
         }
-        if(presence){(void)o->presence(o->context,0);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_CANCELLED);}
+        if(presence){(void)o->presence(o->context,0,0,0);diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_CANCELLED);}
         fail(r,GAME_LAUNCH_E_REFUSED,error,NO_REASON);goto done;}
     r->online_stage=0;
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_STARTED,origin);
@@ -3769,19 +3803,20 @@ static void presence_sleep(void *c,unsigned ms){(void)c;usleep(ms*1000u);}
 static int presence_send(void *c,const unsigned char *elf,size_t size){(void)c;return elfldr_send_payload(local_net_default(),elf,size,3000);}
 static const SteamPresenceLaunchOps presence_ops={NULL,presence_now,presence_sleep,presence_send};
 static int presence_root(char root[PATH]){return app_paths_root_kind()==APP_ROOT_DATA&&!app_paths_build(APP_PATH_PRIVATE_ROOT,0,NULL,root,PATH)?0:-1;}
-int game_launch_presence_native(void *context,uint32_t appid)
+int game_launch_presence_native(void *context,uint32_t appid,uint32_t player,uint32_t owner)
 {
     (void)context;char root[PATH];int step=PRESENCE_STEP_REQUEST;
     if(presence_root(root)){diag_emit(DIAG_RUNTIME_FAILED,STEAM_PRESENCE_DIAG,PRESENCE_STEP_REQUEST*1000+EACCES);return -1;}
     if(!appid){steam_presence_cancel(&presence_ops,root);return 0;}
     const unsigned char *elf=NULL;size_t size=0;steam_presence_embedded(&elf,&size);
-    if(steam_presence_start(&presence_ops,root,appid,elf,size,&step)){diag_emit(DIAG_RUNTIME_FAILED,STEAM_PRESENCE_DIAG,step*1000+(errno>0&&errno<1000?errno:999));return -1;}
+    if(steam_presence_start_copy(&presence_ops,root,appid,elf,size,&step,player,owner)){diag_emit(DIAG_RUNTIME_FAILED,STEAM_PRESENCE_DIAG,step*1000+(errno>0&&errno<1000?errno:999));return -1;}
     return 0;
 }
-void game_launch_presence_stop(void)
+int game_launch_presence_stop(void)
 {
-    char root[PATH];if(presence_root(root)) return;
+    char root[PATH];if(presence_root(root)) return 0;
     if(steam_presence_stop(&presence_ops,root)) diag_emit(DIAG_RUNTIME_STAGE,STEAM_PRESENCE_DIAG,PRESENCE_APP_STOPPED);
+    return steam_presence_take_blocked(root);
 }
 /* P1 (docs/SESSION_REASON.md): what probably went wrong in this session, kept for the library ("Ostatnia sesja: ...") as
  * <private>/launch/<stem>.last; a clean session stores NONE (the previous reason goes). Diagnostics: the code only. */

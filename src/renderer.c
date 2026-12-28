@@ -505,7 +505,7 @@ static int catalog_screen(uint32_t *pixels,const Navigation *s,const NetworkStat
             int y=432+(int)i*44;
             if(s->exit_choice==i+4){rect(pixels,120+offset,y-3,1680-offset,44,0x304c65);rect(pixels,120+offset,y-3,6,44,accent);}
             external_text(pixels,left,y,a->name[0]?a->name:T(I18N_FALLBACK_LIBRARY_NO_NAME),(n->show_playtime?950:1240)-offset,white);
-            external_text(pixels,n->show_playtime?1135:1430,y,T(TYPES[a->app_type]),n->show_playtime?300:345,accent);
+            external_text(pixels,n->show_playtime?1135:1430,y,T(a->entitlement==CONTRACT_FAMILY?I18N_FAMILY_BADGE:TYPES[a->app_type]),n->show_playtime?300:345,accent);
             if(n->show_playtime){
                 if(playtime_display_format(a->has_playtime,a->playtime_minutes,line))return -1;
                 external_text(pixels,1470,y,line,305,white);
@@ -720,12 +720,14 @@ int ui_draw_game(uint32_t *pixels,const Navigation *s,const GameDetails *detail,
         char rows[7][257];int count=ui_game_name_rows(a->name[0]?a->name:T(I18N_FALLBACK_LIBRARY_NO_NAME),rows);if(count<0)return -1;
         for(int i=0;i<count;++i)missing+=text(pixels,520,310+i*42,rows[i],2,white);
         int y=310+count*42+24;char line[200];
-        TF(line,I18N_FALLBACK_GAME_APPID,I18N_ARG_UINT("appid",a->appid),I18N_ARG_STR("type",T(TYPES[a->app_type])));missing+=text(pixels,520,y,line,2,accent);y+=44;
+        if(a->entitlement==CONTRACT_FAMILY)snprintf(line,sizeof(line),"%s",T(I18N_FAMILY_BADGE));
+        else TF(line,I18N_FALLBACK_GAME_APPID,I18N_ARG_UINT("appid",a->appid),I18N_ARG_STR("type",T(TYPES[a->app_type])));
+        missing+=text(pixels,520,y,line,2,accent);y+=44;
         TF(line,I18N_FALLBACK_GAME_STEAM_TYPE,I18N_ARG_STR("type",a->source_type[0]?a->source_type:T(I18N_FALLBACK_COMMON_NO_DATA)));external_text(pixels,520,y,line,1240,muted);y+=44;
         char duration[PLAYTIME_TEXT_BYTES];if(playtime_display_format(a->has_playtime,a->playtime_minutes,duration))return -1;
         TF(line,I18N_FALLBACK_GAME_PLAYTIME,I18N_ARG_STR("time",duration));
         missing+=text(pixels,520,y,line,2,white);y+=44;
-        missing+=text(pixels,520,y,T(detail->source==DETAIL_SOURCE_OWN_PACKAGES?I18N_FALLBACK_GAME_OWN_PACKAGES:detail->source==DETAIL_SOURCE_CACHED_PACKAGES?I18N_FALLBACK_GAME_CACHED_PACKAGES:I18N_FALLBACK_GAME_NO_LICENSE_DATA),2,accent);y+=44;
+        missing+=text(pixels,520,y,T(detail->app.entitlement==CONTRACT_FAMILY?I18N_FAMILY_DETAIL:detail->source==DETAIL_SOURCE_OWN_PACKAGES?I18N_FALLBACK_GAME_OWN_PACKAGES:detail->source==DETAIL_SOURCE_CACHED_PACKAGES?I18N_FALLBACK_GAME_CACHED_PACKAGES:I18N_FALLBACK_GAME_NO_LICENSE_DATA),2,accent);y+=44;
         char stamp[32];
         if(detail->has_sync&&game_details_date(detail->synchronized_at,stamp)==0)TF(line,I18N_FALLBACK_GAME_SYNCED,I18N_ARG_STR("date",stamp));
         else snprintf(line,sizeof(line),"%s",T(I18N_FALLBACK_GAME_SYNCED_NONE));

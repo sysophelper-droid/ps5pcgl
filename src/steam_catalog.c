@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Module(steam): Steam licenses, PICS app info and playtime into the library | Licencje Steam, informacje PICS i czas gry do biblioteki */
 #include "steam_native_internal.h"
+#include "steam_family.h"
 #include "steam_vdf.h"
 #include "steam_artwork.h"
 #include "memory_budget.h"
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <time.h>
+#include <stdlib.h>
 
 #define BATCH 64u
 #define TOKEN_BATCH 64u
@@ -21,7 +23,7 @@ typedef struct {
     uint32_t *ids, *set;
     size_t count;
     ContractApp *apps;
-    SteamArtwork *artwork;
+    SteamArtwork *artwork;SteamPlaytime *times;
     uint32_t requested[TOKEN_BATCH];
     uint64_t tokens[TOKEN_BATCH];
     unsigned char seen[TOKEN_BATCH];
@@ -121,10 +123,12 @@ static int product_request(Catalog *c,const uint64_t *tokens){
 static int playtime(Catalog *c){
     unsigned char request[8];SteamWriter w;sw_init(&w,request,sizeof(request));sw_var(&w,1,0);SteamSlice reply;int result;
     int rc=current(c);if(!rc){rc=steam_cm_request(c->session->cm,151,(SteamSlice){request,w.size},"Player.ClientGetLastPlayedTimes#1",20000,&reply,&result);c->transport_failed=rc&&rc!=STEAM_IO_CANCELLED;}if(rc||result!=1)return rc?rc:STEAM_IO_ERROR;
+    if(c->session->foreign_count)c->times=memory_calloc(ID_SLOTS,sizeof(*c->times));
     uint32_t *ids=memory_calloc(ID_SLOTS,sizeof(uint32_t));if(!ids)return STEAM_IO_LIMIT;SteamReader r;sr_init(&r,reply);size_t count=0;
     while(sr_next(&r)>0)if(r.field==1){uint64_t id=0,minutes=0;if(++count>CONTRACT_MAX_LIBRARY_GAMES||r.wire!=2||sr_u64(r.bytes,1,&id)!=1||!id||id>INT32_MAX){rc=STEAM_IO_PROTOCOL;break;}
         int has=sr_u64(r.bytes,4,&minutes);if(has<0||minutes>INT32_MAX){rc=STEAM_IO_PROTOCOL;break;}
         size_t at=(id*2654435761u)&(ID_SLOTS-1);while(ids[at]&&ids[at]!=id)at=(at+1)&(ID_SLOTS-1);if(ids[at]){rc=STEAM_IO_PROTOCOL;break;}ids[at]=(uint32_t)id;
+        if(c->times)c->times[at]=(SteamPlaytime){(uint32_t)id,has?(uint32_t)minutes:UINT32_MAX};
         int index=app_index(c,(uint32_t)id);if(index>=0&&has){c->apps[index].has_playtime=1;c->apps[index].playtime_minutes=(uint32_t)minutes;}
     }
     if(r.error)rc=STEAM_IO_PROTOCOL;memory_free(ids);return rc;
@@ -143,7 +147,7 @@ static int owned_games(Catalog *c,uint32_t **list,size_t *count,uint32_t *report
     if(r.error)bad=1;if(!bad){sort_ids(ids,n);for(size_t i=1;i<n;++i)if(ids[i]==ids[i-1]){bad=1;break;}}
     if(bad){memory_free(ids);return 3;}*list=ids;*count=n;*reported=(uint32_t)total;return 0;
 }
-static int owned_has(const uint32_t *list,size_t n,uint32_t id){size_t lo=0,hi=n;while(lo<hi){size_t mid=lo+(hi-lo)/2;if(list[mid]<id)lo=mid+1;else hi=mid;}return lo<n&&list[lo]==id;}
+int steam_sorted_has(const uint32_t *list,size_t n,uint32_t id){size_t lo=0,hi=n;while(lo<hi){size_t mid=lo+(hi-lo)/2;if(list[mid]<id)lo=mid+1;else hi=mid;}return lo<n&&list[lo]==id;}
 /* B3 (docs/PLAYTIME.md "Czas gry po sesji"): the light read after a session - only the games played since `since`
  * (min_last_played), usually one entry instead of the whole account. Entries without playtime_forever are skipped (no
  * data is not zero); past capacity they are skipped too. Duplicates are detected among the kept entries. */
@@ -176,7 +180,7 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
     size_t licenses=s->license_count;SteamLicense *owned=memory_alloc(licenses*sizeof(*owned));
     c.ids=memory_alloc(CONTRACT_MAX_LIBRARY_GAMES*sizeof(uint32_t));c.set=memory_calloc(ID_SLOTS,sizeof(uint32_t));
     c.origin_slots=memory_calloc(ID_SLOTS,1);
-    if(!owned||!c.ids||!c.set||!c.origin_slots){rc=STEAM_IO_LIMIT;goto done;}memcpy(owned,s->licenses,licenses*sizeof(*owned));
+    if(!owned||!c.ids||!c.set||!c.origin_slots){rc=STEAM_IO_LIMIT;goto done;}if(licenses)memcpy(owned,s->licenses,licenses*sizeof(*owned));
     for(size_t at=0;at<licenses;at+=BATCH){uint64_t tokens[BATCH];steam_native_progress(s,STEAM_SYNC_LICENSES,at,licenses);c.requested_count=licenses-at<BATCH?licenses-at:BATCH;
         for(size_t i=0;i<c.requested_count;++i){c.requested[i]=owned[at+i].id;tokens[i]=owned[at+i].token;}
         rc=product_request(&c,tokens);if(rc)goto done;
@@ -214,17 +218,33 @@ int steam_native_catalog(SteamNative *s,MetadataSnapshot *out){
         SteamCatalogClassification classified;steam_catalog_classify(c.apps,c.origin,c.count,source==STEAM_CLASSIFY_FALLBACK?NULL:s->owned_games,source==STEAM_CLASSIFY_FALLBACK?0:s->owned_game_count,source,&classified);
         classified.query=query;classified.list_reported=query?0:reported;steam_catalog_classification_emit(&classified);}
     catalog_time(375,np_milliseconds()-phase);
-    if(!result.playtime_ready)for(size_t i=0;i<c.count;++i){c.apps[i].has_playtime=0;c.apps[i].playtime_minutes=0;}
+    if(!result.playtime_ready){
+        memory_free(c.times);c.times=NULL;
+        for(size_t i=0;i<c.count;++i){c.apps[i].has_playtime=0;c.apps[i].playtime_minutes=0;}
+    }
     rc=current(&c);if(rc)goto done;
     result.count=(uint32_t)c.count;result.packages=(uint32_t)licenses;result.show_playtime=1;
     result.updated_at=result.synchronized_at=(uint64_t)time(NULL);result.playtime_sync=result.playtime_ready?result.synchronized_at:0;
-    for(size_t i=0;i<c.count;++i){ContractApp *a=&c.apps[i];++result.counts[a->app_type];if(!a->name[0])++result.missing_names;if(a->has_playtime){++result.playtime_counts[0];if(!a->playtime_minutes)++result.playtime_counts[1];}else ++result.playtime_counts[2];}
+    if(s->preview&&!c.transport_failed)s->preview(s->preview_context,&result);
+    result.family_unavailable=steam_family_sync(s,&result,c.transport_failed?NULL:&c.artwork,c.ids)!=0;
+    if(result.family_unavailable&&steam_cm_broken(s->cm))c.transport_failed=1;
+    c.apps=result.apps;c.count=result.count;
+    if(s->cancelled&&atomic_load(s->cancelled)){rc=STEAM_IO_CANCELLED;goto done;}
+    if(c.generation!=s->license_generation||s->logged_on!=1){rc=STEAM_IO_PROTOCOL;goto done;}
+    for(size_t i=0;i<c.count;++i){
+        ContractApp *a=&c.apps[i];
+        if(c.times&&a->entitlement==CONTRACT_FAMILY){
+            size_t at=((uint64_t)a->appid*2654435761u)&(ID_SLOTS-1);
+            while(c.times[at].appid&&c.times[at].appid!=a->appid)at=(at+1)&(ID_SLOTS-1);
+            if(c.times[at].appid&&c.times[at].minutes!=UINT32_MAX){a->has_playtime=1;a->playtime_minutes=c.times[at].minutes;}
+        }
+        ++result.counts[a->app_type];if(!a->name[0])++result.missing_names;if(a->has_playtime){++result.playtime_counts[0];if(!a->playtime_minutes)++result.playtime_counts[1];}else ++result.playtime_counts[2];}
     rc=steam_artwork_replace(s->status.steamid,c.artwork,c.count)?STEAM_IO_PROTOCOL:0;if(rc)goto done;c.artwork=NULL;
-    *out=result;result.apps=NULL;
+    *out=result;result.apps=NULL;result.family_allowed=NULL;
     catalog_time(376,np_milliseconds()-start);
     /* Optional playtime may fail mid-frame: never reuse that CM stream. */
     if(c.transport_failed)steam_native_interrupt(s);
- done:memory_free(owned);memory_free(c.ids);memory_free(c.set);memory_free(c.origin_slots);memory_free(c.origin);memory_free(c.windows);memory_free(c.artwork);memory_free(result.apps);return rc;
+ done:memory_free(result.family_allowed);memory_free(c.times);memory_free(owned);memory_free(c.ids);memory_free(c.set);memory_free(c.origin_slots);memory_free(c.origin);memory_free(c.windows);memory_free(c.artwork);memory_free(result.apps);return rc;
 }
 /* catalog.breakdown (docs/research/STEAM_GAME_COUNT.md section 6). EBillingType NoCost 0, GuestPass 4, FreeOnDemand 12,
  * FreeCommercialLicense 15 count as free (steam-user apps.js); a missing billingtype is not free. */
@@ -240,17 +260,17 @@ void steam_catalog_breakdown(const ContractApp *apps,const unsigned char *origin
 void steam_catalog_breakdown_emit(const SteamCatalogBreakdown *b){
     /* Field codes: 1-6 types game/dlc/tool/demo/other/unknown; 10-12 games/demos/apps only from package 0; 20 games with a
      * free package (not 0), 21 games with no paid package; 22-24 packages free/paid/no billingtype; 30-33 licenses
-     * (Expired skipped, other owner skipped, kept with a problem flag, kept with any flag); 40-42 games with windows /
+     * (Expired skipped, other owner seen, kept with a problem flag, kept with any flag); 40-42 games with windows /
      * without windows / no oslist; 50 games + demos not only from package 0 (variant A). */
     static const unsigned char codes[]={1,2,3,4,5,6,10,11,12,20,21,22,23,24,30,31,32,33,40,41,42,50};
     const uint32_t values[]={b->types[0],b->types[1],b->types[2],b->types[3],b->types[4],b->types[5],b->sub0_only[0],b->sub0_only[1],b->sub0_only[2],
         b->free_games,b->free_only_games,b->packages[0],b->packages[1],b->packages[2],b->licenses[0],b->licenses[1],b->licenses[2],b->licenses[3],
         b->os[0],b->os[1],b->os[2],b->variant_a};
-    for(size_t i=0;i<sizeof(codes);++i)diag_emit(DIAG_CATALOG_BREAKDOWN,codes[i],(int)(values[i]>20000u?20000u:values[i]));
+    for(size_t i=0;i<sizeof(codes);++i)diag_emit(DIAG_CATALOG_BREAKDOWN,codes[i],(int)(codes[i]==31?values[i]:values[i]>20000u?20000u:values[i]));
 }
 void steam_catalog_classify(ContractApp *apps,const unsigned char *origin,size_t count,const uint32_t *list,size_t list_count,int source,SteamCatalogClassification *out){
     memset(out,0,sizeof(*out));out->source=source;out->list_size=(uint32_t)list_count;int listed=source!=STEAM_CLASSIFY_FALLBACK&&list;size_t matched_all=0;
-    for(size_t i=0;i<count;++i){ContractApp *a=&apps[i];int on=listed&&owned_has(list,list_count,a->appid);matched_all+=on;
+    for(size_t i=0;i<count;++i){ContractApp *a=&apps[i];int on=listed&&steam_sorted_has(list,list_count,a->appid);matched_all+=on;
         /* Like Playden: a game or demo counts when Steam's owned-games list has it, or when a licence other than the free
          * base package 0 grants it (GetOwnedGames leaves out some licensed games — 46 listed of 49 on the account page). */
         if(a->app_type==0||a->app_type==3){int licensed=!(origin&&(origin[i]&STEAM_ORIGIN_SUB0)&&!(origin[i]&STEAM_ORIGIN_OTHER));
@@ -298,7 +318,7 @@ int steam_native_wait_licenses(SteamNative *s,unsigned timeout){
     while(!s->license_ready){uint64_t now=np_milliseconds();if(now>=deadline)return STEAM_IO_TIMEOUT;rc=steam_cm_pump(s->cm,(unsigned)(deadline-now));if(rc)return rc;if((rc=steam_native_ready(s)))return rc;}
     return 0;
 }
-typedef struct {const uint32_t *ids;size_t count;unsigned char seen[STEAM_PICS_BATCH];unsigned char *denied;int packages;SteamPicsVisitor visit;void *context;} PicsBatch;
+typedef struct {const uint32_t *ids;size_t count;unsigned char seen[STEAM_PICS_BATCH];unsigned char *denied;int packages,family;SteamPicsVisitor visit;void *context;} PicsBatch;
 static int pics_slot(PicsBatch *b,uint64_t id){
     if(id>UINT32_MAX)return -1; /* package 0 is a valid license id */
     for(size_t i=0;i<b->count;++i)if(b->ids[i]==id){if(b->seen[i])return -1;b->seen[i]=1;return (int)i;}
@@ -342,9 +362,12 @@ static int pics_part(void *ctx,SteamSlice body){
         if(r.field==(b->packages?4u:2u))rc=pics_ids(b,&r,pics_unknown);
         else if(r.field==(b->packages?3u:1u)){
             uint64_t id=0,change=0,missing=0;SteamSlice buffer={0};
-            if(r.wire!=2||sr_u64(r.bytes,1,&id)!=1||sr_u64(r.bytes,2,&change)<0||sr_u64(r.bytes,3,&missing)<0||missing>1||sr_slice(r.bytes,5,&buffer)<0||buffer.size>STEAM_PICS_BUFFER_LIMIT)return STEAM_IO_PROTOCOL;
-            if(pics_slot(b,id)<0)return STEAM_IO_PROTOCOL;
-            if(!missing&&!buffer.size)return STEAM_IO_PROTOCOL; /* HTTP-delivered or empty buffers are not accepted */
+            if(r.wire!=2||sr_u64(r.bytes,1,&id)!=1||pics_slot(b,id)<0)return STEAM_IO_PROTOCOL;
+            if(sr_u64(r.bytes,2,&change)<0||sr_u64(r.bytes,3,&missing)<0||missing>1||sr_slice(r.bytes,5,&buffer)<0||
+               buffer.size>STEAM_PICS_BUFFER_LIMIT||(!missing&&!buffer.size)){
+                if(!b->family)return STEAM_IO_PROTOCOL;
+                missing=1;buffer=(SteamSlice){0};
+            }
             rc=b->visit(b->context,(uint32_t)id,missing?STEAM_PICS_MISSING_TOKEN:STEAM_PICS_FOUND,change,buffer);if(rc>0)rc=0;
         }
     }
@@ -354,14 +377,18 @@ static int pics_part(void *ctx,SteamSlice body){
     for(size_t i=0;i<b->count;++i)if(!b->seen[i])return 0;
     return 1;
 }
-/* Local volatile wipe: keeps the catalog test fakes free of new symbols. */
-static void pics_wipe(void *p,size_t n){volatile unsigned char *v=p;while(n--)*v++=0;}
-int steam_pics_product(SteamNative *s,int packages,const uint32_t *ids,const uint64_t *tokens,size_t count,SteamPicsVisitor visit,void *ctx){
+static int pics_product_ms(SteamNative *s,int packages,int family,const uint32_t *ids,const uint64_t *tokens,size_t count,SteamPicsVisitor visit,void *ctx,unsigned ms){
     if(!pics_valid_request(ids,count)||!visit)return STEAM_IO_PROTOCOL;
     unsigned char data[STEAM_PICS_BATCH*32],entry[32];SteamWriter w,e;sw_init(&w,data,sizeof(data));
     for(size_t i=0;i<count;++i){sw_init(&e,entry,sizeof(entry));sw_var(&e,1,ids[i]);if(tokens&&tokens[i])sw_var(&e,2,tokens[i]);sw_bytes(&w,packages?1:2,entry,e.size);}
     /* The request carries access tokens: wipe the stack copies on every path. */
     int rc=w.error?STEAM_IO_LIMIT:steam_native_ready(s);if(!rc)rc=steam_native_keepalive(s);
-    if(!rc){PicsBatch b={.ids=ids,.count=count,.packages=packages!=0,.visit=visit,.context=ctx};rc=steam_cm_stream(s->cm,8903,(SteamSlice){data,w.size},pics_part,&b,30000);}
-    pics_wipe(data,sizeof(data));pics_wipe(entry,sizeof(entry));return rc;
+    if(!rc){PicsBatch b={.ids=ids,.count=count,.packages=packages!=0,.family=family,.visit=visit,.context=ctx};rc=steam_cm_stream(s->cm,8903,(SteamSlice){data,w.size},pics_part,&b,ms);}
+    steam_secure_zero(data,sizeof(data));steam_secure_zero(entry,sizeof(entry));return rc;
+}
+int steam_pics_product(SteamNative *s,int packages,const uint32_t *ids,const uint64_t *tokens,size_t count,SteamPicsVisitor visit,void *ctx){
+    return pics_product_ms(s,packages,0,ids,tokens,count,visit,ctx,30000);
+}
+int steam_pics_family(SteamNative *s,const uint32_t *ids,const uint64_t *tokens,size_t count,SteamPicsVisitor visit,void *ctx,unsigned ms){
+    return pics_product_ms(s,1,1,ids,tokens,count,visit,ctx,ms);
 }

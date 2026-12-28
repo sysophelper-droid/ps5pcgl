@@ -590,6 +590,8 @@ static void card(UiCanvas *c, const UiFrameInput *in, DlRect r, const UiGame *g,
             ui_progress(c, dl_make_rect(r.x + 12, r.y + r.h - 26, r.w - 24, 10),
                         g->progress <= 100 ? (float)g->progress / 100.0f : -1.0f, s == UI_INSTALL_PAUSED ? c->colors->warning : c->colors->accent);
     } else bar = 0;
+    if (g->family)
+        (void)ui_badge(c, r.x + 10, r.y + r.h - UI_PROVIDER_BADGE - 49 - (bar ? 30 : 0), i18n_text(I18N_FAMILY_BADGE), c->colors->accent, c->colors->overlay, 0.9f);
     /* Item 66: platform logo of every game in the lower left corner (the top left holds the install state), above
      * the progress bar while one is shown. */
     if (GAME_ID_PROVIDER(g->appid) < PROVIDER_COUNT)
@@ -1004,6 +1006,9 @@ static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
             rec(c, ui_provider_logo(c->dl, c->colors, provider, 600, 186, UI_PROVIDER_LOGO_DETAIL, UI_ICON_STYLE_MONO));
             (void)ui_text(c, UI_FONT_SMALL, ui_provider_label(provider), 600 + UI_PROVIDER_LOGO_DETAIL + 10, 210, c->colors->muted);
         }
+        if (g->family || g->no_access)
+            (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(g->no_access ? I18N_FAMILY_REMOVED : I18N_FAMILY_DETAIL), 800, 210, 620,
+                              g->no_access ? c->colors->warning : c->colors->accent);
         (void)ui_text_wrap(c, UI_FONT_POLISH, g->name[0] ? g->name : i18n_text(I18N_UI_UNTITLED), 600, 272, 1200, 2, 74, c->colors->text);
         if (g->favorite) rec(c, dl_star(c->dl, 1790, 236, 16, dl_rgb(c->colors->warning), 0));
         char time[PLAYTIME_TEXT_BYTES], files[160], size[32], line[96], date[32];

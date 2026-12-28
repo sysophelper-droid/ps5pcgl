@@ -17,7 +17,9 @@ typedef struct {
     int app_type,has_playtime;
     uint32_t playtime_minutes;
     char name[CONTRACT_MAX_NAME_UTF8_BYTES+1],source_type[49];
+    uint8_t entitlement; /* CONTRACT_ENTITLEMENTS index, zero for existing providers */
 } ContractApp;
+enum {CONTRACT_OWNED=0,CONTRACT_FAMILY=3};
 typedef struct {
     int kind,is_fixture;
     char request_id[33],steam_id[21],snapshot_id[33],next_cursor[33];

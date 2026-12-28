@@ -532,6 +532,16 @@ enum {
     I18N_FALLBACK_TILE_LIBRARY,   /* fallback.tile.library */
     I18N_FALLBACK_TILE_SETTINGS,   /* fallback.tile.settings */
     I18N_FALLBACK_TILE_STEAM,   /* fallback.tile.steam */
+    I18N_FAMILY_BADGE,   /* family.badge */
+    I18N_FAMILY_BLOCKED,   /* family.blocked */
+    I18N_FAMILY_CHECKING,   /* family.checking */
+    I18N_FAMILY_DETAIL,   /* family.detail */
+    I18N_FAMILY_HELP,   /* family.help */
+    I18N_FAMILY_LOST,   /* family.lost */
+    I18N_FAMILY_REMOVED,   /* family.removed */
+    I18N_FAMILY_SHOW,   /* family.show */
+    I18N_FAMILY_UNCONFIRMED,   /* family.unconfirmed */
+    I18N_FAMILY_UNKNOWN,   /* family.unknown */
     I18N_FMT_BYTES_DECIMAL,   /* fmt.bytes.decimal */
     I18N_FMT_BYTES_WHOLE,   /* fmt.bytes.whole */
     I18N_FMT_DURATION_UNKNOWN,   /* fmt.duration.unknown */

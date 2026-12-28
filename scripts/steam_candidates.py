@@ -18,7 +18,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-FILES = ['steam_native.c', 'steam_session_store.c', 'session_store.c', 'private_store.c', 'settings_platform.c', 'steam_catalog.c', 'steam_artwork.c', 'steam_vdf.c',
+FILES = ['steam_native.c', 'steam_session_store.c', 'session_store.c', 'private_store.c', 'settings_platform.c', 'steam_catalog.c', 'steam_family.c', 'steam_artwork.c', 'steam_vdf.c',
          'steam_cm.c', 'steam_wire.c', 'steam_inflate.c', 'steam_transport.c', 'memory_budget.c', 'net_platform.c', 'tls_platform.c', 'qr_code.c',
          'contract_json.c', 'steam_depot.c', 'steam_manifest.c', 'steam_crypto.c']
 TOP = {'login', 'catalog', 'apps', 'games', 'scan_rc', 'scan_batches', 'appinfo_parsed', 'games_with_windows_depots', 'single_player', 'cell_known',

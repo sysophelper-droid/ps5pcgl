@@ -12,8 +12,8 @@
 #include <stdlib.h>
 #include <string.h>
 #define MAX_CALLS 512
-static struct Call {unsigned kind;unsigned char *request,*reply;size_t request_size,reply_size;int rc,result,wiped,mutation;char method[96];} calls[MAX_CALLS];
-static unsigned queued,used;static SteamNative session;static int interrupts,forgets,heartbeats,broken;static uint64_t clock_ms;
+static struct Call {unsigned kind,timeout;unsigned char *request,*reply;size_t request_size,reply_size;int rc,result,wiped,mutation;char method[96];} calls[MAX_CALLS];
+static unsigned queued,used,requests;static SteamNative session;static int interrupts,forgets,heartbeats,broken;static uint64_t clock_ms;
 /* steam_cm.c's flag: set by mutation 3 (a send/receive failed mid-frame). */
 int steam_cm_broken(const SteamCM *cm){(void)cm;return broken;}
 static int diag_count,diag_events[64][3];
@@ -27,9 +27,9 @@ int test_interrupts(void){return interrupts;}
 int test_forgets(void){return forgets;}
 int test_heartbeats(void){return heartbeats;}
 void test_reset(void){
- interrupts=forgets=heartbeats=diag_count=broken=0;clock_ms=1000;
+ requests=0;interrupts=forgets=heartbeats=diag_count=broken=0;clock_ms=1000;
  for(unsigned i=0;i<queued;++i){free(calls[i].request);free(calls[i].reply);}memset(calls,0,sizeof(calls));queued=used=0;
- steam_artwork_clear();memory_free(session.app_cache_text);memory_free(session.licenses);memory_free(session.owned_depots);memset(&session,0,sizeof(session));
+ steam_artwork_clear();memory_free(session.app_cache_text);memory_free(session.licenses);memory_free(session.owned_depots);memory_free(session.owned_pkg_apps);memory_free(session.foreign);steam_family_clear(&session.family);memset(&session,0,sizeof(session));
  session.status.state=3;session.logged_on=session.license_ready=1;session.heartbeat=30;session.last_heartbeat=1000;session.steamid=UINT64_C(76561198000000001);session.cm=(SteamCM *)&session;
 }
 void test_state(int state,int logged_on,int license_ready){session.status.state=state;session.logged_on=logged_on;session.license_ready=license_ready;}
@@ -37,26 +37,33 @@ void test_cell(uint32_t cell){session.cell_id=cell;}
 void test_session_steamid(uint64_t id){session.steamid=id;}
 void test_advance(uint64_t ms){clock_ms+=ms;}
 void test_cancel(atomic_int *flag){session.cancelled=flag;}
+void test_foreign(uint32_t owner,uint32_t pkg,uint64_t token){
+ session.foreign=memory_realloc(session.foreign,(session.foreign_count+1)*sizeof(*session.foreign));
+ session.foreign[session.foreign_count++]=(FamilyLicense){pkg,owner,token};
+}
 void test_licenses(const uint32_t *ids,const uint64_t *tokens,size_t count){memory_free(session.licenses);session.licenses=memory_calloc(count?count:1,sizeof(SteamLicense));session.license_count=count;for(size_t i=0;i<count;++i)session.licenses[i]=(SteamLicense){ids[i],tokens[i]};++session.license_generation;}
 void test_enqueue(unsigned kind,const void *request,size_t request_size,const char *method,const void *reply,size_t reply_size,int result,int rc,int mutation){
  if(queued==MAX_CALLS)abort();struct Call *c=&calls[queued++];c->kind=kind;c->request=malloc(request_size?request_size:1);if(request_size)memcpy(c->request,request,request_size);c->request_size=request_size;
  c->reply=malloc(reply_size?reply_size:1);if(reply_size)memcpy(c->reply,reply,reply_size);c->reply_size=reply_size;if(method)snprintf(c->method,sizeof(c->method),"%s",method);c->result=result;c->rc=rc;c->mutation=mutation;
 }
+unsigned test_requests(void){return requests;}
+unsigned test_timeout(unsigned i){return i<queued?calls[i].timeout:0;}
+void test_block(int block){session.playing_blocked=block;}
 unsigned test_remaining(void){return queued-used;}
 /* 1 if the scripted reply of call i was wiped by steam_cm_forget_reply. */
 int test_reply_wiped(unsigned i){if(i>=queued)return -1;for(size_t k=0;k<calls[i].reply_size;++k)if(calls[i].reply[k])return 0;return calls[i].wiped;}
 SteamNative *test_session(void){return &session;}
 size_t test_owned_count(void){return session.owned_depot_count;}
 static struct Call *take(unsigned kind,SteamSlice request,const char *method){
- if(used==queued)return NULL;struct Call *c=&calls[used++];
+ ++requests;if(used==queued)return NULL;struct Call *c=&calls[used++];
  if(c->kind!=kind||c->request_size!=request.size||(request.size&&memcmp(c->request,request.data,request.size))||strcmp(c->method,method?method:"")){fprintf(stderr,"fake: unexpected request kind %u (expected %u) size %zu/%zu\n",kind,c->kind,request.size,c->request_size);return NULL;}
  /* mutation: 1 licenses changed, 2 logoff notification (state 8), 3 stream broken mid-frame */
  if(c->mutation==1)++session.license_generation;else if(c->mutation==2){session.status.state=8;session.logged_on=-1;}else if(c->mutation==3)broken=1;
  return c;
 }
 static struct Call *last;
-int steam_cm_request(SteamCM *cm,unsigned kind,SteamSlice request,const char *method,unsigned timeout,SteamSlice *reply,int *result){(void)cm;(void)timeout;struct Call *c=take(kind,request,method);if(!c)return -90;last=c;if(c->rc)return c->rc;*reply=(SteamSlice){c->reply,c->reply_size};*result=c->result;return 0;}
-int steam_cm_stream(SteamCM *cm,unsigned kind,SteamSlice request,SteamReplyPart cb,void *context,unsigned timeout){(void)cm;(void)timeout;for(;;){struct Call *c=take(kind,request,NULL);if(!c)return STEAM_IO_TIMEOUT;if(c->rc)return c->rc;int rc=cb(context,(SteamSlice){c->reply,c->reply_size});if(rc<0)return rc;if(rc==1)return 0;}}
+int steam_cm_request(SteamCM *cm,unsigned kind,SteamSlice request,const char *method,unsigned timeout,SteamSlice *reply,int *result){(void)cm;struct Call *c=take(kind,request,method);if(!c)return -90;c->timeout=timeout;last=c;if(c->rc)return c->rc;*reply=(SteamSlice){c->reply,c->reply_size};*result=c->result;return 0;}
+int steam_cm_stream(SteamCM *cm,unsigned kind,SteamSlice request,SteamReplyPart cb,void *context,unsigned timeout){(void)cm;for(;;){struct Call *c=take(kind,request,NULL);if(!c)return STEAM_IO_TIMEOUT;c->timeout=timeout;if(c->rc)return c->rc;int rc=cb(context,(SteamSlice){c->reply,c->reply_size});if(rc<0)return rc;if(rc==1)return 0;}}
 void steam_cm_forget_reply(SteamCM *cm){(void)cm;++forgets;if(last){memset(last->reply,0,last->reply_size);last->wiped=1;}}
 int steam_cm_send(SteamCM *c,unsigned k,SteamSlice b,uint64_t j,const char *m){(void)c;(void)b;(void)j;(void)m;if(k==703)++heartbeats;return 0;}
 int steam_cm_pump(SteamCM *c,unsigned timeout){(void)c;(void)timeout;if(used<queued&&calls[used].kind==780){struct Call *x=&calls[used++];if(x->rc)return x->rc;session.license_ready=1;++session.license_generation;return 0;}clock_ms+=timeout;return STEAM_IO_TIMEOUT;}

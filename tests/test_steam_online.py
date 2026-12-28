@@ -167,6 +167,26 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse((self.common / '.pw-symlinks').exists())
         self.assertEqual(save.read_bytes(), b'player save')
 
+    def test_playing_blocked_still_stops_personal_steam_online(self):
+        self.setup_game()
+        out=self.launch('start',playing_blocked=1)
+        self.assertEqual(out['prepare']['rc'],-1)
+        self.assertIn('blocked',out['prepare']['reason_en'])
+        self.assertFalse(self.token.exists())
+
+    def test_family_login_is_the_player_and_has_no_presence_payload(self):
+        self.setup_game()
+        out=self.launch('start',family=1,now=1900000600)
+        self.assertEqual((out['start']['rc'],out['presence_calls']),(0,0))
+        self.assertIn(f'steam_id={OWNER}\n',self.token.read_text())
+
+    def test_family_denuvo_still_requires_sud(self):
+        self.setup_game(stub='denuvo')
+        out=self.launch('start',family=1)
+        self.assertEqual(out['prepare']['rc'],-1)
+        self.assertIn('SUD',out['prepare']['reason_en'])
+        self.assertFalse(self.token.exists())
+
     def test_internal_x64(self):
         self.console_cycle(False, False)
 
