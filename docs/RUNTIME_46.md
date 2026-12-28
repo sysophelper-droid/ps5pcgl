@@ -94,7 +94,16 @@ PY
 /usr/bin/python3 scripts/native_app.py build
 ```
 
-Porównaj hosta z `build/trial46/runtime-0.2.0-ps5pcgl.46/pw.bin` z polem pw_bin_sha256 w lokalnych metadanych. Sama budowa aplikacji go nie instaluje. Pełna seria Wine ma 312 łatek. Oczekiwana suma SHA-256 to `2ceb2cd8a30050f9d828432b73455ccda31fa264f047f30f965a01af645b930c`. Wyjaśnij nieoczekiwane zmiany przed przypięciem sum. Przed wydaniem powtórz budowy dla sprawdzenia powtarzalności. Wybrane testy hosta są w `tests/test_runtime46.py` i testach startu, Steam i sesji. Pełne linkowanie, pakowanie i działanie na konsoli pozostają niesprawdzone.
+Porównaj hosta z `build/trial46/runtime-0.2.0-ps5pcgl.46/pw.bin` z polem pw_bin_sha256 w lokalnych metadanych. Sama budowa aplikacji go nie instaluje. Pełna seria Wine ma 312 łatek. Oczekiwana suma SHA-256 to `5670e6385bb7d1ac157291ea8ab250e8f4df7d342090711ecc82d88aadd58c44`. Wyjaśnij nieoczekiwane zmiany przed przypięciem sum. Przed wydaniem powtórz budowy dla sprawdzenia powtarzalności. Wybrane testy hosta są w `tests/test_runtime46.py` i testach startu, Steam i sesji. Pełne linkowanie, pakowanie i działanie na konsoli pozostają niesprawdzone.
+
+Pakiet próbny, zbudowany 28 grudnia 2026 r. w jednym przebiegu, bez porównania powtarzalności. Nie wgrany i nieopublikowany.
+
+| Plik | SHA-256 |
+|---|---|
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.46.zip` | `0cd14f31c5f7487653222ac462d646a1e7041db7169f886a425324cea57ee84a` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.46.zip` | `95fac3ebaa7a528eb302af5d26fea0cb59ccddad68f9d01b7cbcac2be44b6cb1` |
+| `ps5pcgl-runtime.json` | `e563978787aa4a73d5aa4e0a696f4ac6bf6f1923cc8a63d84ffb6e4fa35abf76` |
+| `pw.bin` | `884f6f48b897daf9e9415bd7ec807eea8db09e587bcab53abbbc7d4b2b3a47a6` |
 
 ## 7. Próby według rosnącego ryzyka
 

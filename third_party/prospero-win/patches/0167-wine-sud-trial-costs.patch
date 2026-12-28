@@ -9,7 +9,7 @@ diff --git a/wine/patches/1308-server-ps5-fixed-info-direct.patch b/wine/patches
 new file mode 100644
 --- /dev/null
 +++ b/wine/patches/1308-server-ps5-fixed-info-direct.patch
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,86 @@
 +From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 +From: sysophelper <sysophelper@gmail.com>
 +Date: Mon, 28 Dec 2026 04:00:00 +0100
@@ -21,6 +21,17 @@ new file mode 100644
 +replies and every fallback of the in-process server.
 +Wine is LGPL-2.1-or-later.
 +---
++diff --git a/include/Makefile.in b/include/Makefile.in
++--- a/include/Makefile.in
+++++ b/include/Makefile.in
++@@ -1141,6 +1141,7 @@
++ 	wine/orpc.idl \
++ 	wine/plugplay.idl \
++ 	wine/ps5_mutex_backend.h \
++ 	wine/ps5_mutex_word.h \
+++	wine/ps5_sud_fast.h \
++ 	wine/ps5_sync_backend.h \
++ 	wine/ps5_sync_spin.h \
 +diff --git a/include/wine/ps5_sud_fast.h b/include/wine/ps5_sud_fast.h
 +new file mode 100644
 +--- /dev/null

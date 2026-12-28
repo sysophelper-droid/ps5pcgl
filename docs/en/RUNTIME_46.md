@@ -94,7 +94,16 @@ PY
 /usr/bin/python3 scripts/native_app.py build
 ```
 
-Check the staged host at `build/trial46/runtime-0.2.0-ps5pcgl.46/pw.bin` against pw_bin_sha256 in the staged release metadata. The app build alone does not install it. The complete Wine series has 312 patches. Its expected SHA-256 is `2ceb2cd8a30050f9d828432b73455ccda31fa264f047f30f965a01af645b930c`. Review any unexpected changes before pinning. Repeat builds for reproducibility before a release. The focused host checks are in `tests/test_runtime46.py` and the launch, Steam and session tests. Full linking, packaging and console behaviour are unverified.
+Check the staged host at `build/trial46/runtime-0.2.0-ps5pcgl.46/pw.bin` against pw_bin_sha256 in the staged release metadata. The app build alone does not install it. The complete Wine series has 312 patches. Its expected SHA-256 is `5670e6385bb7d1ac157291ea8ab250e8f4df7d342090711ecc82d88aadd58c44`. Review any unexpected changes before pinning. Repeat builds for reproducibility before a release. The focused host checks are in `tests/test_runtime46.py` and the launch, Steam and session tests. Full linking, packaging and console behaviour are unverified.
+
+Trial package, built on 28 December 2026 in one pass, without a reproducibility comparison. Not deployed and not published.
+
+| File | SHA-256 |
+|---|---|
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.46.zip` | `0cd14f31c5f7487653222ac462d646a1e7041db7169f886a425324cea57ee84a` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.46.zip` | `95fac3ebaa7a528eb302af5d26fea0cb59ccddad68f9d01b7cbcac2be44b6cb1` |
+| `ps5pcgl-runtime.json` | `e563978787aa4a73d5aa4e0a696f4ac6bf6f1923cc8a63d84ffb6e4fa35abf76` |
+| `pw.bin` | `884f6f48b897daf9e9415bd7ec807eea8db09e587bcab53abbbc7d4b2b3a47a6` |
 
 ## 7. Trials in increasing risk
 

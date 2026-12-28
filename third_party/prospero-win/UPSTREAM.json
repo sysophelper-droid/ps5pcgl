@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.45",
+    "runtime_version": "0.2.0-ps5pcgl.46",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "72a9d0006090318f5264e79b509f39d395aaf496a3f2f1e08351a8f4c4974fb7",
-    "eboot_build_id": "1030d32a4e9ec6b0a8d594e76b2b5a9b69eadd02",
+    "eboot_sha256": "751b2eec60359b6318fc26285c2b30d2e9b13a1412251aed1efdd9c25d55f9aa",
+    "eboot_build_id": "177642e862483b9c6587e5a54fa6e1a2a4f52d79",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1117,6 +1117,30 @@
         "sha256": "a63e8fc86e180286612b5246a82eee856effefc3241da9af6d86a5ae550f0139",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: restrict Steam session diagnostics to status records",
         "capabilities": []
+      },
+      {
+        "file": "0167-wine-sud-trial-costs.patch",
+        "sha256": "2b8f6be6c99d7d9074354795445ad6d9435770c9efe3b9f458379111b846ccb5",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: opt-in savings on fixed queries, timed waits and ProcessTimes",
+        "capabilities": []
+      },
+      {
+        "file": "0168-wine-syscall-stats.patch",
+        "sha256": "a41a677abaa195ead366f1d08eecda6942806d4914c945e4351e5e1bed9f32ba",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: poll Wine 1311 once per second during loading and play",
+        "capabilities": []
+      },
+      {
+        "file": "0169-title-guard-steam-sud.patch",
+        "sha256": "6c1103de9b22c9deb9ffee6e03cd72f5ecec433468f1df8b4c6a27e67a55e3a5",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: require first SUD registration before the Steam helper",
+        "capabilities": []
+      },
+      {
+        "file": "0170-title-steam-child-codes.patch",
+        "sha256": "e0e7f5cd25eeebd9198cfe3ae7d2b39c047b2ec2b9bda13670b5a8468eb546a5",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: keep only fixed Steam child event categories",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1178,7 +1202,8 @@
       "0.2.0-ps5pcgl.41",
       "0.2.0-ps5pcgl.42",
       "0.2.0-ps5pcgl.43",
-      "0.2.0-ps5pcgl.44"
+      "0.2.0-ps5pcgl.44",
+      "0.2.0-ps5pcgl.45"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1374,6 +1399,11 @@
         "eboot_sha256": "d086dcd0eee3942f689c4464069e481dfa560d4bf9419e7daf91677c10b40aac",
         "eboot_build_id": "57e1d7158218cf80b1145eb3fa7940ff2fb7c41a",
         "child_loader_sha256": "88f60b244d36ae1384a5ee134612461ea03c84e4adadc6d3022dc04ebc956f05"
+      },
+      "0.2.0-ps5pcgl.45": {
+        "eboot_sha256": "72a9d0006090318f5264e79b509f39d395aaf496a3f2f1e08351a8f4c4974fb7",
+        "eboot_build_id": "1030d32a4e9ec6b0a8d594e76b2b5a9b69eadd02",
+        "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd"
       }
     }
   },
@@ -1438,7 +1468,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "6724ab25391a78a625b4e8e7b333792a89471c0c9ac153867ae7ee7849bbca47",
+      "zip_sha256": "3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1482,7 +1512,8 @@
         "0.2.0-ps5pcgl.41": "706475ddebd43aef2ad910d3220c57c2650e1654fb8754cefe40249e65f29ae6",
         "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
         "0.2.0-ps5pcgl.43": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225",
-        "0.2.0-ps5pcgl.44": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801"
+        "0.2.0-ps5pcgl.44": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801",
+        "0.2.0-ps5pcgl.45": "6724ab25391a78a625b4e8e7b333792a89471c0c9ac153867ae7ee7849bbca47"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1570,7 +1601,9 @@
       "derivation_0.2.0-ps5pcgl.44": "template-overlay: the files of .43 under the new version; nothing in the prefix template changed",
       "files_0.2.0-ps5pcgl.44": 1934,
       "derivation_0.2.0-ps5pcgl.45": "template-overlay: the files of .44 under the new version; nothing in the prefix template changed",
-      "files_0.2.0-ps5pcgl.45": 1934
+      "files_0.2.0-ps5pcgl.45": 1934,
+      "derivation_0.2.0-ps5pcgl.46": "Same overlay as .45 under .46, private graphics pair outside template",
+      "files_0.2.0-ps5pcgl.46": 1934
     }
   },
   "files_sha256": {
@@ -1631,8 +1664,8 @@
       }
     ],
     "wine_series": {
-      "patches": 307,
-      "sha256": "d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc",
+      "patches": 312,
+      "sha256": "5670e6385bb7d1ac157291ea8ab250e8f4df7d342090711ecc82d88aadd58c44",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1694,7 +1727,8 @@
         "1304 (fork 0157: ntdll reads the code of large images when it is first used)",
         "1305 (fork 0159: the server lists small watched trees in turns within one tick's budget)",
         "1306 (the fork's 0162: a self-launch Wine cannot serve is offered to the title; Alan Wake 2)",
-        "1307 (the fork's 0164: Dr0-Dr7 for games with Steam CEG, only with PW_DEBUG_REGS=1; ported from leolobato/prospero-win 1034 and 1059)"
+        "1307 (the fork's 0164: Dr0-Dr7 for games with Steam CEG, only with PW_DEBUG_REGS=1; ported from leolobato/prospero-win 1034 and 1059)",
+        "1308-1312 (fork 0167-0169: SUD trials, syscall statistics and Steam helper gate)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1853,6 +1887,10 @@
         "0.2.0-ps5pcgl.44": {
           "patches": 306,
           "sha256": "d3ac71bb0509a774a3adaee473f79c840ae6a24168fd843e2611f35202e9b561"
+        },
+        "0.2.0-ps5pcgl.45": {
+          "patches": 307,
+          "sha256": "d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc"
         }
       },
       "control_patches": 88,
@@ -2034,7 +2072,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "10c2b5ebc4146f8e4daba235e829ec084509105586dce509523f4277e1a35d4a",
+      "x86_64-unix/ntdll.prx": "86fb51c01fae96835e073486eb92cf9fd05cee0a60f5462044b4ef10367e9611",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2070,7 +2108,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "eb74c9b62f744f88ee965b30c2a34158f72bc2b9905c6b813853b603d4472ccc",
+      "x86_64-unix/wineserver.prx": "edbec1c844b698263cbc0ca721a3fa5430496ea52900c4c0d62400bd17e317c0",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -2191,12 +2229,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "1a18c11a97a4509bd696a1eee37fd0d91fa9cd6cbca3828546a3ab1eb0bc6f98",
+      "x86_64-unix/ntdll.prx.elf": "6ff57afacf20b07da35bf7e1cacb08aea7a2eeef2dbefcbdfeac55a3fc62178f",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 950546,
+      "x86_64-unix/ntdll.prx": 953346,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2232,7 +2270,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 805515,
+      "x86_64-unix/wineserver.prx": 805851,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2353,7 +2391,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1070828,
+      "x86_64-unix/ntdll.prx.elf": 1086140,
       "x86_64-windows/resampledmo.dll": 2672013,
       "i386-windows/resampledmo.dll": 2230314
     },
@@ -2629,6 +2667,11 @@
         "date": "2026-12-25",
         "changed_vs_0.2.0-ps5pcgl.44": "fork 0164-0166, ntdll.prx only; the prefix template has the same files",
         "wine_series": "307 patches, d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc"
+      },
+      "runtime_0.2.0-ps5pcgl.46": {
+        "date": "2026-12-28",
+        "changed_vs_0.2.0-ps5pcgl.45": "0167-0170, Wine 1308-1312, DEATHLOOP graphics pair",
+        "wine_series": "312 patches, 5670e6385bb7d1ac157291ea8ab250e8f4df7d342090711ecc82d88aadd58c44"
       }
     },
     "previous_modules_sha256": {
@@ -3582,6 +3625,11 @@
       "0.2.0-ps5pcgl.44": {
         "x86_64-unix/ntdll.prx": "91d79ccf94d172e16529f5ecb3bf821aca2caa45e6b8fdd7f5739b70c083b7ca",
         "x86_64-unix/ntdll.prx.elf": "b6c12c66dba353d0a8c57d0126f6d024434a17457a6a7d288183ea90d1e7a493"
+      },
+      "0.2.0-ps5pcgl.45": {
+        "x86_64-unix/ntdll.prx": "10c2b5ebc4146f8e4daba235e829ec084509105586dce509523f4277e1a35d4a",
+        "x86_64-unix/ntdll.prx.elf": "1a18c11a97a4509bd696a1eee37fd0d91fa9cd6cbca3828546a3ab1eb0bc6f98",
+        "x86_64-unix/wineserver.prx": "eb74c9b62f744f88ee965b30c2a34158f72bc2b9905c6b813853b603d4472ccc"
       }
     },
     "not_shipped_changed": {
@@ -4509,6 +4557,57 @@
           "to": "ps5steam-source/remedy/core.sh"
         }
       ]
+    },
+    "deathloop": {
+      "version": "VKD3D-Proton 3.0.1, RADV of wine_ps5.radv",
+      "build": "ps5pcgl.1",
+      "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT)",
+      "built_by": "docker/runtime/deathloop/build.sh",
+      "from": "dlls/deathloop",
+      "patches": [
+        {
+          "file": "deathloop/vkd3d-0003-deathloop-tier2.patch",
+          "sha256": "3f0d46bfd66e3ebcff312b39443610db2aff969d76d0b2da8ec7087af96f40fc",
+          "origin": "PS5 PC Game Launcher (sysophelper)"
+        },
+        {
+          "file": "deathloop/radv-0022-count-visible-once.patch",
+          "sha256": "84df37f3a1f2474dfda7ede66560f196f26d4b21122b5ab1b3bf7ba49112501d",
+          "origin": "PS5 PC Game Launcher (sysophelper)"
+        }
+      ],
+      "files_in_repo": [
+        {
+          "path": "third_party/prospero-win/patches/deathloop/vkd3d-0003-deathloop-tier2.patch",
+          "sha256": "3f0d46bfd66e3ebcff312b39443610db2aff969d76d0b2da8ec7087af96f40fc",
+          "to": "ps5steam-source/deathloop/vkd3d-0003-deathloop-tier2.patch"
+        },
+        {
+          "path": "third_party/prospero-win/patches/deathloop/radv-0022-count-visible-once.patch",
+          "sha256": "84df37f3a1f2474dfda7ede66560f196f26d4b21122b5ab1b3bf7ba49112501d",
+          "to": "ps5steam-source/deathloop/radv-0022-count-visible-once.patch"
+        },
+        {
+          "path": "docker/runtime/deathloop/build.sh",
+          "sha256": "53153fd77662e9c6c4f72193567249995cf0463a99708475bbb6711fbe54a569",
+          "to": "ps5steam-source/deathloop/build.sh"
+        },
+        {
+          "path": "docker/runtime/deathloop/core.sh",
+          "sha256": "441f8c9e89adfb79af2f275c3c2cab87a489e4e12f676071a27b6cd04f133e87",
+          "to": "ps5steam-source/deathloop/core.sh"
+        }
+      ],
+      "files": {
+        "d3d12core.dll": {
+          "sha256": "6811f118a3df4767191fc648f248deb9a112b3586b6b684d254e89648c2f53cb",
+          "to": "deathloop/d3d12core.dll"
+        },
+        "libvulkan-deathloop.prx": {
+          "sha256": "167b6b2256a98a55b9617ed9f065c62d91fee8622e576071cfe4a89c9a29d44d",
+          "to": "win/wine/lib/wine/x86_64-unix/libvulkan-deathloop.prx"
+        }
+      }
     }
   }
 }
