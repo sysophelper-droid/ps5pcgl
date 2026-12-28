@@ -118,7 +118,9 @@ int main(void){
             (folder / 'drive_c/ps5pcgl').mkdir(parents=True)
             for path in sorted(SOURCE.glob('pw_*.[ch]')):
                 text = added(self.title, 'native/' + path.name)
-                self.assertEqual(path.read_text(), text)
+                # pw_online.[ch] in the working mirror now include .46's code-only trace.
+                expected = added((SOURCE / 'title-helper-exit.patch').read_text(), 'native/' + path.name) if path.stem == 'pw_online' else path.read_text()
+                self.assertEqual(expected, text)
                 (folder / 'runtime' / path.name).write_text(text)
             subprocess.run(['clang', '-std=gnu11', '-pthread', '-Wall', '-Wextra', '-Werror', '-I', folder,
                             '-include', ROOT / 'steam_online/tests/title_libc.h', ROOT / 'steam_online/tests/channel_test.c', *sorted((folder / 'runtime').glob('*.c')),

@@ -422,7 +422,8 @@ static void online_progress(OnlineStartup *o,RuntimeSessionReport *r,const char 
         if(online_number(p,end,"begin=",1,&v)&&v==1)o->stage=SO_STAGE_TITLE;
         return;
     }
-    if(online_number(p,end,"channel=",4095,&v))o->stage=SO_STAGE_CHANNEL;
+    if(o->stage==SO_STAGE_TITLE&&online_number(p,end,"sud=",1,&v)&&!v){o->stage=SO_STAGE_SUD;o->failed=1;}
+    else if(online_number(p,end,"channel=",4095,&v))o->stage=SO_STAGE_CHANNEL;
     else if(online_number(p,end,"request=",1,&v)&&v==1)o->stage=SO_STAGE_REQUEST;
     else if(online_number(p,end,"spawned=",1,&v))o->stage=v?SO_STAGE_WAIT:SO_STAGE_LOADER;
     else if(online_number(p,end,"helper=",9,&v)){

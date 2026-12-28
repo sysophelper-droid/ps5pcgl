@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 04:00:00 +0100
+Subject: [PATCH] title: require first SUD registration before the Steam helper
+
+Wine 1312. A missing export, dropped option or refusal stops startup.
+Keep the original ordering when SUD was not requested.
+---
+diff --git a/wine/patches/1312-ntdll-ps5-first-sud-result.patch b/wine/patches/1312-ntdll-ps5-first-sud-result.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1312-ntdll-ps5-first-sud-result.patch
+@@ -0,0 +1,61 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 04:00:00 +0100
++Subject: [PATCH] ntdll: PS5: tell the title the first SUD registration result.
++
++Report actual registration, including the first safe refusal that
++otherwise allows Wine to continue with SUD off. A fatal registration
++failure already ends the process. Do not move the ordinary helper
++hook, register early or duplicate a kernel probe in the launcher.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -126,6 +126,14 @@
++  * rules: the kekcall, the probe's verdict, libkernel's code range. ps5_sud_state: 0 not asked or refused, 1 the probe
++  * answered (every Windows thread registers in init_syscall_frame); ps5_sud_threads > 0: the process is switched on. */
++ static int ps5_sud_state;
+++/* Registered by the title before Wine starts. The server-connected
+++ * callback runs too early even for QUERY. Consume once on the main
+++ * Windows thread, after ON and before the first Windows instruction. */
+++void (*ps5_sud_hook)(int);
+++DECLSPEC_EXPORT void __wine_ps5_set_sud_hook( void (*hook)(int) )
+++{
+++    ps5_sud_hook = hook;
+++}
++ static uintptr_t ps5_libkernel_base;
++ static size_t ps5_libkernel_size;
++ static LONG ps5_sud_threads;   /* registrations so far (the process is switched from the first) */
++@@ -6654,6 +6662,12 @@
++         _exit( 127 );
++     if (amd64_set_gsbase( teb )) _exit( 127 );
++     ps5_sud_thread( thread_data );   /* Wine 1290: only after ps5_sud_prepare's probe; may end the process */
+++    if (ps5_sud_hook)
+++    {
+++        void (*hook)(int) = ps5_sud_hook;
+++        ps5_sud_hook = NULL;
+++        hook( ps5_sud_state && thread_data->sud_registered );
+++    }
++ #else
++     amd64_set_gsbase( teb );
++     amd64_get_fsbase( &thread_data->pthread_teb );
++diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
++--- a/dlls/ntdll/unix/loader.c
+++++ b/dlls/ntdll/unix/loader.c
++@@ -1909,6 +1909,15 @@
++ #ifdef __PROSPERO__
++     if (ps5_server_connected_hook)
++     {
+++        /* An older host would launch the Steam helper here, before the
+++         * SUD probe. A mixed installation must stop before that hook. */
+++        extern void (*ps5_sud_hook)(int);
+++        const char *sud = getenv( "PW_SUD" ), *ready = getenv( "PW_HELPER_READY" );
+++        if (!ps5_sud_hook && sud && !strcmp( sud, "1" ) && ready)
+++        {
+++            const char *path = strchr( ready, ':' );
+++            if (!strcmp( path ? path + 1 : ready, "ps5pcgl/steam-host.ready" )) exit( 1 );
+++        }
++         ps5_server_connected_hook();
++         startup_mark( "server connected hook done" );
++     }
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -649,7 +649,7 @@
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_try_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+-        __wine_ps5_stats_poll __wine_ps5_set_server_connected_hook \
++        __wine_ps5_set_sud_hook __wine_ps5_stats_poll __wine_ps5_set_server_connected_hook \
+         __wine_ps5_set_spawn __wine_ps5_set_restart __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
+         __wine_ps5_set_helper_syscall \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -298,6 +298,7 @@
+     static const char alive[] = "PW_WINE64 alive tick=%llu sink_calls=%lu ";
+     return !strcmp(format, "PW_STATS s=%u kind=%u id=%u n=%llu tid=%04x top=%llu") ||
+            !strcmp(format, "PW_ONLINE begin=1") ||
++           !strcmp(format, "PW_ONLINE sud=%d") ||
+            !strcmp(format, "PW_ONLINE channel=%d") ||
+            !strcmp(format, "PW_ONLINE request=1") ||
+            !strcmp(format, "PW_ONLINE spawned=%d") ||
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1500,6 +1500,7 @@
+  * started from the hook below on Wine's main thread before the game loads. */
+ static PwOnline online = PW_ONLINE_INIT;
+ static int online_required; /* set before either thread starts */
++static int online_sud;      /* requested in the profile or actual environment */
+ typedef void (*StatsLine)(unsigned, unsigned, unsigned long long, unsigned, unsigned long long);
+ static void (*stats_poll)(StatsLine);
+ static uint64_t stats_last;
+@@ -1574,8 +1575,8 @@
+         if (status != PW_HELPER_READY) usleep(500000);   /* the reader has the helper's last lines */
+         pw_online_trace(0);
+     }
+-    /* Wine 1157 loads the game image when this hook returns. A skipped start
+-     * is a failure too. Other profiles keep optional helpers. */
++    /* Both hooks run before Windows code. A skipped start is a failure
++     * too. Other profiles keep optional helpers. */
+     if (online_required) PS5LOG_LOG("PW_ONLINE helper=%d", status);
+     const int helper_ready = online_required && status == PW_HELPER_READY && pw_online_ready(&online, status) == 1;
+     if (online_required) {
+@@ -1591,7 +1592,7 @@
+         pw_online_end(&online);
+         exit(1);
+     }
+-    /* Returning from the Wine hook releases the game image load. */
++    /* Returning from the Wine hook lets startup continue. */
+     if (online_required) PS5LOG_LOG("PW_ONLINE game=1");
+ }
+ 
+@@ -1605,6 +1606,18 @@
+             module, "pw_wineserver_children_census");
+     if (cef_budget > 0) census_lookup_done = 1;
+     PS5LOG_LOG("PW_WINE64 children server_ready=1 connect=%d census=%d", status == 0, children_census != NULL);
++    if (!online_required || !online_sud) children_helper_start();
++}
++
++/* Wine 1312, same main thread, after the server connection and the
++ * first registration. An unsuccessful probe or ON never starts Steam. */
++static void online_sud_registered(int registered)
++{
++    PS5LOG_LOG("PW_ONLINE sud=%d", registered == 1);
++    if (registered != 1) {
++        __atomic_store_n(&online_aborted, 1, __ATOMIC_RELEASE);
++        exit(1);
++    }
+     children_helper_start();
+ }
+ 
+@@ -2567,6 +2580,7 @@
+         PwGameEnv env[PW_GAME_DEBUG_ENV_MAX];
+         size_t count = pw_game_debug_env(game, env);
+         for (size_t i = 0; i < count; ++i) {
++            if (!strcmp(env[i].name, "PW_SUD") && !strcmp(env[i].value, "1")) online_sud = 1;
+             if (strcmp(env[i].name, PW_HELPER_READY_ENV)) continue;
+             const char *path = strchr(env[i].value, ':');
+             if (!strcmp(path ? path + 1 : env[i].value, "ps5pcgl/steam-host.ready")) {
+@@ -3275,6 +3289,20 @@
+             } else if (children.enabled) {
+                 PS5LOG_LOG("PW_WINE64 children spawn=0 status=%d data=%d", children_status,
+                            !strcmp(library_root, PW_WINE64_ROOT_DATA));
++            }
++        }
++        if (online_required) {
++            const char *sud = getenv("PW_SUD");
++            if (sud && !strcmp(sud, "1")) online_sud = 1;
++            if (online_sud) {
++                typedef void (*SetSudHook)(void (*)(int));
++                SetSudHook install = (SetSudHook)(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_set_sud_hook");
++                if (!install || !sud || strcmp(sud, "1")) {
++                    PS5LOG_LOG("PW_ONLINE sud=%d", 0);
++                    leave_game("start-failed");
++                    return 1;
++                }
++                install(online_sud_registered);
+             }
+         }
+         /* A missing server hook or loader would otherwise bypass the readiness check entirely. */

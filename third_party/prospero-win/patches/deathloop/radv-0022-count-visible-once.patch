@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 04:00:00 +0100
+Subject: [PATCH] radv/ps5: count driver allocations once in the APU budget.
+
+Both APU paths add allocated_vram_vis and allocated_vram. Leave the
+latter zero. Keep global consumption and sparse bindings unchanged.
+MIT (Mesa).
+---
+diff --git a/src/amd/vulkan/radv_physical_device.c b/src/amd/vulkan/radv_physical_device.c
+--- a/src/amd/vulkan/radv_physical_device.c
++++ b/src/amd/vulkan/radv_physical_device.c
+@@ -3277,7 +3277,8 @@
+     * what the pool has handed out to anyone. */
+    uint64_t pool = 0, available = 0, driver = 0;
+    radv_ps5_winsys_heap_usage(&pool, &available, &driver);
+-   heap_info->allocated_vram = driver;
++   /* The APU budget code adds visible and non-visible allocations.
++    * The PS5 winsys reports a single total, all CPU-visible. */
+    heap_info->allocated_vram_vis = driver;
+    heap_info->vram_usage = pool - MIN2(available, pool);
+    heap_info->vram_vis_usage = heap_info->vram_usage;

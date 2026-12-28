@@ -199,6 +199,94 @@ class OnlineLaunch(unittest.TestCase):
             self.assertFalse((g.game / folder / '.ps5pcgl-online-appid').exists())
             self.assertFalse((g.game / folder / 'steam_appid.txt').exists())
 
+    def test_online_denuvo_requires_verified_sud(self):
+        self.setup_game(stub='denuvo')
+        g = self.g
+        def refused(message):
+            out = self.launch('start')
+            self.assertEqual((out['prepare']['rc'],'start' in out),(-1,False),out)
+            for key in ('reason_pl','reason_en'):
+                self.assertIn(message,out['prepare'][key])
+            self.assertFalse(self.token.exists())
+            self.assertFalse((self.root / 'client').exists())
+        g.runtime(caps=CAPS,version='0.2.0-ps5pcgl.45')
+        self.assertEqual(g.h('override',sud=1)['rc'],0)
+        refused('.46')
+        g.runtime(caps=CAPS,version='0.2.0-ps5pcgl.46')
+        self.assertEqual(g.h('override',sud=0)['rc'],0)
+        refused('SUD')
+        self.assertEqual(g.h('override',compat=gl.COMPAT_WORKS)['rc'],0)
+        refused('SUD')
+        self.assertEqual(g.h('override',sud=1,env_a='PW_SUD=0')['rc'],0)
+        refused('SUD')
+        shutil.rmtree(g.private / 'profiles')
+        self.assertEqual(g.h('override',sud=1)['rc'],0)
+        self.assertEqual(self.launch()['prepare']['rc'],0)
+        self.assertIn('PW_SUD=1',g.env_lines(g.profile_text()))
+
+    def test_online_sud_cannot_be_dropped(self):
+        self.setup_game()
+        g = self.g
+        g.runtime(caps=CAPS,version='0.2.0-ps5pcgl.46')
+        self.assertEqual(g.h('override',sud=1,env_a='PW_X=1')['rc'],0)
+        out = self.launch('start')
+        self.assertEqual((out['prepare']['rc'],'start' in out),(-1,False),out)
+        self.assertIn('SUD',out['prepare']['reason_en'])
+        self.assertFalse(self.token.exists())
+
+    def test_online_executable_changed_during_check(self):
+        self.setup_game()
+        (self.g.game/'bin/Other.exe').write_bytes(self.g.exes[('denuvo', gl.APPID)])
+        out=self.launch('start',land_exe='bin/Other.exe')
+        self.assertEqual((out['landed'],out['prepare']['rc']),(1,-1),out)
+        self.assertIn('changed',out['prepare']['reason_en'])
+        self.assertFalse(self.token.exists())
+
+    def test_online_ceg_cannot_drop_sud(self):
+        self.setup_game(stub='denuvo')
+        self.g.runtime(caps=(*CAPS,'debug_registers'),version='0.2.0-ps5pcgl.46')
+        self.options(2)
+        with (self.g.game/'bin/Game.exe').open('ab') as exe:
+            exe.write(b'steam_drm_ipc')
+        self.assertEqual(self.g.h('override',env_a='PW_SUD=1')['rc'],0)
+        out=self.launch('start')
+        self.assertEqual((out['prepare']['rc'],out['prepare']['online_ceg']),(-1,1))
+        self.assertIn('SUD',out['prepare']['reason_en'])
+        self.assertFalse(self.token.exists())
+
+    def test_planet_coaster_no_forced_sud(self):
+        app=493340
+        self.setup_game(stub='denuvo')
+        g=self.g
+        self.options(app=app)
+        self.assertEqual(g.h('record',g.game,'bin/Game.exe','bin/steam_api64.dll','data/level.pak',appid=app)['rc'],0)
+        out=self.launch(appid=app)
+        self.assertEqual(out['prepare']['rc'],0,out)
+        self.assertNotIn('PW_SUD=',g.profile_text(app))
+        self.assertEqual(g.h('override',appid=app,compat=gl.COMPAT_UNSUPPORTED)['rc'],0)
+        self.assertEqual(self.launch(appid=app)['prepare']['rc'],-1)
+
+    def test_offline_denuvo_activation_hint(self):
+        self.setup_game(stub='denuvo')
+        self.options(0)
+        p=self.launch()['prepare']
+        self.assertEqual(p['rc'],-1)
+        for lang in ('pl','en'):
+            self.assertIn('Steam Online',p['reason_'+lang])
+
+    def test_shipped_id_across_reads_and_overflow(self):
+        self.setup_game()
+        shipped=self.g.game / 'bin/steam_appid.txt'
+        for data,ok in [(b' '*32+b'440',False),(b'0'*29+b'2201',False),(b' '*255+b'220\n',True),
+                        (b' '*255+b'221',False),(b'0'*520+b'220 ',True),(str(2**64+220).encode(),False),
+                        (b' '*65536+b'440',False),(b'\t'*520,True)]:
+            with self.subTest(length=len(data),ok=ok):
+                shipped.write_bytes(data)
+                out=self.launch()['prepare']
+                self.assertEqual(out['rc'],0 if ok else -1,out)
+                if not ok:self.assertEqual(out['online_stage'],123)
+                self.assertEqual(shipped.read_bytes(),data)
+
     def test_usb_shipped_id_wrong_id_and_edited_id(self):
         self.usb()
         self.setup_game()

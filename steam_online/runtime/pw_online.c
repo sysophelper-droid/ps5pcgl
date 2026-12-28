@@ -171,17 +171,28 @@ void pw_online_end(PwOnline *s)
 static int trace;
 void pw_online_trace(int on){__atomic_store_n(&trace,!!on,__ATOMIC_RELEASE);}
 static int starts(const char *text,const char *prefix){return !strncmp(text,prefix,strlen(prefix));}
+/* Only the category crosses the private log boundary. Even a perfectly
+ * formed prefix can be followed by arbitrary client output. */
 int pw_online_trace_line(const char *line)
 {
     if(!line||!__atomic_load_n(&trace,__ATOMIC_ACQUIRE))return 0;
-    if(starts(line,"PW_CHILDREN "))return 1;
+    if(starts(line,"PW_CHILDREN started pid="))return 1;
+    if(starts(line,"PW_CHILDREN ended pid="))return 2;
     if(!starts(line,"PW_CHILD "))return 0;
-    const char *text=strstr(line,": ");
-    if(!text)return 0;
-    text+=2;
-    if(starts(text,"pw_child ")||starts(text,"wine: "))return 1;
-    /* "0024:err:module:..." */
-    size_t n=strspn(text,"0123456789abcdef");
-    return n>=4&&n<=8&&(starts(text+n,":err:module:")||starts(text+n,":err:process:")||
-                        starts(text+n,":err:seh:")||starts(text+n,":err:virtual:"));
+    const char *text=line+9;
+    size_t n=strspn(text,"0123456789");
+    if(!n||n>10||!starts(text+n,": "))return 0;
+    text+=n+2;
+    if(starts(text,"pw_child ")&&strspn(text+9,"0123456789abcdef")==8){
+        if(starts(text+17,": at "))return 3;
+        if(starts(text+17,": exit status "))return 4;
+    }
+    if(starts(text,"wine: Unhandled page fault"))return 5;
+    n=strspn(text,"0123456789abcdef");
+    if(n<4||n>8)return 0;
+    if(starts(text+n,":err:module:"))return 6;
+    if(starts(text+n,":err:process:"))return 7;
+    if(starts(text+n,":err:seh:"))return 8;
+    if(starts(text+n,":err:virtual:"))return 9;
+    return 0;
 }

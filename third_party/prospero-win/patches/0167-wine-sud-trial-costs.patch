@@ -1,0 +1,242 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 04:00:00 +0100
+Subject: [PATCH] wine: opt-in savings on fixed queries, timed waits and ProcessTimes
+
+Wine 1308-1310. Each bit can be measured separately under PW_SUD=1.
+---
+diff --git a/wine/patches/1308-server-ps5-fixed-info-direct.patch b/wine/patches/1308-server-ps5-fixed-info-direct.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1308-server-ps5-fixed-info-direct.patch
+@@ -0,0 +1,75 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 04:00:00 +0100
++Subject: [PATCH] server: PS5: handle fixed process and thread queries in process.
++
++PW_SUD=1 and bit 1 of PW_SUD_FAST. Use the existing locked client
++path for five fixed queries. No cached replies, new permissions or
++changes to signal masks. The pipe still handles variable data and
++replies and every fallback of the in-process server.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/include/wine/ps5_sud_fast.h b/include/wine/ps5_sud_fast.h
++new file mode 100644
++--- /dev/null
+++++ b/include/wine/ps5_sud_fast.h
++@@ -0,0 +1,11 @@
+++/* SPDX-License-Identifier: LGPL-2.1-or-later */
+++#ifndef PS5_SUD_FAST_H
+++#define PS5_SUD_FAST_H
+++/* Trial mask, one profile row. Read once before any Windows code. */
+++static inline unsigned int ps5_fast_options(void)
+++{
+++    const char *sud = getenv( "PW_SUD" ), *value = getenv( "PW_SUD_FAST" );
+++    if (!sud || strcmp( sud, "1" ) || !value || *value < '1' || *value > '7' || value[1]) return 0;
+++    return *value - '0';
+++}
+++#endif
++diff --git a/server/request.c b/server/request.c
++--- a/server/request.c
+++++ b/server/request.c
++@@ -493,6 +493,30 @@
++  * create_file's open() of the Unix file and get_handle_fd's sendmsg() of
++  * the descriptor are what the server thread would do for the same request.
++  * Everything else goes through the server thread. */
+++#ifdef __PROSPERO__
+++#include "wine/ps5_sud_fast.h"
+++/* The handler may return image data or a thread description. Leave those
+++ * calls on the pipe, where the kernel validates the destination. */
+++static int ps5_direct_info( enum request req, const struct __server_request_info *info )
+++{
+++    static int enabled = -1;
+++    int use;
+++
+++    if (req != REQ_get_process_info && req != REQ_get_thread_info &&
+++        req != REQ_get_process_vm_counters && req != REQ_get_process_debug_info &&
+++        req != REQ_get_thread_times) return 0;
+++    if (info->data_count || info->u.req.request_header.request_size || info->u.req.request_header.reply_size)
+++        return 0;
+++    use = __atomic_load_n( &enabled, __ATOMIC_RELAXED );
+++    if (use < 0)
+++    {
+++        use = ps5_fast_options() & 1;
+++        __atomic_store_n( &enabled, use, __ATOMIC_RELAXED );
+++    }
+++    return use;
+++}
+++#endif
+++
++ static int is_direct_request( enum request req )
++ {
++     switch (req)
++@@ -552,7 +576,12 @@
++     unsigned int i;
++     int ret = 1;
++ 
++-    if (!__atomic_load_n( &inprocess_direct_ok, __ATOMIC_ACQUIRE ) || !is_direct_request( req ) || size > sizeof(data)) return 1;
+++    if (!__atomic_load_n( &inprocess_direct_ok, __ATOMIC_ACQUIRE ) || size > sizeof(data)) return 1;
+++    if (!is_direct_request( req )
+++#ifdef __PROSPERO__
+++        && !ps5_direct_info( req, info )
+++#endif
+++        ) return 1;
++     for (i = 0; i < info->data_count && i < __SERVER_MAX_DATA; i++)
++     {
++         if (info->data[i].size > size - pos) return 1;
+diff --git a/wine/patches/1309-ntdll-ps5-yield-ignored.patch b/wine/patches/1309-ntdll-ps5-yield-ignored.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1309-ntdll-ps5-yield-ignored.patch
+@@ -0,0 +1,99 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 04:00:00 +0100
++Subject: [PATCH] ntdll: PS5: skip unused context switch measurements.
++
++PW_SUD=1 and bit 2 of PW_SUD_FAST. Keep the actual scheduler yield
++on a server timeout and before a nonzero delay. Only skip the two
++getrusage calls when no caller consumes the result. Preserve zero
++delay, alertable wait, APC, timeout and NtYieldExecution behaviour.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -334,6 +334,8 @@
++ extern NTSTATUS init_thread_stack( TEB *teb, ULONG_PTR limit, SIZE_T reserve_size, SIZE_T commit_size );
++ extern void DECLSPEC_NORETURN abort_thread( int status );
++ #ifdef __PROSPERO__
+++extern unsigned int ps5_sud_fast;
+++extern void ps5_yield_ignored(void);
++ extern void ps5_sud_thread_gone(void);   /* Wine 1290 (signal_x86_64.c) */
++ extern void ps5_sud_quiesce(void);       /* Wine 1290 (signal_x86_64.c): before every process exit */
++ #endif
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -107,6 +107,10 @@
++ 
++ timeout_t server_start_time = 0;  /* time of server startup */
++ 
+++#ifdef __PROSPERO__
+++#include "wine/ps5_sud_fast.h"
+++unsigned int ps5_sud_fast;
+++#endif
++ sigset_t server_block_set;  /* signals to block during server calls */
++ static int fd_socket = -1;  /* socket to exchange file descriptors with the server */
++ static int initial_cwd = -1;
++@@ -1325,7 +1329,14 @@
++     /* A test on Windows 2000 shows that Windows always yields during
++        a wait, but a wait that is hit by an event gets a priority
++        boost as well.  This seems to model that behavior the closest.  */
++-    if (ret == STATUS_TIMEOUT) NtYieldExecution();
+++    if (ret == STATUS_TIMEOUT)
+++    {
+++#ifdef __PROSPERO__
+++        ps5_yield_ignored();
+++#else
+++        NtYieldExecution();
+++#endif
+++    }
++     return ret;
++ }
++ 
++@@ -2476,6 +2487,9 @@
++     struct sigaction sig_act;
++     size_t info_size;
++ 
+++#ifdef __PROSPERO__
+++    ps5_sud_fast = ps5_fast_options();
+++#endif
++     server_pid = -1;
++     if (env_socket)
++     {
++diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
++--- a/dlls/ntdll/unix/sync.c
+++++ b/dlls/ntdll/unix/sync.c
++@@ -2453,6 +2453,17 @@
++ /******************************************************************
++  *		NtDelayExecution (NTDLL.@)
++  */
+++#ifdef __PROSPERO__
+++/* Never use this for SwitchToThread or Sleep(0): they observe the status. */
+++void ps5_yield_ignored(void)
+++{
+++#ifdef HAVE_SCHED_YIELD
+++    if (ps5_sud_fast & 2) { sched_yield(); return; }
+++#endif
+++    NtYieldExecution();
+++}
+++#endif
+++
++ /* WINE_PS5_WAIT_WATCHDOG: report where a thread's i386 code sleeps when it
++  * polls (20 calls in two seconds), asks for more than half a second of sleep
++  * in two seconds, or sleeps 200 ms or more at once. */
++@@ -2526,8 +2537,12 @@
++ 
++         /* Note that we yield after establishing the desired timeout, but
++            we only care about the result of the yield for zero timeouts */
++-        status = NtYieldExecution();
++-        if (!when) return status;
+++        if (!when) return NtYieldExecution();
+++#ifdef __PROSPERO__
+++        ps5_yield_ignored();
+++#else
+++        NtYieldExecution();
+++#endif
++ 
++         for (;;)
++         {
+diff --git a/wine/patches/1310-ntdll-ps5-process-times.patch b/wine/patches/1310-ntdll-ps5-process-times.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1310-ntdll-ps5-process-times.patch
+@@ -0,0 +1,46 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 04:00:00 +0100
++Subject: [PATCH] ntdll: PS5: avoid the elapsed clock in ProcessTimes.
++
++PW_SUD=1 and bit 4 of PW_SUD_FAST. Match the tick quantisation in
++pw_compat_times and its RUSAGE_SELF source. Keep server handle checks,
++creation and exit times live. Avoid a second sysconf and clock_gettime.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -56,6 +56,9 @@
++ # include <libprocstat.h>
++ #endif
++ #include <unistd.h>
+++#ifdef __PROSPERO__
+++#include <sys/resource.h>
+++#endif
++ #ifdef HAVE_MACH_MACH_H
++ # include <mach/mach.h>
++ #endif
++@@ -1757,6 +1760,22 @@
++                     struct tms tms;
++ 
++                     /* FIXME: user/kernel times only work for current process */
+++#ifdef __PROSPERO__
+++                    /* pw_compat_times also reads the monotonic clock for its
+++                     * return value. ProcessTimes only wants the two tick counts. */
+++                    if ((ps5_sud_fast & 4) && ticks > 0)
+++                    {
+++                        struct rusage usage;
+++                        if (!getrusage( RUSAGE_SELF, &usage ))
+++                        {
+++                            tms.tms_utime = usage.ru_utime.tv_sec * ticks + usage.ru_utime.tv_usec * ticks / 1000000;
+++                            tms.tms_stime = usage.ru_stime.tv_sec * ticks + usage.ru_stime.tv_usec * ticks / 1000000;
+++                            pti.UserTime.QuadPart = (ULONGLONG)tms.tms_utime * 10000000 / ticks;
+++                            pti.KernelTime.QuadPart = (ULONGLONG)tms.tms_stime * 10000000 / ticks;
+++                        }
+++                    }
+++                    else
+++#endif
++                     if (ticks && times( &tms ) != -1)
++                     {
++                         pti.UserTime.QuadPart = (ULONGLONG)tms.tms_utime * 10000000 / ticks;

@@ -936,10 +936,11 @@ typedef struct {
 static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
 static const char beam_engine[]="BeamNG.drive.x64.exe";
 static const GameRecipe recipes[]={
-    /* CONTROL Resonant (#14), Alan Wake 2 (#12): the engine only, from any library. Skipped as a whole (remedy_recipe) on a runtime
+    /* CONTROL Resonant (#14), Alan Wake 2 (#12): the engine only, from any library. Skipped as a whole (d3d12_recipe) on a runtime
      * without the two files, with game fixes off, and when the player chose other graphics than Direct3D 12. */
     {0,"CONTROLResonant.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,CONTROL_ENV,NULL},
     {0,"AlanWake2.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,ALAN_ENV,NULL},
+    {0,"Deathloop.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,"PW_VK_DRIVER=deathloop\n" DEATHLOOP_TIER "=1",NULL},
     /* #8: CrashRpt waits for a handshake the completed CrashSender cannot send. Engine only, never the launcher. */
     {0,beam_engine,"crashrpt.dll",0,0,NULL,"-nocrashreport",NULL,NULL,NULL,0,NULL,0,DS_ENV,NULL},
     /* Grand Theft Auto IV: The Complete Edition (prospero-win-profiles gtaiv: ~55 fps in the city at 1080p; PC5 known_games):
@@ -1035,11 +1036,16 @@ static const GameRecipe *recipe_for(uint32_t appid,const char *game,const char *
     }
     return NULL;
 }
-/* 1.4.9: the recipe of a Northlight game holds on this runtime with this profile: 1 yes. */
-static int remedy_recipe(const GameProfile *p,const char *runtime)
+/* Opt out of the entire pair when the player disables game fixes or the tier override. */
+static int d3d12_recipe(const D3d12Game *g,const GameProfile *p,const char *runtime,uint32_t caps)
 {
-    for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i) if(game_fixes_off(p->runtime.env[i])) return 0;
-    return p->arch==64&&!((p->overrides&GAME_OVERRIDE_GRAPHICS)&&p->graphics!=GAME_GRAPHICS_D3D12&&p->graphics!=GAME_GRAPHICS_AUTO)&&remedy_ready(runtime);
+    if(!(caps&RUNTIME_CAP_VKD3D_ENV)||p->arch!=64||((p->overrides&GAME_OVERRIDE_GRAPHICS)&&
+       p->graphics!=GAME_GRAPHICS_D3D12&&p->graphics!=GAME_GRAPHICS_AUTO))return 0;
+    for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i){
+        const char *line=p->runtime.env[i];
+        if(game_fixes_off(line)||(!strcmp(g->core,DEATHLOOP_CORE)&&prospero_env_same_name(line,DEATHLOOP_TIER "=1")&&strcmp(line,DEATHLOOP_TIER "=1")))return 0;
+    }
+    return d3d12_ready(g,runtime);
 }
 /* Arguments: the word (any case; "--name=value" counts by its name) is there: 1 yes. */
 static int args_have(const char *args,const char *word,size_t n)
@@ -1130,11 +1136,32 @@ static unsigned denuvo_lines(const GameProfile *p,RuntimeLaunchSpec *s)
 /* 1.4.5: a game refused only because detection found Denuvo (GAME_NOTE_DENUVO; not anti-cheat, a third-party launcher or the
  * player's own "Niewspierana") starts when its "Denuvo: bezpośrednie wywołania" is on and the runtime's Wine handles PW_SUD
  * (0.2.0-ps5pcgl.39 or later: game_runtime_has_sud on the installed runtime's version). */
-static int denuvo_allowed(const GameProfile *p,const char *runtime_version)
+static int denuvo_only(const GameProfile *p)
 {
     const GameProfileDetected *x=&p->detected;
-    return p->sud==GAME_SUD_ON&&game_runtime_has_sud(runtime_version)&&p->compat==GAME_COMPAT_UNSUPPORTED&&!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat_code.code==GAME_NOTE_DENUVO&&
+    return p->compat==GAME_COMPAT_UNSUPPORTED&&!(p->overrides&GAME_OVERRIDE_COMPAT)&&p->compat_code.code==GAME_NOTE_DENUVO&&
            (x->import_flags&PE_HINT_DENUVO)&&!(x->import_flags&(PE_IMPORT_ANTICHEAT|PE_IMPORT_UBISOFT))&&x->role!=PE_ROLE_ANTICHEAT&&x->role!=PE_ROLE_THIRD_PARTY;
+}
+static int denuvo_allowed(const GameProfile *p,const char *runtime_version)
+{return p->sud==GAME_SUD_ON&&game_runtime_has_sud(runtime_version)&&denuvo_only(p);}
+/* Only Planet Coaster passed the Steam Online trial without SUD. */
+static int online_tested(uint32_t appid){return appid==493340;}
+/* A compatibility override cannot waive the safety check. A title before
+ * .46 can start Steam even after a failed SUD probe. Recheck the rendered
+ * options because online and CEG reserve four and five rows respectively. */
+static int online_sud_check(const GameProfile *p,GameLaunchReport *r,const RuntimeLaunchSpec *final)
+{
+    if(!r->online)return 0;
+    int on=p->sud==GAME_SUD_ON;
+    for(unsigned i=0;i<p->runtime.env_count&&i<GAME_PROFILE_ENV;++i)
+        if(!strncmp(p->runtime.env[i],"PW_SUD=",7))on=!strcmp(p->runtime.env[i],"PW_SUD=1");
+    int required=(p->detected.import_flags&PE_HINT_DENUVO)&&!online_tested(p->appid);
+    if(!required&&!on&&p->sud!=GAME_SUD_ON&&!(final&&env_is(final,"PW_SUD=1")))return 0;
+    if(!game_runtime_at_least(r->runtime_version,46))
+        return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_ONLINE_SUD_RUNTIME);
+    if(!on||r->online_ceg||(final&&!env_is(final,"PW_SUD=1")))
+        return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_ONLINE_SUD_REQUIRED);
+    return 0;
 }
 /* Keeps the profile's PW_HELPER / PW_HELPER_READY lines only next to PW_CHILDREN=1 and when the title would take them (otherwise
  * both go: a helper never starts without helper processes, and a malformed line would only cost a log line in the title).
@@ -1326,8 +1353,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     if(blackbox) s->graphics=RUNTIME_GFX_DXVK;
     /* Per-game recipe (A24): of the profile's start file (the player's or the detected one), every start. */
     const GameRecipe *recipe=recipe_for(appid,w->game,p->executable);unsigned took=0;
-    if(recipe&&remedy_game(p->executable)) {   /* w->runtime is empty when Epic builds its line again */
-        char buffer[PATH];if(!(caps&RUNTIME_CAP_VKD3D_ENV)||!remedy_recipe(p,w->runtime[0]?w->runtime:runtime_dir(o,buffer,sizeof(buffer)))) recipe=NULL;
+    const D3d12Game *kit=recipe?d3d12_game(p->executable):NULL;
+    if(kit) {   /* w->runtime is empty when Epic builds its line again */
+        char buffer[PATH];if(!d3d12_recipe(kit,p,w->runtime[0]?w->runtime:runtime_dir(o,buffer,sizeof(buffer)),caps)) recipe=NULL;
     }
     if(recipe&&recipe->graphics==RUNTIME_GFX_WINED3D&&!d3d_config) recipe=NULL;   /* B27 recipes need wine_d3d_config (.23) */
     if(recipe&&recipe->graphics&&!(p->overrides&GAME_OVERRIDE_GRAPHICS)){s->graphics=recipe->graphics;took|=RECIPE_GRAPHICS;}
@@ -1652,7 +1680,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      else copy_utf8(w->epic_args,sizeof(w->epic_args),p->arguments);}
     /* "Log diagnostyczny Wine" / "Własne kanały Wine" (the own list wins): [debug] winedebug, written by the generator only
      * for RUNTIME_CAP_WINE_DEBUG. The list itself never reaches the diagnostics. */
-    {const char *channels=game_profile_wine_channels(p);if(channels)copy_utf8(s->winedebug,sizeof(s->winedebug),channels);}
+    {const char *channels=game_profile_wine_channels(p);if(channels)copy_utf8(s->winedebug,sizeof(s->winedebug),channels);
+     /* Every log line costs native calls, and SUD makes those dear: DEATHLOOP asked about its process 190 times a second. */
+     else if(env_is(s,"PW_SUD=1"))copy_utf8(s->winedebug,sizeof(s->winedebug),"err+all,fixme-all");}
     /* Default pad (no player choice): the native DualSense when the runtime declares it (PC5 0004),
      * else XInput. A chosen DualSense on a runtime without it falls back to XInput with a note. */
     int dualsense=(caps&RUNTIME_CAP_DUALSENSE)!=0,mode=game_profile_input_mode(p,dualsense);
@@ -1720,9 +1750,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(written) diag_emit(DIAG_RUNTIME_STAGE,DIAG_MOUSE_WHEEL,(int)written);
         if(dropped) diag_emit(DIAG_RUNTIME_FAILED,DIAG_MOUSE_WHEEL,(int)dropped);
     }
-    /* 1.4.5 (review): a game refused as Denuvo got this far only through denuvo_allowed; it starts only when the final
-     * [debug] env really asks for SUD (PW_SUD=1 written, not the profile's own PW_SUD=0, not left out for want of a line). */
-    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!env_is(s,"PW_SUD=1"))
+    if(online_sud_check(p,r,s))return -1;
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!(r->online&&online_tested(p->appid)&&denuvo_only(p))&&!env_is(s,"PW_SUD=1"))
         return fail_note(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,p,I18N_MOD_LAUNCH_REASON_UNSUPPORTED);
     return 0;
 }
@@ -1827,11 +1856,17 @@ static int online_begin(const GameLaunchOps *o,Work *w,GameLaunchReport *r,const
         for(unsigned j=0;j<w->info.depot_count;++j)if(w->info.depots[j].depot_id==d->depot_id&&w->info.depots[j].dlc_appid)
             x->depots[i].owner=w->info.depots[j].dlc_appid;
     }
+    return 0;
+}
+/* Only after the selected executable has passed the online safety check. */
+static int online_client_install(const GameLaunchOps *o,Work *w)
+{
+    OnlineLaunch *x=&w->online;SoLaunch *l=&x->launch;
     game_launch_presence_stop();
     so_stage(l,SO_STAGE_RESERVE);
     if(o->online_reserve&&o->online_reserve(o->context,1))return SO_CONFLICT;
     so_stage(l,SO_STAGE_INSTALL);
-    rc=online_install(x,client_progress,(void *)o);
+    int rc=online_install(x,client_progress,(void *)o);
     if(o->online_reserve)o->online_reserve(o->context,0);
     return rc;
 }
@@ -1988,7 +2023,13 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     if(!p->executable[0]) return fail_note(r,GAME_LAUNCH_E_EXECUTABLE,ENOENT,p,NO_REASON);
     if(p->compat==GAME_COMPAT_UNSUPPORTED&&(p->overrides&GAME_OVERRIDE_COMPAT))
         return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_LAUNCH_REASON_USER_UNSUPPORTED);
-    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!(r->online&&p->reason==GAME_REASON_STEAMSTUB)&&!denuvo_allowed(p,r->runtime_version)) {
+    /* save_detection can merge a newer executable choice. Never approve
+     * an online start using the previous executable's PE hints. */
+    if(r->online&&(!have_image||join(w->dir,sizeof(w->dir),w->game,p->executable)||strcmp(w->dir,w->source)))
+        return fail(r,GAME_LAUNCH_E_PROFILE,EAGAIN,I18N_ONLINE_PROGRAM_CHANGED);
+    if(online_sud_check(p,r,NULL))return -1;
+    if(p->compat==GAME_COMPAT_UNSUPPORTED&&!(r->online&&p->reason==GAME_REASON_STEAMSTUB)&&
+       !(r->online&&denuvo_only(p))&&!denuvo_allowed(p,r->runtime_version)) {
         int error=p->reason==GAME_REASON_STEAMSTUB?GAME_LAUNCH_E_DRM:p->reason==GAME_REASON_NO_EXECUTABLE?GAME_LAUNCH_E_EXECUTABLE:
                   GAME_LAUNCH_E_UNSUPPORTED;
         unsigned why=w->stub.reason?steamstub_reason_key(w->stub.reason):NO_REASON,note=p->compat_code.code;
@@ -2005,6 +2046,12 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     }
     if(p->arch!=32&&p->arch!=64) return fail(r,GAME_LAUNCH_E_UNSUPPORTED,ENOTSUP,I18N_MOD_GAME_NOTE_ARCHITECTURE);
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
+#if PS5PCGL_STEAM_ONLINE
+    if(r->online){
+        if((rc=online_client_install(o,w)))return online_fail(r,rc);
+        r->online_stage=SO_STAGE_GAME;
+    }
+#endif
     /* Game language: the profile's choice or the default, English (or the game's first language) when the game lacks it
      * (DiRT Rally: "polish" without Polish files crashed after the logo; docs/research/DIRT_RALLY.md). */
     const char *language=language_apply(r,profile_wanted(o,p),languages,lang_source);
@@ -2515,17 +2562,19 @@ static int beam_settings(const Work *w,const GameRuntimeOptions *ro)
     }
     return wrote;
 }
-static void recipe_prefix(Work *w,uint32_t appid)
+static void recipe_prefix(Work *w,uint32_t appid,uint32_t caps)
 {
     const GameProfile *p=&w->profile;const GameRecipe *r=recipe_for(appid,w->game,p->executable);unsigned took=0;
-    if(!r) return;
-    const RemedyGame *remedy=remedy_game(p->executable);
-    if(remedy) {
-        int on=remedy_recipe(p,w->runtime),rc=on?remedy_settings(remedy,w->prefix):0;
+    const D3d12Game *kit=r?d3d12_game(p->executable):NULL;
+    /* Also take our core back if the player changes the start file. */
+    char marker[PATH];
+    if(kit||(!join(marker,sizeof(marker),w->prefix,"drive_c/windows/" REMEDY_MARKER)&&!access(marker,F_OK))) {
+        int on=kit&&d3d12_recipe(kit,p,w->runtime,caps),rc=on&&kit->renderer?remedy_settings(kit,w->prefix):0;
         if(rc>0) took|=RECIPE_FILE; else if(rc<0) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,errno);
-        char version[32];rc=remedy_core(w->runtime,w->tmpl,w->prefix,runtime_prefix_thin(w->prefix,version)==1,on);
+        char version[32];rc=d3d12_core(w->runtime,w->tmpl,w->prefix,runtime_prefix_thin(w->prefix,version)==1,on?kit:NULL);
         if(rc==1) took|=RECIPE_FILE; else if(rc) diag_emit(DIAG_RUNTIME_FAILED,DIAG_RECIPE,rc==2?EEXIST:errno);
     }
+    if(!r) return;
     char rel[PATH],dir[PATH];folder_of(p->executable,rel,sizeof(rel));
     if(join(dir,sizeof(dir),w->game,rel[0]?rel:".")) return;
     if(r->windows) {
@@ -2644,7 +2693,7 @@ static void prefix_registries(Work *w,uint32_t caps,const char *language){
      if(rc>=0) diag_emit(DIAG_RUNTIME_STAGE,DIAG_PROCESSORS,rc);
      else if(error!=ENOENT&&error!=EINVAL) diag_emit(DIAG_RUNTIME_FAILED,DIAG_PROCESSORS,error);}
     {const char *exe=w->profile.unwrapped[0]?w->profile.unwrapped:w->profile.executable;
-     if(exe[0]){udk_eula(w,exe);fixes_prefix(w);recipe_prefix(w,w->profile.appid);}}
+     if(exe[0]){udk_eula(w,exe);fixes_prefix(w);recipe_prefix(w,w->profile.appid,caps);}}
     /* The Registry section of the game's installscript.vdf, which Steam applies at the first start (Fallout: New Vegas). */
     char win[PATH];size_t k=0;win[k++]='Z';win[k++]=':';
     for(const char *c=w->game;*c&&k+1<sizeof(win);++c) win[k++]=*c=='/'?'\\':*c;

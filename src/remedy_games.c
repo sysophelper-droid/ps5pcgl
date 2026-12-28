@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Module(launch): CONTROL Resonant and Alan Wake 2: first settings and their own d3d12core.dll | CONTROL Resonant i Alan Wake 2: pierwsze ustawienia i własny d3d12core.dll */
+/* Module(launch): Per-game D3D12 cores and Northlight first settings | Osobne rdzenie D3D12 gier i pierwsze ustawienia Northlight */
 #include "remedy_games.h"
 #include "app_paths.h"
 #include "memory_budget.h"
@@ -136,22 +136,23 @@ static const char alan_renderer[]=
     "\t\"m_eLODDetail\": 1,\n"
     "\t\"m_eTargetFrameRate\": 60\n"
     "}";
-const RemedyGame remedy_games[2]={
-    {"CONTROLResonant.exe",REMEDY_APPDATA "CONTROLResonant",control_renderer},
-    {"AlanWake2.exe",REMEDY_APPDATA "AlanWake2",alan_renderer},
+static const D3d12Game games[]={
+    {"CONTROLResonant.exe",REMEDY_CORE,REMEDY_DRIVER,REMEDY_APPDATA "CONTROLResonant",control_renderer},
+    {"AlanWake2.exe",REMEDY_CORE,REMEDY_DRIVER,REMEDY_APPDATA "AlanWake2",alan_renderer},
+    {"Deathloop.exe",DEATHLOOP_CORE,DEATHLOOP_DRIVER,NULL,NULL},
 };
-const RemedyGame *remedy_game(const char *exe)
+const D3d12Game *d3d12_game(const char *exe)
 {
     if(!exe) return NULL;
     for(const char *c=exe;*c;++c) if(*c=='/'||*c=='\\') exe=c+1;
-    for(size_t i=0;i<sizeof(remedy_games)/sizeof(remedy_games[0]);++i) if(!strcasecmp(exe,remedy_games[i].program)) return &remedy_games[i];
+    for(size_t i=0;i<sizeof(games)/sizeof(games[0]);++i) if(!strcasecmp(exe,games[i].program)) return &games[i];
     return NULL;
 }
 static int path_of(char out[PATH],const char *dir,const char *name)
 {int n=snprintf(out,PATH,"%s/%s",dir,name);return n<0||n>=PATH?(errno=ENAMETOOLONG,-1):0;}
-int remedy_ready(const char *rt)
+int d3d12_ready(const D3d12Game *g,const char *rt)
 {
-    static const char *const files[]={REMEDY_CORE,REMEDY_DRIVER};char path[PATH];struct stat st;
+    const char *files[]={g->core,g->driver};char path[PATH];struct stat st;
     if(!rt||rt[0]!='/') return 0;
     for(unsigned i=0;i<2;++i) if(path_of(path,rt,files[i])||lstat(path,&st)||!S_ISREG(st.st_mode)||st.st_size<=0) return 0;
     return 1;
@@ -164,7 +165,7 @@ static int entry_ci(const char *dir,const char *name)
     while(!found&&(e=readdir(d))) found=!strcasecmp(e->d_name,name);
     closedir(d);return found;
 }
-int remedy_settings(const RemedyGame *g,const char *prefix)
+int remedy_settings(const D3d12Game *g,const char *prefix)
 {
     char dir[PATH],path[PATH];
     if(path_of(dir,prefix,g->settings)||path_of(path,dir,"renderer.ini")) return -1;
@@ -180,19 +181,19 @@ static int file_hash(const char *path,char hex[65],char **data,size_t *size)
     if(data){*data=b;*size=n;}else memory_free(b);
     return 0;
 }
-int remedy_core(const char *rt,const char *tmpl,const char *prefix,int thin,int want)
+int d3d12_core(const char *rt,const char *tmpl,const char *prefix,int thin,const D3d12Game *game)
 {
     char dir[PATH],path[PATH],from[PATH],mark[PATH],ours[65]="",have[65]="",base[65]="",next[65],*data=NULL;size_t size=0;
     if(path_of(dir,prefix,"drive_c/windows/system32")||path_of(path,dir,CORE)||path_of(mark,prefix,"drive_c/windows/" REMEDY_MARKER)) return -1;
     {char *m=NULL;size_t n=0;int rc=runtime_read_file(mark,256,&m,&n);if(rc<0) return -1;
      if(!rc&&n>=64){memcpy(ours,m,64);ours[64]=0;}
-     memory_free(m);if(!want&&rc) return 0;}   /* no marker: nothing of ours to take back */
+     memory_free(m);if(!game&&rc) return 0;}   /* no marker: nothing of ours to take back */
     int there=file_hash(path,have,NULL,NULL);
     if(there<0) return errno==EFBIG||errno==EINVAL||errno==ELOOP?2:-1;
     if(there&&entry_ci(dir,CORE)) return 2;
     if(path_of(from,tmpl,"drive_c/windows/system32/" CORE)) return -1;
     int mine=!there&&ours[0]&&!strcmp(have,ours);
-    if(!want) {
+    if(!game) {
         if(mine&&thin){if(unlink(path)) return -1;}
         else if(mine) {
             if(file_hash(from,next,&data,&size)){if(!errno)errno=ENOENT;return -1;}
@@ -202,9 +203,9 @@ int remedy_core(const char *rt,const char *tmpl,const char *prefix,int thin,int 
     }
     if(!there&&!mine&&(file_hash(from,base,NULL,NULL)||strcmp(have,base))) {
         /* A copy put there by hand is the runtime's file all the same. */
-        if(path_of(from,rt,REMEDY_CORE)||file_hash(from,next,NULL,NULL)||strcmp(have,next)) return 2;
+        if(path_of(from,rt,game->core)||file_hash(from,next,NULL,NULL)||strcmp(have,next)) return 2;
     }
-    if(path_of(from,rt,REMEDY_CORE)) return -1;
+    if(path_of(from,rt,game->core)) return -1;
     if(file_hash(from,next,&data,&size)){if(!errno)errno=ENOENT;return -1;}
     int same=!there&&!strcmp(have,next),rc=0;
     /* The file first: a start that stops before the marker leaves the runtime's own file, known by its contents. */

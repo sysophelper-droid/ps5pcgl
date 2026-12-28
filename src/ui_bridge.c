@@ -2706,7 +2706,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
         b->returned=1;l->online_failure=report.online_failure;
-        if(l->online_failure<=1&&report.online_start_stage>=SO_STAGE_TITLE&&report.online_start_stage<=SO_STAGE_PATH)
+        if(l->online_failure<=1&&report.online_start_stage>=SO_STAGE_TITLE&&report.online_start_stage<=SO_STAGE_SUD)
             m->last_launch_codes.online_stage=l->online_stage=report.online_start_stage;
         else if(l->online_failure&&l->online_failure<=14)
             m->last_launch_codes.online_stage=l->online_stage=(uint8_t)(SO_STAGE_HOST+l->online_failure-1);

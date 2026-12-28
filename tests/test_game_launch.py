@@ -403,6 +403,57 @@ class GameLaunchTests(unittest.TestCase):
         text = (self.work / 'prospero/profiles/local-5.profile').read_text()
         return text, [l[6:] for l in text.splitlines() if l.startswith('env = ')]
 
+    def deathloop_kit(self):
+        rt = self.runtime(caps=('return','exit','vkd3d','vkd3d_env','game_locale'),version='0.2.0-ps5pcgl.46',
+                          template_extra={'drive_c/windows/system32/d3d12core.dll':b'stock'})
+        core,driver = rt/'deathloop/d3d12core.dll',rt/'win/wine/lib/wine/x86_64-unix/libvulkan-deathloop.prx'
+        for file in (core,driver):
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(b'trial')
+        return core,driver
+
+    def test_deathloop_epic_profile_rebuilt_with_stats(self):
+        self.deathloop_kit()
+        game=self.epic_game()
+        exe='Bin/Deathloop.exe'
+        (game/exe).write_bytes(self.exes[('denuvo',APPID)])
+        self.assertEqual(self.h('epicrecord',game,exe,'Content/data.pak',appid=EPIC_ID,launch_exe=exe)['rc'],0)
+        self.assertEqual(self.h('override',appid=EPIC_ID,sud=1,env_a='PW_SYSCALL_STATS=1',env_b='PW_SUD_FAST=7')['rc'],0)
+        result=self.epic_launch('start')
+        self.assertEqual((result['start']['rc'],result['ownership_calls']),(0,1))
+        profile=(self.work/'prospero/profiles/epic-7.profile').read_text()
+        self.assertEqual(set(self.env_lines(profile)),{'PW_SYSCALL_STATS=1','PW_SUD_FAST=7','PW_SUD=1',
+                                                        'VKD3D_DEATHLOOP_TIER2=1','PW_VK_DRIVER=deathloop'})
+        self.assertEqual((self.work/'prospero/prefixes/epic-7/drive_c/windows/system32/d3d12core.dll').read_bytes(),b'trial')
+
+    def test_deathloop_recipe_scope_and_rollback(self):
+        for exe in ('Deathloop.exe','DEATHLOOP.EXE','DeathloopLauncher.exe','xDeathloop.exe'):
+            with self.subTest(exe=exe):
+                self.fresh()
+                core,driver=self.deathloop_kit()
+                self.local_dir=self.local_game(exe=exe)
+                target=self.work/'prospero/prefixes/local-5/drive_c/windows/system32/d3d12core.dll'
+                want={'PW_VK_DRIVER=deathloop','VKD3D_DEATHLOOP_TIER2=1'}
+                def check(on):
+                    env=set(self.remedy_prepare(exe)[1])
+                    self.assertEqual(env&want,want if on else set())
+                    self.assertEqual(target.read_bytes(),b'trial' if on else b'stock')
+                check(exe.lower()=='deathloop.exe')
+                if exe.lower()!='deathloop.exe':continue
+                driver.unlink()
+                check(False)
+                driver.write_bytes(b'driver')
+                check(True)
+                for line in ('PW_GAME_FIXES=0','VKD3D_DEATHLOOP_TIER2=0'):
+                    self.assertEqual(self.h('override',appid=LOCAL_ID,env_a=line)['rc'],0)
+                    check(False)
+                self.assertEqual(self.h('override',appid=LOCAL_ID,env_a='PW_GAME_FIXES=1',graphics=1)['rc'],0)
+                check(False)
+                target.write_bytes(b'custom')
+                self.assertEqual(self.h('override',appid=LOCAL_ID,graphics=4)['rc'],0)
+                self.remedy_prepare(exe)
+                self.assertEqual(target.read_bytes(),b'custom')
+
     def test_remedy_games_first_start(self):
         windows = self.work / 'prospero/prefixes/local-5/drive_c/windows'
         for exe, (folder, render, own) in self.REMEDY.items():

@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 04:00:00 +0100
+Subject: [PATCH] title: keep only fixed Steam child event categories
+
+Classify loader and Wine prefixes without copying any part of the input.
+---
+diff --git a/native/pw_online.c b/native/pw_online.c
+--- a/native/pw_online.c
++++ b/native/pw_online.c
+@@ -171,17 +171,28 @@
+ static int trace;
+ void pw_online_trace(int on){__atomic_store_n(&trace,!!on,__ATOMIC_RELEASE);}
+ static int starts(const char *text,const char *prefix){return !strncmp(text,prefix,strlen(prefix));}
++/* Only the category crosses the private log boundary. Even a perfectly
++ * formed prefix can be followed by arbitrary client output. */
+ int pw_online_trace_line(const char *line)
+ {
+     if(!line||!__atomic_load_n(&trace,__ATOMIC_ACQUIRE))return 0;
+-    if(starts(line,"PW_CHILDREN "))return 1;
++    if(starts(line,"PW_CHILDREN started pid="))return 1;
++    if(starts(line,"PW_CHILDREN ended pid="))return 2;
+     if(!starts(line,"PW_CHILD "))return 0;
+-    const char *text=strstr(line,": ");
+-    if(!text)return 0;
+-    text+=2;
+-    if(starts(text,"pw_child ")||starts(text,"wine: "))return 1;
+-    /* "0024:err:module:..." */
+-    size_t n=strspn(text,"0123456789abcdef");
+-    return n>=4&&n<=8&&(starts(text+n,":err:module:")||starts(text+n,":err:process:")||
+-                        starts(text+n,":err:seh:")||starts(text+n,":err:virtual:"));
++    const char *text=line+9;
++    size_t n=strspn(text,"0123456789");
++    if(!n||n>10||!starts(text+n,": "))return 0;
++    text+=n+2;
++    if(starts(text,"pw_child ")&&strspn(text+9,"0123456789abcdef")==8){
++        if(starts(text+17,": at "))return 3;
++        if(starts(text+17,": exit status "))return 4;
++    }
++    if(starts(text,"wine: Unhandled page fault"))return 5;
++    n=strspn(text,"0123456789abcdef");
++    if(n<4||n>8)return 0;
++    if(starts(text+n,":err:module:"))return 6;
++    if(starts(text+n,":err:process:"))return 7;
++    if(starts(text+n,":err:seh:"))return 8;
++    if(starts(text+n,":err:virtual:"))return 9;
++    return 0;
+ }
+diff --git a/native/pw_online.h b/native/pw_online.h
+--- a/native/pw_online.h
++++ b/native/pw_online.h
+@@ -23,9 +23,7 @@
+ int pw_online_error(PwOnline *state);
+ void pw_online_poll(PwOnline *state,uint64_t now_ms,int both,int (*notify)(const char *));
+ void pw_online_end(PwOnline *state);
+-/* While the helper starts: which of its output lines may enter the private log.
+- * Only the loader's own numbered records and Wine's loading errors, never what
+- * the Valve client or a game prints. */
++/* While the helper starts: category 1..9 or zero. Never log the input. */
+ void pw_online_trace(int on);
+ int pw_online_trace_line(const char *line);
+ #endif
+diff --git a/native/pw_children_ps5.c b/native/pw_children_ps5.c
+--- a/native/pw_children_ps5.c
++++ b/native/pw_children_ps5.c
+@@ -244,7 +244,8 @@
+ static void log_op(void *ctx, const char *line)
+ {
+     (void)ctx;
+-    if (pw_online_trace_line(line)) { PS5LOG_LOG("PW_ONLINE child %s", line); return; }
++    int code = pw_online_trace_line(line);
++    if (code) { PS5LOG_LOG("PW_ONLINE child=%d", code); return; }
+     PS5LOG_LOG("%s", line);
+ }
+ 
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -305,7 +305,7 @@
+            !strcmp(format, "PW_ONLINE helper=%d") ||
+            !strcmp(format, "PW_ONLINE wait=%d ms=%u") ||
+            !strcmp(format, "PW_ONLINE status=%d stage=%d") ||
+-           !strcmp(format, "PW_ONLINE child %s") ||   /* pw_online_trace_line chose it */
++           !strcmp(format, "PW_ONLINE child=%d") ||
+            !strcmp(format, "PW_ONLINE game=1") ||
+            !strcmp(format, "PW_ONLINE end=%d") ||
+            !strcmp(format, "PW_WINE64 session_end reason=%s") ||

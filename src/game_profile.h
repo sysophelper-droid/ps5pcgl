@@ -126,7 +126,7 @@ enum {GAME_FPS_LIMIT_GLOBAL=0,GAME_FPS_LIMIT_OFF=1,GAME_FPS_LIMIT_30=2,GAME_FPS_
 static inline unsigned game_fps_limit_value(unsigned limit){return limit==GAME_FPS_LIMIT_30?30u:limit==GAME_FPS_LIMIT_40?40u:limit==GAME_FPS_LIMIT_60?60u:0u;}
 /* "Denuvo: bezpośrednie wywołania" (1.4.5, file <stem>.d.bin, docs/DENUVO.md): ON = [debug] env PW_SUD=1 - runtime .39's Wine 1290 turns
  * kstuff-ng's Syscall User Dispatch on for the game when the kernel has it (else the game runs as before; Wine logs why), and a
- * game detected as Denuvo (PE_HINT_DENUVO) is no longer refused at launch. OFF (default) = no line, Denuvo games refused as before. */
+ * game detected as Denuvo (PE_HINT_DENUVO) is no longer refused at launch. Steam Online has its own check before launch (docs/RUNTIME_46.md). */
 enum {GAME_SUD_OFF=0,GAME_SUD_ON=1};
 /* "Rdzenie CPU" (1.4.5, same file): AUTO = every processor of the title, 4/6/8 = [debug] env PW_CPU_CORES=N (Wine 1292: the processor
  * count and affinity masks the game sees, never above what the title has). game_cpu_cores_value: N, 0 for AUTO. */
@@ -135,12 +135,13 @@ static inline unsigned game_cpu_cores_value(unsigned c){return c==GAME_CPU_CORES
 /* 1 for a runtime whose Wine handles PW_SUD (Wine 1290): "0.2.0-ps5pcgl.N" with N >= 39 (1-6 digits, nothing after). The capability
  * word is full, so the version decides; any other name (ps5steam.N, unknown, NULL) is 0 - a Denuvo game stays refused there. */
 #define GAME_SUD_RUNTIME_MIN 39u
-static inline int game_runtime_has_sud(const char *version){
+static inline int game_runtime_at_least(const char *version,unsigned minimum){
  static const char prefix[]="0.2.0-ps5pcgl.";unsigned long n=0;size_t i=0,k=sizeof(prefix)-1;
  if(!version||strncmp(version,prefix,k))return 0;
  for(;version[k+i]>='0'&&version[k+i]<='9';++i){if(i>=6)return 0;n=n*10u+(unsigned)(version[k+i]-'0');}
- return i>0&&!version[k+i]&&n>=GAME_SUD_RUNTIME_MIN;
+ return i>0&&!version[k+i]&&n>=minimum;
 }
+static inline int game_runtime_has_sud(const char *version){return game_runtime_at_least(version,GAME_SUD_RUNTIME_MIN);}
 /* DirectDraw (ddraw.dll): GAME = whatever the game ships or Wine's default load order,
  * WINE = Wine's builtin forced (prospero-win dll_overrides "ddraw=b"). Player's choice only. */
 enum {GAME_DDRAW_GAME=0,GAME_DDRAW_WINE=1};

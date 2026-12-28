@@ -237,14 +237,27 @@ static int create_id(int d,const char *name,const char *value,size_t n)
     if(close(fd)||bad){so_remove(d,name);return SO_IO;}
     return 0;
 }
-/* The number a shipped steam_appid.txt starts with, read as Steam reads it.
- * 0: empty or no number. The game then has the ID from its environment. */
-static uint64_t shipped_id(const char *s,size_t n)
+/* Scan until the first number ends, even across short reads. An
+ * ambiguous prefix at the 64 KiB limit cannot authorize a launch. */
+static int shipped_id(int fd,uint32_t app)
 {
-    size_t i=0;uint64_t id=0;
-    while(i<n&&(s[i]==' '||(s[i]>='\t'&&s[i]<='\r')))++i;
-    for(;i<n&&s[i]>='0'&&s[i]<='9';++i)id=id*10+(unsigned)(s[i]-'0'); /* at most 31 digits: wraps, no match */
-    return id;
+    char buf[256];uint32_t id=0;int digits=0;
+    for(size_t left=65536;left;){
+        ssize_t got=read(fd,buf,left<sizeof(buf)?left:sizeof(buf));
+        if(got<0){if(errno==EINTR)continue;return SO_IO;}
+        if(!got)break;
+        left-=(size_t)got;
+        for(ssize_t i=0;i<got;++i){
+            unsigned char c=buf[i];
+            if(!digits&&(c==' '||(c>='\t'&&c<='\r')))continue;
+            if(c<'0'||c>'9')return id&&id!=app?SO_CONFLICT:0;
+            digits=1;
+            if(id>(UINT32_MAX-(c-'0'))/10)return SO_CONFLICT;
+            id=id*10+(c-'0');
+        }
+        if(!left)return SO_CONFLICT;
+    }
+    return id&&id!=app?SO_CONFLICT:0;
 }
 /* SteamAPI_Init checks the working directory. Some launchers change it to
  * the directory of the loaded Steam API. Never replace a shipped file.
@@ -266,14 +279,10 @@ static int appid_at(int root,const char *path,int file,uint32_t app,int required
     if(m>=0)close(m);
     int fd=so_file(d,name);
     if(fd>=0){
-        ssize_t got=read(fd,buf,sizeof(buf));close(fd);
-        int same=got==n&&!memcmp(value,buf,n);
-        if(clear&&ours&&same)rc=so_remove(d,name);
-        else if(!clear){
-            uint64_t id=got<0?0:shipped_id(buf,(size_t)got);
-            if(got<0)rc=SO_IO;
-            else if(id&&id!=app&&required)rc=SO_CONFLICT;
-        }
+        if(!clear&&required)rc=shipped_id(fd,app);
+        int same=clear&&ours&&read(fd,buf,sizeof(buf))==n&&!memcmp(value,buf,n);
+        close(fd);
+        if(same)rc=so_remove(d,name);
     }else if(errno!=ENOENT)rc=SO_CONFLICT;
     else if(!clear){
         if(m>=0&&!ours)rc=SO_CONFLICT;

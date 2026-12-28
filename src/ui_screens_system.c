@@ -2032,13 +2032,13 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     if (result) {
         int launcher_exit = adjusted && l->outcome == UI_OUTCOME_CLEAN;
         const char *outcome = launcher_exit ? i18n_text(I18N_RELAUNCH_LAUNCHER_EXIT) : ui_launch_outcome_text(l->outcome);
-        if(l->online_stage>=SO_STAGE_TITLE&&l->online_stage<=SO_STAGE_PATH){
+        if(l->online_stage>=SO_STAGE_TITLE&&l->online_stage<=SO_STAGE_SUD){
             static const unsigned reasons[]={
                 I18N_ONLINE_TITLE_STOPPED,I18N_ONLINE_CHANNEL_FAILED,I18N_ONLINE_REQUEST_FAILED,
                 I18N_ONLINE_WAIT_FAILED,I18N_ONLINE_READY_STOPPED,I18N_ONLINE_WAIT_TIMEOUT,
                 I18N_ONLINE_HELPER_EXITED,I18N_ONLINE_LOADER_FAILED,I18N_ONLINE_PROGRAM_MISSING,
-                I18N_ONLINE_ENV_FAILED,I18N_ONLINE_SERVER_FAILED,I18N_ONLINE_BAD_RESPONSE,I18N_ONLINE_BAD_PATH};
-            _Static_assert(sizeof(reasons)/sizeof(reasons[0])==SO_STAGE_PATH-SO_STAGE_TITLE+1,"online startup keys");
+                I18N_ONLINE_ENV_FAILED,I18N_ONLINE_SERVER_FAILED,I18N_ONLINE_BAD_RESPONSE,I18N_ONLINE_BAD_PATH,I18N_ONLINE_SUD_OFF};
+            _Static_assert(sizeof(reasons)/sizeof(reasons[0])==SO_STAGE_SUD-SO_STAGE_TITLE+1,"online startup keys");
             outcome=i18n_text(reasons[l->online_stage-SO_STAGE_TITLE]);
         }else if(l->online_failure){
             unsigned stage=l->online_failure-1;

@@ -215,6 +215,15 @@ class RuntimeLaunchTests(unittest.TestCase):
         self.assertEqual(self.classify(game+rec(8,'PW_ONLINE end=1')+rec(9,'PW_WINE64 session_end reason=wine-exit'))['name'],'no-frame')
         self.assertEqual(self.classify(report()+rec(1,'STDOUT PW_ONLINE begin=1')+fault)['name'],'crash')
 
+    def test_online_sud_refusal_precedes_steam(self):
+        start = report()+rec(1,'PW_ONLINE begin=1')
+        r = self.classify(start+rec(2,'PW_ONLINE sud=0'))
+        self.assertEqual((r['name'],r['online_failure'],r['online_start_stage']), ('start-failed',0,233))
+        for bad in ['sud=00','sud=1','sud=0 more','sud=2']:
+            self.assertEqual(self.classify(start+rec(2,'PW_ONLINE '+bad))['online_start_stage'],0)
+        for before in [report(),start+rec(2,'PW_ONLINE game=1'),start+rec(2,'PW_ONLINE request=1')]:
+            self.assertEqual(self.classify(before+rec(3,'PW_ONLINE sud=0'))['online_start_stage'],0)
+
     def test_online_helper_status_and_host_codes_do_not_collide(self):
         start = report()+rec(1,'PW_ONLINE begin=1')
         for status,stage in [(3,225),(4,228),(5,230),(6,229),(7,227),(8,232),(9,226)]:

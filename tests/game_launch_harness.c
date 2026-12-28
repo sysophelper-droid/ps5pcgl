@@ -145,6 +145,7 @@ typedef struct {
     unsigned installed_count, listdlc_count;
     int listdlc_fail, listdlc_calls;
     int locate, owns, owns_stub, appinfo, dlc_owned, cancel_stage, progress_calls, prefix_progress;
+    const char *land_exe;
     int land_graphics, land_ddraw, land_deadzone, landed;   /* an editor save landing during the launch */
     uint64_t steamid, last_done, last_total;
     const char *game, *exe, *args, *name, *langdepots, *applangs;
@@ -317,6 +318,12 @@ static void f_progress(void *c, int stage, uint64_t done, uint64_t total)
 {
     (void)c;
     ++fake.progress_calls;
+    if (stage == GAME_LAUNCH_STAGE_DRM && fake.land_exe && !fake.landed) {
+        GameProfile *p = memory_calloc(1, sizeof(*p));
+        if (p && profile_read(fake.appid, p) >= 0 && !game_profile_set_executable(p, fake.land_exe, 64))
+            fake.landed = profile_write(p) ? -1 : 1;
+        memory_free(p);
+    }
     if (stage == GAME_LAUNCH_STAGE_PREFIX && total) { ++fake.prefix_progress; fake.last_done = done; fake.last_total = total; }
     if (fake.cancel_stage && stage == fake.cancel_stage && fake.cancel) atomic_store(fake.cancel, 1);
 }
@@ -630,6 +637,7 @@ int main(int argc, char **argv)
     fake.dlc = (uint32_t)num(argc, argv, "dlc", 0);
     fake.dlc_owned = (int)num(argc, argv, "dlc_owned", 1);
     fake.cancel_stage = (int)num(argc, argv, "cancel_stage", 0);
+    fake.land_exe = opt(argc, argv, "land_exe", NULL);
     fake.land_graphics = (int)num(argc, argv, "land_graphics", -1);
     fake.land_ddraw = (int)num(argc, argv, "land_ddraw", -1);
     fake.land_deadzone = (int)num(argc, argv, "land_deadzone", -1);

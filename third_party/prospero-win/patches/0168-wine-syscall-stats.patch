@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 04:00:00 +0100
+Subject: [PATCH] title: poll Wine 1311 once per second during loading and play
+
+Opt in with PW_SYSCALL_STATS=1. Use only a fixed numeric record.
+---
+diff --git a/wine/patches/1311-ntdll-ps5-syscall-stats.patch b/wine/patches/1311-ntdll-ps5-syscall-stats.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1311-ntdll-ps5-syscall-stats.patch
+@@ -0,0 +1,183 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 04:00:00 +0100
++Subject: [PATCH] ntdll: PS5: count NT dispatches, requests and pipe fallbacks.
++
++PW_SYSCALL_STATS=1 only. The title samples counters without asking a
++busy thread to take a signal. Fixed-size storage, bounded probes and
++explicit loss metrics. Count before a blocking operation. No arguments,
++addresses, names or pointers enter the report.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -110,6 +110,14 @@
++ #ifdef __PROSPERO__
++ #include "wine/ps5_sud_fast.h"
++ unsigned int ps5_sud_fast;
+++#include "ps5_call_stats.h"
+++
+++/* Entered from the common dispatcher, after restoring the host FS. */
+++__attribute__((visibility("hidden"))) int ps5_stats_enabled;
+++__attribute__((visibility("hidden"))) void ps5_stats_nt( unsigned int id )
+++{
+++    ps5_count_call( get_thread_data()->tid, id & 0x3fff );
+++}
++ #endif
++ sigset_t server_block_set;  /* signals to block during server calls */
++ static int fd_socket = -1;  /* socket to exchange file descriptors with the server */
++@@ -778,6 +786,9 @@
++     ULONGLONG start = ps5_slow_log() ? ps5_now_us() : 0;
++ 
++ #ifdef WINE_INPROCESS_SERVER
+++#ifdef __PROSPERO__
+++    if (ps5_stats_enabled) ps5_count_request( data->tid, req->u.req.request_header.req, 0 );
+++#endif
++     if (call_server_direct && data->tid)
++     {
++         switch (call_server_direct( data->tid, inprocess_teb(), req ))
++@@ -792,6 +803,9 @@
++             abort_thread( 0 );  /* the server killed this thread */
++         }
++     }
+++#endif
+++#ifdef __PROSPERO__
+++    if (ps5_stats_enabled) ps5_count_request( data->tid, req->u.req.request_header.req, 1 );
++ #endif
++     if ((ret = send_request( data->request_fd, req ))) return ret;
++     ret = wait_reply( data->reply_fd, req );
++@@ -2489,6 +2503,10 @@
++ 
++ #ifdef __PROSPERO__
++     ps5_sud_fast = ps5_fast_options();
+++    {
+++        const char *stats = getenv( "PW_SYSCALL_STATS" );
+++        ps5_stats_enabled = stats && !strcmp( stats, "1" );
+++    }
++ #endif
++     server_pid = -1;
++     if (env_socket)
++diff --git a/dlls/ntdll/unix/ps5_call_stats.h b/dlls/ntdll/unix/ps5_call_stats.h
++new file mode 100644
++--- /dev/null
+++++ b/dlls/ntdll/unix/ps5_call_stats.h
++@@ -0,0 +1,90 @@
+++/* SPDX-License-Identifier: LGPL-2.1-or-later */
+++/* One producer per Wine thread, one reader on the title loop. Never borrow
+++ * thread storage: a thread can exit before the next poll. No signal,
+++ * timestamp, allocation, waiting or printing on a counted call. */
+++enum { PS5_STATS_NT = 0x4000, PS5_STATS_CODES = PS5_STATS_NT + 2 * REQ_NB_REQUESTS,
+++       PS5_STATS_SLOTS = 65536, PS5_STATS_THREADS = 4096 };
+++typedef unsigned long long ps5_count_t;
+++struct ps5_stat_cell { ps5_count_t key, count; };
+++struct ps5_stat_sum { ps5_count_t count, high; unsigned int tid; };
+++struct ps5_stat_thread { unsigned int tid; ps5_count_t calls[3]; };
+++static struct ps5_stat_cell ps5_calls[PS5_STATS_SLOTS];
+++static ps5_count_t ps5_lost;
+++
+++static void ps5_count_call( unsigned int tid, unsigned int code )
+++{
+++    ps5_count_t key = ((ps5_count_t)tid << 32) | (code + 1);
+++    unsigned int at = ((tid * 2654435761u) ^ (code * 2246822519u)) >> 16;
+++    unsigned int i;
+++
+++    for (i = 0; i < 32; ++i)
+++    {
+++        struct ps5_stat_cell *cell = ps5_calls + ((at + i) % PS5_STATS_SLOTS);
+++        ps5_count_t old = __atomic_load_n( &cell->key, __ATOMIC_RELAXED );
+++        if (old == key || (!old && (__atomic_compare_exchange_n( &cell->key, &old, key, 0,
+++                                  __ATOMIC_RELAXED, __ATOMIC_RELAXED ) || old == key)))
+++        {
+++            __atomic_fetch_add( &cell->count, 1, __ATOMIC_RELAXED );
+++            return;
+++        }
+++    }
+++    __atomic_fetch_add( &ps5_lost, 1, __ATOMIC_RELAXED );
+++}
+++
+++static void ps5_count_request( unsigned int tid, unsigned int req, unsigned int pipe )
+++{
+++    if (req < REQ_NB_REQUESTS) ps5_count_call( tid, PS5_STATS_NT + pipe * REQ_NB_REQUESTS + req );
+++}
+++
+++static void ps5_stat_add( struct ps5_stat_sum *sum, unsigned int tid, ps5_count_t n )
+++{
+++    sum->count += n;
+++    if (n > sum->high) { sum->high = n; sum->tid = tid; }
+++}
+++
+++typedef void (*ps5_stat_sink)( unsigned int, unsigned int, ps5_count_t, unsigned int, ps5_count_t );
+++
+++/* Keys are permanent. Exchanges only reset counts, so a racing increment
+++ * belongs to this interval or the next. Report lost samples explicitly. */
+++DECLSPEC_EXPORT void __wine_ps5_stats_poll( ps5_stat_sink sink )
+++{
+++    static struct ps5_stat_sum sums[PS5_STATS_CODES];
+++    static struct ps5_stat_thread threads[PS5_STATS_THREADS];
+++    struct ps5_stat_sum totals[3] = {0};
+++    unsigned int i, j;
+++    ps5_count_t overflow = 0;
+++
+++    memset( threads, 0, sizeof(threads) );
+++    for (i = 0; i < PS5_STATS_SLOTS; ++i)
+++    {
+++        struct ps5_stat_cell *cell = ps5_calls + i;
+++        ps5_count_t key = __atomic_load_n( &cell->key, __ATOMIC_RELAXED ), n;
+++        unsigned int tid = key >> 32, code = (unsigned int)key - 1;
+++        unsigned int kind = code < PS5_STATS_NT ? 0 : 1 + (code - PS5_STATS_NT) / REQ_NB_REQUESTS;
+++        if (!key || !__atomic_load_n( &cell->count, __ATOMIC_RELAXED )) continue;
+++        n = __atomic_exchange_n( &cell->count, 0, __ATOMIC_RELAXED );
+++        ps5_stat_add( &sums[code], tid, n );
+++        for (j = 0; j < PS5_STATS_THREADS; ++j)
+++        {
+++            struct ps5_stat_thread *t = threads + ((tid / 4 + j) % PS5_STATS_THREADS);
+++            if (t->tid != tid && (t->calls[0] || t->calls[1] || t->calls[2])) continue;
+++            t->tid = tid;
+++            t->calls[kind] += n;
+++            break;
+++        }
+++        if (j == PS5_STATS_THREADS) { overflow += n; totals[kind].count += n; }
+++    }
+++    for (i = 0; i < PS5_STATS_THREADS; ++i)
+++        for (j = 0; j < 3; ++j) ps5_stat_add( &totals[j], threads[i].tid, threads[i].calls[j] );
+++    for (j = 0; j < 3; ++j) sink( j, 65535, totals[j].count, totals[j].tid, totals[j].high );
+++    sink( 3, 0, __atomic_exchange_n( &ps5_lost, 0, __ATOMIC_RELAXED ), 0, overflow );
+++    for (i = 0; i < PS5_STATS_CODES; ++i)
+++    {
+++        struct ps5_stat_sum *s = &sums[i];
+++        if (!s->count) continue;
+++        if (i < PS5_STATS_NT) sink( 0, i, s->count, s->tid, s->high );
+++        else sink( 1 + (i - PS5_STATS_NT) / REQ_NB_REQUESTS, (i - PS5_STATS_NT) % REQ_NB_REQUESTS,
+++                   s->count, s->tid, s->high );
+++        memset( s, 0, sizeof(*s) );
+++    }
+++}
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -6922,6 +6922,24 @@
++                    "leaq -0x98(%rbp),%rcx\n"
++ #endif
++                    "ldmxcsr 0x33c(%r13)\n\t"       /* amd64_thread_data()->mxcsr */
+++#ifdef __PROSPERO__
+++                   /* Kernel stack, host FS, xstate saved. Keep all live args
+++                    * and frame pointer across a SysV call. %rdx is in frame. */
+++                   "cmpl $0,ps5_stats_enabled(%rip)\n\t"
+++                   "je 8f\n\t"
+++                   "pushq %rcx\n\t"
+++                   "pushq %r10\n\t"
+++                   "pushq %r8\n\t"
+++                   "pushq %r9\n\t"
+++                   "movl 0xb0(%rcx),%edi\n\t"
+++                   "cld\n\t"
+++                   "call ps5_stats_nt\n\t"
+++                   "popq %r9\n\t"
+++                   "popq %r8\n\t"
+++                   "popq %r10\n\t"
+++                   "popq %rcx\n"
+++                   "8:\n\t"
+++#endif
++                    "movl 0xb0(%rcx),%eax\n\t"      /* frame->syscall_id */
++                    "movq 0x18(%rcx),%r11\n\t"      /* 2nd argument */
++                    "movl %eax,%ebx\n\t"
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -649,7 +649,7 @@
+         pw_wine_set_audio_sink pw_wine_audio_available pw_wine_audio_output \
+         __wine_virtual_stats __wine_virtual_fault_top __wine_ps5_thread_dump __wine_ps5_set_output_sink __wine_ps5_memory_stats __wine_ps5_try_memory_stats __wine_ps5_fallback_stats pw_cwd_set \
+         __wine_ps5_set_segv_hook __wine_ps5_set_segv_unresolved_hook pw_wine_set_display_release pw_wine_release_display \
+-        __wine_ps5_set_server_connected_hook \
++        __wine_ps5_stats_poll __wine_ps5_set_server_connected_hook \
+         __wine_ps5_set_spawn __wine_ps5_set_restart __wine_ps5_set_remote_kill __wine_ps5_set_thread_registry \
+         __wine_ps5_set_helper_syscall \
+         --optional-from "$build/dlls/ntdll/ntdll.so" --nm "$sdk/bin/prospero-nm" \
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1500,6 +1500,14 @@
+  * started from the hook below on Wine's main thread before the game loads. */
+ static PwOnline online = PW_ONLINE_INIT;
+ static int online_required; /* set before either thread starts */
++typedef void (*StatsLine)(unsigned, unsigned, unsigned long long, unsigned, unsigned long long);
++static void (*stats_poll)(StatsLine);
++static uint64_t stats_last;
++static unsigned stats_second;
++static void stats_line(unsigned kind, unsigned id, unsigned long long count, unsigned tid, unsigned long long high)
++{
++    PS5LOG_LOG("PW_STATS s=%u kind=%u id=%u n=%llu tid=%04x top=%llu", stats_second, kind, id, count, tid, high);
++}
+ static int online_aborted;  /* exit(1) also invokes the normal atexit hook */
+ static PwHelperConfig children_helper;
+ static int children_helper_wanted;              /* parsed OK and the started programs' module runs */
+@@ -3201,6 +3209,10 @@
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
++        if (status == PW_OK && getenv("PW_SYSCALL_STATS") && !strcmp(getenv("PW_SYSCALL_STATS"), "1")) {
++            stats_poll = (void (*)(StatsLine))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_stats_poll");
++            stats_last = now_ns();
++        }
+         if (status == PW_OK) audio_queue_begin();     /* the profile's environment is in place, Wine has not started */
+         /* PS5 PC Game Launcher (children): helper processes only with PW_CHILDREN=1 (the profile's env). */
+         {
+@@ -3362,6 +3374,11 @@
+             break;
+         }
+         pw_diagnostics_tick(now);
++        if (stats_poll && now - stats_last >= 1000000000ull) {
++            stats_last = now;
++            ++stats_second;
++            stats_poll(stats_line);
++        }
+         PwPresentView view;
+         PwWineInput events[2 * PW_GAME_BUTTON_COUNT + 1];
+         int presented = 0, game_frame = 0, swapchain_frame = 0, frozen_notice = 0;
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -296,7 +296,8 @@
+ static int session_format(const char *format)
+ {
+     static const char alive[] = "PW_WINE64 alive tick=%llu sink_calls=%lu ";
+-    return !strcmp(format, "PW_ONLINE begin=1") ||
++    return !strcmp(format, "PW_STATS s=%u kind=%u id=%u n=%llu tid=%04x top=%llu") ||
++           !strcmp(format, "PW_ONLINE begin=1") ||
+            !strcmp(format, "PW_ONLINE channel=%d") ||
+            !strcmp(format, "PW_ONLINE request=1") ||
+            !strcmp(format, "PW_ONLINE spawned=%d") ||

@@ -1383,6 +1383,7 @@ enum {
     I18N_ONLINE_PREFIX,   /* online.prefix */
     I18N_ONLINE_PRESENCE,   /* online.presence */
     I18N_ONLINE_PREVIOUS,   /* online.previous */
+    I18N_ONLINE_PROGRAM_CHANGED,   /* online.program_changed */
     I18N_ONLINE_PROGRAM_MISSING,   /* online.program_missing */
     I18N_ONLINE_PROGRESS,   /* online.progress */
     I18N_ONLINE_READY,   /* online.ready */
@@ -1401,6 +1402,9 @@ enum {
     I18N_ONLINE_SHOW,   /* online.show */
     I18N_ONLINE_STORAGE_ERROR,   /* online.storage_error */
     I18N_ONLINE_SUBSCRIBED,   /* online.subscribed */
+    I18N_ONLINE_SUD_OFF,   /* online.sud_off */
+    I18N_ONLINE_SUD_REQUIRED,   /* online.sud_required */
+    I18N_ONLINE_SUD_RUNTIME,   /* online.sud_runtime */
     I18N_ONLINE_SYNC,   /* online.sync */
     I18N_ONLINE_TITLE,   /* online.title */
     I18N_ONLINE_TITLE_STOPPED,   /* online.title_stopped */
