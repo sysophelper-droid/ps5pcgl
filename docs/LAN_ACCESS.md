@@ -2,7 +2,7 @@
 
 [English version](en/LAN_ACCESS.md)
 
-Wersja do prób na PS5. W tej gałęzi przełącznik „Dostęp przez sieć” jest ponownie widoczny.
+Dostępne od wersji 1.5.0.
 Po włączeniu możesz przeglądać pliki, dodawać nowe gry i dogrywać pliki do istniejących gier.
 Obie usługi działają tylko przy otwartej aplikacji. [Gry lokalne](LOCAL_GAMES.md)
 

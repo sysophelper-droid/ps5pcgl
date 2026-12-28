@@ -2,7 +2,7 @@
 
 [Polska wersja](../LAN_ACCESS.md)
 
-Build for PS5 testing. This branch restores the Network access switch.
+Available from version 1.5.0.
 Enable it to browse files, import new games and add files to existing games.
 Both services run only while the app is open. [Local games](LOCAL_GAMES.md)
 
