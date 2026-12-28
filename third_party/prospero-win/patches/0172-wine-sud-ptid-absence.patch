@@ -1,0 +1,234 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wine: prove absent process IDs without masking signals
+
+Wine 1314. Publish occupancy and caller identity, never cached handles or rights.
+A miss requires a stable generation and a live in-process caller. Keep
+the locked open_process for every other case, including thread IDs.
+---
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -657,7 +657,7 @@
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/wineserver_desc.c" \
+         pw_wineserver_connect pw_wine_thread_register pw_wine_thread_unregister pw_wineserver_call_direct pw_wineserver_try_fast_mutex \
+-        pw_wineserver_section_callbacks \
++        pw_wineserver_ptid_absent pw_wineserver_section_callbacks \
+         pw_wineserver_mutex_backend \
+         pw_wineserver_sync_backend \
+         pw_cwd_share_changes \
+diff --git a/wine/patches/1314-sud-ptid-absence.patch b/wine/patches/1314-sud-ptid-absence.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1314-sud-ptid-absence.patch
+@@ -0,0 +1,208 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 23:30:00 +0100
++Subject: [PATCH] server: prove absent process IDs without masking signals
++
++Publish occupancy and caller identity, never cached handles or rights.
++A miss requires a stable generation and a live in-process caller. Keep
++the locked open_process for every other case, including thread IDs.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/server/process.h b/server/process.h
++--- a/server/process.h
+++++ b/server/process.h
++@@ -95,6 +95,9 @@
++ 
++ /* process functions */
++ 
+++#ifdef __PROSPERO__
+++extern void ps5_ptid_publish( unsigned int id, client_ptr_t value );
+++#endif
++ extern unsigned int alloc_ptid( void *ptr );
++ extern void free_ptid( unsigned int id );
++ extern void *get_ptid_entry( unsigned int id );
++diff --git a/server/process.c b/server/process.c
++--- a/server/process.c
+++++ b/server/process.c
++@@ -425,6 +425,47 @@
++ static unsigned int index_from_ptid(unsigned int id) { return id / 4; }
++ static unsigned int ptid_from_index(unsigned int index) { return index * 4; }
++ 
+++#ifdef __PROSPERO__
+++/* Only the server (or a client under its lock) writes. No reference into
+++ * the reallocating PTID array escapes. Zero means vacant, one occupied,
+++ * larger values identify initialized callers by their TEB. All occupied
+++ * slots, including thread IDs, go to get_process_from_id. Use its index
+++ * function: all four low-bit aliases can name the same process. */
+++#define PS5_PTID_SLOTS 8192
+++static client_ptr_t ps5_ptids[PS5_PTID_SLOTS];
+++static unsigned int ps5_ptid_overflow;
+++static unsigned long long ps5_ptid_seq;
+++
+++void ps5_ptid_publish( unsigned int id, client_ptr_t value )
+++{
+++    unsigned int index = index_from_ptid( id );
+++
+++    __atomic_add_fetch( &ps5_ptid_seq, 1, __ATOMIC_SEQ_CST );
+++    if (index < PS5_PTID_SLOTS)
+++        __atomic_store_n( &ps5_ptids[index], value, __ATOMIC_SEQ_CST );
+++    else /* Above the table, stop proving absence after the first allocation. */
+++        __atomic_store_n( &ps5_ptid_overflow, 1, __ATOMIC_SEQ_CST );
+++    __atomic_add_fetch( &ps5_ptid_seq, 1, __ATOMIC_SEQ_CST );
+++}
+++
+++/* No retries. An allocation is published BEFORE installing the pointer,
+++ * a free AFTER removing it. A stable empty snapshot linearizes the miss.
+++ * A writer during the probe, even slot reuse, sends us to the handler. */
+++DECLSPEC_EXPORT int pw_wineserver_ptid_absent( unsigned int tid, client_ptr_t teb, unsigned int pid )
+++{
+++    unsigned int caller = index_from_ptid( tid ), target = index_from_ptid( pid );
+++    unsigned long long seq = __atomic_load_n( &ps5_ptid_seq, __ATOMIC_SEQ_CST );
+++
+++    if ((seq & 1) || caller >= PS5_PTID_SLOTS || teb <= 1 || tid != ptid_from_index( caller ) ||
+++        !__atomic_load_n( &inprocess_direct_ok, __ATOMIC_ACQUIRE ) ||
+++        __atomic_load_n( &debug_level, __ATOMIC_RELAXED ) ||
+++        __atomic_load_n( &ps5_ptids[caller], __ATOMIC_SEQ_CST ) != teb) return 0;
+++    if (target < PS5_PTID_SLOTS ? __atomic_load_n( &ps5_ptids[target], __ATOMIC_SEQ_CST ) :
+++                                  __atomic_load_n( &ps5_ptid_overflow, __ATOMIC_SEQ_CST )) return 0;
+++    return seq == __atomic_load_n( &ps5_ptid_seq, __ATOMIC_SEQ_CST );
+++}
+++#endif
+++
++ /* allocate a new process or thread id */
++ unsigned int alloc_ptid( void *ptr )
++ {
++@@ -458,6 +499,9 @@
++         entry = &ptid_entries[used_ptid_entries++];
++     }
++ 
+++#ifdef __PROSPERO__
+++    ps5_ptid_publish( ptid_from_index( index ), 1 );
+++#endif
++     entry->ptr = ptr;
++     return ptid_from_index( index );
++ }
++@@ -469,6 +513,9 @@
++     struct ptid_entry *entry = &ptid_entries[index - PTID_OFFSET];
++ 
++     entry->ptr  = NULL;
+++#ifdef __PROSPERO__
+++    ps5_ptid_publish( id, 0 );
+++#endif
++     entry->next = 0;
++ 
++     /* append to end of free list so that we don't reuse it too early */
++@@ -1443,6 +1490,9 @@
++     }
++ 
++     current->teb = req->teb;
+++#ifdef __PROSPERO__
+++    if (current->teb && current->reply_fd) ps5_ptid_publish( current->id, current->teb );
+++#endif
++     process->peb = req->peb;
++ 
++     process->start_time = current_time;
++diff --git a/server/thread.c b/server/thread.c
++--- a/server/thread.c
+++++ b/server/thread.c
++@@ -1936,6 +1936,9 @@
++ void kill_thread( struct thread *thread, int violent_death )
++ {
++     if (thread->state == TERMINATED) return;  /* already killed */
+++#ifdef __PROSPERO__
+++    ps5_ptid_publish( thread->id, 1 ); /* revoke before teardown, still occupied */
+++#endif
++     thread->state = TERMINATED;
++     thread->exit_time = current_time;
++     if (current == thread) current = NULL;
++@@ -2113,7 +2116,11 @@
++ 
++     set_thread_base_priority( current, current->base_priority );
++ 
+++#ifdef __PROSPERO__
+++    __atomic_store_n( &debug_level, max( debug_level, req->debug_level ), __ATOMIC_RELAXED );
+++#else
++     debug_level = max( debug_level, req->debug_level );
+++#endif
++ 
++     reply->pid          = get_process_id( process );
++     reply->tid          = get_thread_id( current );
++@@ -2147,6 +2154,9 @@
++     ps5_children_note_thread( current, 1 );  /* Wine patch 1162 */
++ #endif
++     current->teb      = req->teb;
+++#ifdef __PROSPERO__
+++    if (current->teb && current->reply_fd) ps5_ptid_publish( current->id, current->teb );
+++#endif
++     current->entry_point = req->entry;
++ 
++     init_thread_context( current );
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -335,6 +335,7 @@
++ extern void DECLSPEC_NORETURN abort_thread( int status );
++ #ifdef __PROSPERO__
++ extern unsigned int ps5_sud_fast;
+++extern int ps5_process_absent( unsigned int pid );
++ extern void ps5_yield_ignored(void);
++ extern void ps5_sud_thread_gone(void);   /* Wine 1290 (signal_x86_64.c) */
++ extern void ps5_sud_quiesce(void);       /* Wine 1290 (signal_x86_64.c): before every process exit */
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -777,6 +777,21 @@
++ #endif
++     return STATUS_NOT_IMPLEMENTED;
++ }
+++
+++#ifdef __PROSPERO__
+++static int (*ps5_ptid_absent)( unsigned int tid, client_ptr_t teb, unsigned int pid );
+++
+++/* Only NtOpenProcess, after evaluating the caller's arguments. No lock,
+++ * masks, guest memory or clocks. Helpers have no direct server binding. */
+++int ps5_process_absent( unsigned int pid )
+++{
+++    struct thread_data *data = get_thread_data();
+++
+++    if (!ps5_ptid_absent || !data->tid || !ps5_ptid_absent( data->tid, inprocess_teb(), pid )) return 0;
+++    if (ps5_stats_enabled) ps5_count_request( data->tid, REQ_open_process, 0 );
+++    return 1;
+++}
+++#endif
++ 
++ unsigned int server_call_unlocked( void *req_ptr )
++ {
++@@ -2176,6 +2191,10 @@
++     /* WINE_PS5_SERVER_DIRECT=0 sends every request through the server thread */
++     p = getenv( "WINE_PS5_SERVER_DIRECT" );
++     if (!p || strcmp( p, "0" )) call_server_direct = dlsym( module, "pw_wineserver_call_direct" );
+++#ifdef __PROSPERO__
+++    if (call_server_direct && (ps5_sud_fast & 8))
+++        ps5_ptid_absent = dlsym( module, "pw_wineserver_ptid_absent" );
+++#endif
++     if (call_server_direct && server_mutex_switch_enabled( "WINE_PS5_MUTEX_FAST", "pw_mutex_fast", 0 ))
++         try_server_mutex = dlsym( module, "pw_wineserver_try_fast_mutex" );
++     if (call_server_direct && server_mutex_switch_enabled( "WINE_PS5_MUTEX_SHARED", "pw_mutex_shared", 1 ))
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -2459,8 +2459,17 @@
++     {
++         req->pid        = HandleToULong( id->UniqueProcess );
++         req->access     = access;
+++#ifdef __PROSPERO__
+++        /* Keep the guest attribute read even when no request escapes. */
+++        req->attributes = attr ? ((const volatile OBJECT_ATTRIBUTES *)attr)->Attributes : 0;
+++#else
++         req->attributes = attr ? attr->Attributes : 0;
++-        status = wine_server_call( req );
+++#endif
+++#ifdef __PROSPERO__
+++        if ((ps5_sud_fast & 8) && ps5_process_absent( req->pid )) status = STATUS_INVALID_CID;
+++        else
+++#endif
+++            status = wine_server_call( req );
++         if (!status) *handle = wine_server_ptr_handle( reply->handle );
++     }
++     SERVER_END_REQ;

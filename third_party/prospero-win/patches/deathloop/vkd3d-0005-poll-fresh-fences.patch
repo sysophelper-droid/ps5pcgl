@@ -1,0 +1,93 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:56:00 +0100
+Subject: [PATCH] vkd3d: coalesce fresh fence polls before a costly SUD yield
+
+Only the DEATHLOOP pair. Skip whole failed polls when the ordinary
+fence worker catches up. The hint cannot signal a fence, bypass
+allocator release or change the result of an explicit yield.
+LGPL-2.1-or-later.
+---
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -27,6 +27,8 @@
+ #ifdef VKD3D_ENABLE_RENDERDOC
+ #include "vkd3d_renderdoc.h"
+ #endif
++
++enum { PW_POLL_OFF, PW_POLL_NEW, PW_POLL_ONE };
+ 
+ static HRESULT d3d12_fence_signal(struct d3d12_fence *fence, struct vkd3d_fence_worker *worker, uint64_t value);
+ static void d3d12_command_queue_add_submission(struct d3d12_command_queue *queue,
+@@ -1337,6 +1339,7 @@
+     }
+ 
+     fence->virtual_value = value;
++    __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
+     d3d12_fence_signal_external_events_locked(fence, NULL);
+     d3d12_fence_update_wait_tickets_locked(fence);
+     d3d12_fence_update_pending_value_locked_and_broadcast(fence);
+@@ -1419,6 +1422,7 @@
+             if (fence->signal_count == fence->pending_updates[i].update_count)
+             {
+                 fence->virtual_value = fence->pending_updates[i].virtual_value;
++                __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
+                 d3d12_fence_signal_external_events_locked(fence, worker);
+                 d3d12_fence_update_wait_tickets_locked(fence);
+                 fence->pending_updates[i] = fence->pending_updates[--fence->pending_updates_count];
+@@ -1563,6 +1567,17 @@
+     int rc;
+ 
+     TRACE("iface %p.\n", iface);
++
++    /* Give a just-queued 0 -> 1 signal a bounded chance to arrive
++     * before the game pays for SwitchToThread. No locks, clocks, sleeps,
++     * or dependency on forward progress. Always reread under the mutex,
++     * including on CPU signals, device loss, and fence rewinds. */
++    if (__atomic_load_n(&fence->pw_poll, __ATOMIC_RELAXED) == PW_POLL_ONE)
++    {
++        unsigned int i;
++        for (i = 0; i < 2048 && __atomic_load_n(&fence->pw_poll, __ATOMIC_RELAXED) == PW_POLL_ONE; i++)
++            vkd3d_pause();
++    }
+ 
+     if ((rc = pthread_mutex_lock(&fence->mutex)))
+     {
+@@ -1723,6 +1738,8 @@
+     fence->d3d12_flags = flags;
+     fence->max_pending_virtual_timeline_value = initial_value;
+     fence->virtual_value = initial_value;
++    if (pw_deathloop && !initial_value && !flags)
++        fence->pw_poll = PW_POLL_NEW;
+ 
+     if ((rc = pthread_mutex_init(&fence->mutex, NULL)))
+     {
+@@ -22364,6 +22381,16 @@
+ 
+     d3d12_fence_iface_inc_ref((d3d12_fence_iface *)fence_iface);
+ 
++    if (pw_deathloop && !is_shared_ID3D12Fence(fence_iface))
++    {
++        struct d3d12_fence *fence = impl_from_ID3D12Fence(fence_iface);
++        uint32_t expected = PW_POLL_NEW;
++
++        /* Never re-arm a CPU signal, rewind or second queue signal. */
++        if (value != 1 || !__atomic_compare_exchange_n(&fence->pw_poll, &expected,
++                PW_POLL_ONE, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++            __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
++    }
+     sub.type = VKD3D_SUBMISSION_SIGNAL;
+     sub.signal.fence = (d3d12_fence_iface *)fence_iface;
+     sub.signal.value = value;
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -631,6 +631,8 @@
+     /* only used for shared semaphores */
+     VkSemaphore timeline_semaphore;
+ 
++    /* Polling hint only. The mutex still protects the actual answer. */
++    uint32_t pw_poll;
+     uint64_t max_pending_virtual_timeline_value;
+     uint64_t virtual_value;
+     uint64_t signal_count;

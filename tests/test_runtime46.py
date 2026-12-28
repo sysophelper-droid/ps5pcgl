@@ -245,9 +245,9 @@ int main(void){
 ''')
 
     def test_tier_and_accounting(self):
-        text = next((PATCHES/'deathloop').glob('vkd3d-*.patch')).read_text()
+        text = (PATCHES/'deathloop/vkd3d-0003-deathloop-tier2.patch').read_text()
         branch = added(text,'libs/vkd3d/device.c')
-        radv = next((PATCHES/'deathloop').glob('radv-*.patch')).read_text()
+        radv = (PATCHES/'deathloop/radv-0022-count-visible-once.patch').read_text()
         accounting = '\n'.join(l[1:] for l in radv.split('@@\n')[1].splitlines()[1:] if l.startswith((' ','+')))
         ctest('''#include <assert.h>
 #include <stdint.h>

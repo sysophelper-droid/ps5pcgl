@@ -1,0 +1,191 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:56:00 +0100
+Subject: [PATCH] vkd3d: move stable FIFO acquisition before the Present callback
+
+DEATHLOOP only. Avoid parking Execute and Signal behind VideoOut's
+free-buffer wait on the same D3D12 queue. Keep asynchronous queue
+ordering, the semaphore ring, recreation and DXGI latency control.
+LGPL-2.1-or-later.
+---
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1306,9 +1306,14 @@
+     {"no_nvx", VKD3D_CONFIG_FLAG_NO_NVX},
+ };
+ 
++bool pw_deathloop;
++
+ static void vkd3d_config_flags_init_once(void)
+ {
+     char config[VKD3D_PATH_MAX];
++
++    pw_deathloop = vkd3d_get_env_var("VKD3D_DEATHLOOP_TIER2", config, sizeof(config)) &&
++            !strcmp(config, "1") && vkd3d_get_program_name(config) && !ascii_strcasecmp(config, "Deathloop.exe");
+ 
+     vkd3d_get_env_var("VKD3D_CONFIG", config, sizeof(config));
+     vkd3d_config_flags = vkd3d_parse_debug_options(config, vkd3d_config_options, ARRAY_SIZE(vkd3d_config_options));
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -128,6 +128,7 @@
+     };
+     bool low_latency_update_requested;
+     bool modifies_hdr_metadata;
++    VkResult pw_acquire;
+ };
+ 
+ struct present_wait_entry
+@@ -166,6 +167,7 @@
+ 
+     vkd3d_native_sync_handle frame_latency_event;
+     vkd3d_native_sync_handle frame_latency_event_internal;
++    vkd3d_native_sync_handle pw_callback_done;
+     bool outstanding_present_request;
+     uint32_t frame_latency_event_internal_wait_counts;
+ 
+@@ -564,6 +566,7 @@
+ {
+     vkd3d_native_sync_handle_destroy(chain->frame_latency_event);
+     vkd3d_native_sync_handle_destroy(chain->frame_latency_event_internal);
++    vkd3d_native_sync_handle_destroy(chain->pw_callback_done);
+ }
+ 
+ static void dxgi_vk_swap_chain_cleanup_common(struct dxgi_vk_swap_chain *chain)
+@@ -1049,6 +1052,8 @@
+ }
+ 
+ static void dxgi_vk_swap_chain_present_callback(void *chain);
++static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
++        const struct dxgi_vk_swap_chain_present_request *request, UINT flags);
+ 
+ static void dxgi_vk_swap_chain_wait_internal_handle(struct dxgi_vk_swap_chain *chain, bool low_latency_enable)
+ {
+@@ -1215,6 +1220,7 @@
+ 
+     /* Need to process this task in queue thread to deal with wait-before-signal.
+      * All interesting works happens in the callback. */
++    request->pw_acquire = pw_acquire_before_enqueue(chain, request, PresentFlags);
+     chain->user.blit_count += 1;
+     d3d12_command_queue_enqueue_callback(chain->queue, dxgi_vk_swap_chain_present_callback, chain);
+ 
+@@ -1651,6 +1657,8 @@
+         return hresult_from_vkd3d_result(vr);
+     }
+ 
++    if (pw_deathloop)
++        vkd3d_native_sync_handle_create(0, VKD3D_NATIVE_SYNC_HANDLE_TYPE_EVENT, &chain->pw_callback_done);
+     return S_OK;
+ }
+ 
+@@ -2827,6 +2835,73 @@
+     return vr;
+ }
+ 
++/* Only the DXGI caller may enqueue another request for this chain. Acquire
++ * the FIFO image there, before inserting the callback into the D3D queue.
++ * Leave the blit, all queue operations and error recovery in the callback.
++ * A timeout always hands acquisition back to the worker. In particular,
++ * never drain an unsubmitted D3D wait from the application thread. */
++static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
++        const struct dxgi_vk_swap_chain_present_request *request, UINT flags)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
++    VkDevice device = chain->queue->device->vk_device;
++    uint64_t previous = chain->user.present_count - 1;
++    uint64_t consumed, completed;
++    uint32_t index, image;
++    VkResult vr;
++    unsigned int tries = 0;
++
++    /* DXGI_PRESENT_DO_NOT_WAIT. No optimization on the first frame. */
++    if (!pw_deathloop || (flags & 8u) || !previous)
++        return VK_NOT_READY;
++
++    /* The event is only a hint (possibly from an older frame). The count's
++     * acquire pairs with release at the very end of the prior callback.
++     * Even a stalled callback cannot force an unbounded drain here. */
++    while (vkd3d_atomic_uint64_load_explicit(&chain->present.present_count,
++            vkd3d_memory_order_acquire) != previous)
++    {
++        if (tries++ == 2 || !vkd3d_native_sync_handle_acquire_timeout(chain->pw_callback_done, 20))
++            return VK_NOT_READY;
++    }
++
++    if (!chain->present.vk_swapchain || chain->present.force_swapchain_recreation ||
++            chain->present.current_backbuffer_index != UINT32_MAX ||
++            chain->present.selected_present_mode != VK_PRESENT_MODE_FIFO_KHR ||
++            dxgi_vk_swap_chain_request_needs_swapchain_recreation(chain, request, &chain->request))
++        return VK_NOT_READY;
++
++    index = chain->present.acquire_semaphore_index;
++    if (chain->present.acquire_semaphore_signalled[index])
++        return VK_NOT_READY;
++    index = (index + 1) % ARRAY_SIZE(chain->present.vk_acquire_semaphore);
++    if (chain->present.acquire_semaphore_signalled[index])
++        return VK_NOT_READY;
++
++    /* The ordinary path also drains the old blit before reusing a semaphore.
++     * Only use a consumed slot here. No blocking semaphore or queue waits. */
++    consumed = chain->present.acquire_semaphore_consumed_at_blit[index];
++    if (consumed && (VK_CALL(vkGetSemaphoreCounterValue(device,
++            chain->present.vk_internal_blit_semaphore, &completed)) != VK_SUCCESS || completed < consumed))
++        return VK_NOT_READY;
++
++    vr = dxgi_vk_swap_chain_ensure_unsignaled_acquire_semaphore(chain, index, false);
++    if (vr != VK_SUCCESS)
++        return vr;
++
++    vr = VK_CALL(vkAcquireNextImageKHR(device, chain->present.vk_swapchain, 20000000ull,
++            chain->present.vk_acquire_semaphore[index], VK_NULL_HANDLE, &image));
++    if (vr == VK_TIMEOUT || vr == VK_NOT_READY)
++        return VK_NOT_READY;
++    if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)
++    {
++        chain->present.acquire_semaphore_index = index;
++        chain->present.acquire_semaphore_signalled[index] = true;
++        chain->present.current_backbuffer_index = image;
++    }
++    return vr;
++}
++
+ static VkResult dxgi_vk_swap_chain_try_acquire_next_image(struct dxgi_vk_swap_chain *chain)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
+@@ -3032,7 +3107,11 @@
+     if (!chain->present.vk_swapchain)
+         return;
+ 
+-    vr = dxgi_vk_swap_chain_try_acquire_next_image(chain);
++    /* Consume the caller result exactly once, including OUT_OF_DATE and
++     * SUBOPTIMAL. A recreated swapchain always needs a new acquire. */
++    vr = chain->request.pw_acquire;
++    if (retry_counter || vr == VK_NOT_READY)
++        vr = dxgi_vk_swap_chain_try_acquire_next_image(chain);
+     VKD3D_DEVICE_REPORT_FAULT_AND_BREADCRUMB_IF(chain->queue->device, vr == VK_ERROR_DEVICE_LOST);
+ 
+     /* Handle any errors and retry as needed. If we cannot make meaningful forward progress, just give up and retry later. */
+@@ -3275,8 +3354,10 @@
+     dxgi_vk_swap_chain_signal_waitable_handle(chain, next_present_count);
+ 
+     /* Signal main thread that we are done with all CPU work.
+-     * No need to signal a condition variable, main thread can poll to deduce. */
++     * Also wake a caller waiting to acquire the next image. */
+     vkd3d_atomic_uint64_store_explicit(&chain->present.present_count, next_present_count, vkd3d_memory_order_release);
++    if (vkd3d_native_sync_handle_is_valid(chain->pw_callback_done))
++        vkd3d_native_sync_handle_signal(chain->pw_callback_done);
+ 
+ #ifdef VKD3D_ENABLE_BREADCRUMBS
+     vkd3d_breadcrumb_tracer_update_barrier_hashes(&chain->queue->device->breadcrumb_tracer);
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -584,6 +584,8 @@
+ void d3d_destruction_notifier_free(struct d3d_destruction_notifier *notifier);
+ void d3d_destruction_notifier_notify(struct d3d_destruction_notifier *notifier);
+ 
++extern bool pw_deathloop;
++
+ /* ID3D12Fence */
+ struct d3d12_fence_value
+ {

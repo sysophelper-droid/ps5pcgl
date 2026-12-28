@@ -2,6 +2,7 @@
 /* Module(launch): Per-game D3D12 cores and Northlight first settings | Osobne rdzenie D3D12 gier i pierwsze ustawienia Northlight */
 #include "remedy_games.h"
 #include "app_paths.h"
+#include "game_profile.h"
 #include "memory_budget.h"
 #include "runtime_prospero.h"
 #include <dirent.h>
@@ -155,6 +156,18 @@ int d3d12_ready(const D3d12Game *g,const char *rt)
     const char *files[]={g->core,g->driver};char path[PATH];struct stat st;
     if(!rt||rt[0]!='/') return 0;
     for(unsigned i=0;i<2;++i) if(path_of(path,rt,files[i])||lstat(path,&st)||!S_ISREG(st.st_mode)||st.st_size<=0) return 0;
+    /* A standalone downgrade can leave both private files behind. Check the
+     * selected version without statting the whole runtime again in the usual case. */
+    if(!strcmp(g->core,DEATHLOOP_CORE)) {
+        char version[32],*doc=NULL;size_t n,at;
+        if(!path_of(path,rt,RUNTIME_MANIFEST_OLD_NAME)&&!lstat(path,&st)) {
+            RuntimeInfo info;
+            return runtime_check(rt,RUNTIME_CHECK_QUICK,&info)==RUNTIME_STATUS_OK&&game_runtime_at_least(info.version,46);
+        }
+        if(path_of(path,rt,RUNTIME_MANIFEST_NAME)||runtime_read_file(path,RUNTIME_MANIFEST_LIMIT,&doc,&n)) return 0;
+        int ready=!runtime_json_find(doc,n,0,"version",&at)&&!runtime_json_string(doc,n,at,version,sizeof(version))&&game_runtime_at_least(version,46);
+        memory_free(doc);return ready;
+    }
     return 1;
 }
 /* 1: dir has an entry of this name in any letter case (Wine finds that one), 0: none or no dir, -1 errno */

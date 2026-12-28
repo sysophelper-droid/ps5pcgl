@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# In the vkd3d build image: the pinned VKD3D-Proton with 0001-0002 (as runtime04_pe.py vkd3d-build) and DEATHLOOP's 0003.
+# Pinned VKD3D-Proton with 0001-0002 (as runtime04_pe.py vkd3d-build) and DEATHLOOP's 0003-0006.
 set -euo pipefail
 work=/build/vkd3d-proton            # __FILE__ and debug strings
 rm -rf /build; mkdir -p /build; cp -a /src "$work"; cd "$work"
@@ -8,7 +8,10 @@ git config --global --add safe.directory '*'
 [[ $(git rev-parse HEAD) == 3b10bd7a7ec6a7347e616cf8bea59333afec2255 ]] || { echo "not the pinned commit" >&2; exit 1; }
 git reset -q --hard; git submodule foreach -q --recursive 'git reset -q --hard; git clean -qfdx'; git clean -qfdx
 git apply --whitespace=nowarn /patches/vkd3d-proton/000[12]-*.patch
-git apply --whitespace=nowarn /patches/deathloop/vkd3d-0003-*.patch     # uncommitted: the version string says "+"
+git apply --whitespace=nowarn /patches/deathloop/vkd3d-0003-deathloop-tier2.patch \
+  /patches/deathloop/vkd3d-0004-caller-acquire.patch \
+  /patches/deathloop/vkd3d-0005-poll-fresh-fences.patch \
+  /patches/deathloop/vkd3d-0006-fence-stats.patch
 t=x86_64-w64-mingw32
 cat > /build/cross.txt <<EOF
 [binaries]

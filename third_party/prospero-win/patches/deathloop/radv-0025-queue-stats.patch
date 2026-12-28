@@ -1,0 +1,405 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:56:00 +0100
+Subject: [PATCH] radv/ps5: measure submission, marker and VideoOut waits
+
+DEATHLOOP only. PW_SYSCALL_STATS=1, numeric intervals on the existing
+title poll. Distinguish waits before submission, hardware queue and
+sleep time from the flip thread and acquisition.
+MIT as Mesa.
+---
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "radv_ps5_winsys.h"
+ 
+ #include <stdio.h>
+@@ -438,8 +439,11 @@
+    if (!start || !end || end < start)
+       return;
+    const uint64_t from = MAX2(start, queue->stamp_last_end);
+-   if (end > from)
++   pw_gpu_add(PW_STAMP, 1);
++   if (end > from) {
++      pw_gpu_add(PW_BUSY, end - from);
+       queue->busy_ticks += end - from;
++   }
+    queue->stamp_last_end = MAX2(end, queue->stamp_last_end);
+ }
+ 
+@@ -579,11 +583,17 @@
+ 
+    /* Waits need only their signals submitted: this queue runs in order. */
+    uint64_t depends = 0;
++   const uint64_t sync = pw_gpu_now();
+    VkResult result = radv_ps5_sync_wait_submitted(wait_count, waits, &depends);
++   pw_gpu_time(PW_SYNC, sync);
+    if (result != VK_SUCCESS)
+       return result;
+ 
++   const uint64_t lock = pw_gpu_now();
+    simple_mtx_lock(&queue->submit_lock);
++   const uint64_t held = pw_gpu_now();
++   if (lock)
++      pw_gpu_add(PW_LOCK, held - lock);
+    /* AGC owns the tessellation factor ring's registers: the ring is handed to
+     * it, after the GPU has finished with the one it held. */
+    if (ctx->tess_factor_ring_va && (ctx->tess_factor_ring_va != queue->tess_factor_ring_va ||
+@@ -608,7 +618,9 @@
+    }
+    if (submit->cs_count == 0) {
+       /* Nothing for the GPU: the signals follow what was submitted before. */
++      pw_gpu_add(PW_EMPTY, 1);
+       const uint64_t last = queue->submitted_seq;
++      pw_gpu_time(PW_HELD, held);
+       simple_mtx_unlock(&queue->submit_lock);
+       radv_ps5_sync_signal_seq(signal_count, signals, MAX2(last, depends));
+       return VK_SUCCESS;
+@@ -661,6 +673,7 @@
+    const uint64_t seq = queue->submitted_seq + 1;
+    uint32_t *const words = too_large ? NULL : radv_ps5_queue_claim(queue, count, seq);
+    if (!words) {
++      pw_gpu_time(PW_HELD, held);
+       simple_mtx_unlock(&queue->submit_lock);
+       util_dynarray_fini(&pieces);
+       util_dynarray_fini(&units);
+@@ -706,6 +719,10 @@
+    util_dynarray_fini(&pieces);
+    util_dynarray_fini(&units);
+ 
++   if (held) {
++      pw_gpu_add(PW_DCB, 1);
++      __atomic_store_n(&queue->pw_sent[seq % RADV_PS5_MAX_IN_FLIGHT], pw_gpu_now(), __ATOMIC_RELAXED);
++   }
+    p_atomic_set(&queue->submitted_seq, seq);
+    int submitted = 0;
+    const unsigned parts = util_dynarray_num_elements(&starts, uint32_t);
+@@ -715,6 +732,7 @@
+       submitted = radv_ps5_submit(words + start, end - start, queue->marker, (uint32_t)seq);
+    }
+    util_dynarray_fini(&starts);
++   pw_gpu_time(PW_HELD, held);
+    simple_mtx_unlock(&queue->submit_lock);
+    if (submitted != 0) {
+       fprintf(stderr, "radv/ps5: sceAgcDriverSubmitDcb failed: 0x%08x\n", (unsigned)submitted);
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "radv_ps5_platform.h"
+ 
+ #include <assert.h>
+@@ -866,12 +867,17 @@
+       .words = words,
+       .word_count = count,
+    };
++   const uint64_t start = pw_gpu_now();
+    int32_t result = sceAgcDriverSubmitDcb(&description);
++   pw_gpu_time(PW_AGC, start);
+    if (result != 0)
+       return result;
+    /* Without the suspend point the console starts a submission up to a
+     * refresh late (PS5_Vulkan R68). */
+-   return sceAgcSuspendPoint();
++   const uint64_t suspend = pw_gpu_now();
++   result = sceAgcSuspendPoint();
++   pw_gpu_time(PW_SUSPEND, suspend);
++   return result;
+ }
+ 
+ int
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "radv_ps5_winsys.h"
+ 
+ #include <assert.h>
+@@ -23,6 +24,8 @@
+ 
+ /* ------------------------------------------------------------------ queue */
+ 
++uint64_t pw_gpu_counters[PW_GPU_COUNTERS];
++unsigned pw_gpu_enabled;
+ static struct radv_ps5_queue radv_ps5_queue_storage;
+ static struct radv_ps5_queue *radv_ps5_queue_instance;
+ static once_flag radv_ps5_queue_once = ONCE_FLAG_INIT;
+@@ -31,6 +34,9 @@
+ radv_ps5_queue_create(void)
+ {
+    struct radv_ps5_queue *const queue = &radv_ps5_queue_storage;
++   const char *stats = getenv("PW_SYSCALL_STATS");
++   if (stats && !strcmp(stats, "1"))
++      __atomic_store_n(&pw_gpu_enabled, 1, __ATOMIC_RELAXED);
+    if (!radv_ps5_platform_init())
+       return;
+    /* The words the GPU runs and the marker it writes live in the window, where
+@@ -94,6 +100,17 @@
+    while (completed > known) {
+       const uint64_t seen = p_atomic_cmpxchg(&queue->completed_seq, known, completed);
+       if (seen == known) {
++         /* Upper bound to first CPU observation of the newest marker.
++          * A jump measures only its last sequence. Ignore a reused slot. */
++         if (__atomic_load_n(&pw_gpu_enabled, __ATOMIC_RELAXED)) {
++            const uint64_t now = pw_gpu_now();
++            const uint64_t start = __atomic_load_n(&queue->pw_sent[completed % RADV_PS5_MAX_IN_FLIGHT], __ATOMIC_RELAXED);
++            if (start && start <= now && p_atomic_read(&queue->submitted_seq) - completed < RADV_PS5_MAX_IN_FLIGHT) {
++               const uint64_t ns = now - start;
++               pw_gpu_add(PW_MARKER + (ns < 1000000 ? 0 : ns < 4000000 ? 1 :
++                                       ns < 12000000 ? 2 : ns <= 20000000 ? 3 : 4), 1);
++            }
++         }
+          known = completed;
+          break;
+       }
+@@ -137,8 +154,12 @@
+       }
+       if (now < spin_until)
+          __builtin_ia32_pause();
+-      else
++      else {
++         const uint64_t start = pw_gpu_now();
+          radv_ps5_sleep_us(1000);
++         pw_gpu_time(PW_SLEEP_TIME, start);
++         pw_gpu_add(PW_SLEEP, 1);
++      }
+    }
+ }
+ 
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -56,6 +56,7 @@
+    /* Written under submit_lock (submitted) or atomically (completed). */
+    uint64_t submitted_seq;
+    uint64_t completed_seq;
++   uint64_t pw_sent[RADV_PS5_MAX_IN_FLIGHT];
+ 
+    /* The tessellation factor ring AGC holds, and whether it holds RADV's
+     * off-chip parameter (submit_lock). */
+diff --git a/src/vulkan/runtime/pw_deathloop_stats.h b/src/vulkan/runtime/pw_deathloop_stats.h
+new file mode 100644
+--- /dev/null
++++ b/src/vulkan/runtime/pw_deathloop_stats.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef PW_DEATHLOOP_STATS_H
++#define PW_DEATHLOOP_STATS_H
++
++#include <stdint.h>
++#include "util/os_time.h"
++
++/* One private driver, one process, one hardware queue. The title samples
++ * the counters through the existing VideoOut stats callback. */
++enum pw_gpu_counter {
++   PW_DCB, PW_EMPTY, PW_AGC, PW_SUSPEND, PW_BLOCKED, PW_DEFER, PW_SYNC,
++   PW_LOCK, PW_HELD, PW_SLEEP, PW_SLEEP_TIME, PW_BUSY, PW_STAMP,
++   PW_FLIP, PW_FENCE, PW_LIMIT, PW_BLANK, PW_BUFFER, PW_HIDDEN, PW_FLIP_CALL,
++   PW_MARKER, PW_GPU_COUNTERS = PW_MARKER + 5
++};
++
++extern uint64_t pw_gpu_counters[PW_GPU_COUNTERS];
++extern unsigned pw_gpu_enabled;
++
++static inline uint64_t
++pw_gpu_now(void)
++{
++   return __atomic_load_n(&pw_gpu_enabled, __ATOMIC_RELAXED) ? os_time_get_nano() : 0;
++}
++
++static inline void
++pw_gpu_add(unsigned field, uint64_t value)
++{
++   if (__atomic_load_n(&pw_gpu_enabled, __ATOMIC_RELAXED))
++      __atomic_fetch_add(&pw_gpu_counters[field], value, __ATOMIC_RELAXED);
++}
++
++static inline void
++pw_gpu_time(unsigned field, uint64_t start)
++{
++   if (start)
++      pw_gpu_add(field, pw_gpu_now() - start);
++}
++
++#endif
+diff --git a/src/vulkan/runtime/vk_queue.c b/src/vulkan/runtime/vk_queue.c
+--- a/src/vulkan/runtime/vk_queue.c
++++ b/src/vulkan/runtime/vk_queue.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "vk_queue.h"
+ 
+ #include "util/perf/cpu_trace.h"
+@@ -548,6 +549,7 @@
+                      struct vk_queue_submit *submit)
+ {
+    mtx_lock(&queue->submit.mutex);
++   submit->pw_push_ns = pw_gpu_now();
+    list_addtail(&submit->link, &queue->submit.submits);
+    cnd_signal(&queue->submit.push);
+    mtx_unlock(&queue->submit.mutex);
+@@ -695,6 +697,7 @@
+                                submit->waits[i].wait_value,
+                                VK_SYNC_WAIT_PENDING, 0);
+          if (result == VK_TIMEOUT) {
++            pw_gpu_add(PW_BLOCKED, 1);
+             /* This one's not ready yet */
+             result = VK_SUCCESS;
+             goto done;
+@@ -704,6 +707,7 @@
+          }
+       }
+ 
++      pw_gpu_time(PW_DEFER, submit->pw_push_ns);
+       result = vk_queue_submit_final(queue, submit);
+       if (unlikely(result != VK_SUCCESS)) {
+          result = vk_queue_set_lost(queue, "queue::driver_submit failed");
+diff --git a/src/vulkan/runtime/vk_queue.h b/src/vulkan/runtime/vk_queue.h
+--- a/src/vulkan/runtime/vk_queue.h
++++ b/src/vulkan/runtime/vk_queue.h
+@@ -268,6 +268,7 @@
+    list_for_each_entry_safe(struct vk_queue, queue, &(device)->queues, link)
+ 
+ struct vk_queue_submit {
++   uint64_t pw_push_ns;
+    struct list_head link;
+ 
+    uint32_t wait_count;
+diff --git a/src/vulkan/wsi/wsi_common_videoout.c b/src/vulkan/wsi/wsi_common_videoout.c
+--- a/src/vulkan/wsi/wsi_common_videoout.c
++++ b/src/vulkan/wsi/wsi_common_videoout.c
+@@ -64,6 +64,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "c11/threads.h"
+ #include "util/macros.h"
+ #include "util/os_time.h"
+@@ -676,9 +677,12 @@
+ 
+       struct wsi_videoout_swapchain *chain = present.chain;
+       const struct wsi_device *wsi = chain->base.wsi;
+-      __atomic_store_n(&out->fence_wait_ns, os_time_get_nano(), __ATOMIC_RELAXED);
++      const uint64_t fence_start = os_time_get_nano();
++      __atomic_store_n(&out->fence_wait_ns, fence_start, __ATOMIC_RELAXED);
+       wsi->WaitForFences(chain->base.device, 1, &present.fence, VK_TRUE, UINT64_MAX);
+       __atomic_store_n(&out->fence_wait_ns, 0, __ATOMIC_RELAXED);
++      if (__atomic_load_n(&pw_gpu_enabled, __ATOMIC_RELAXED))
++         pw_gpu_time(PW_FENCE, fence_start);
+ 
+       /* PS5 PC Game Launcher: held until the flip is submitted or dropped, so the title's drain before it leaves waits
+        * for it (wsi_videoout_stop_flips); a stop seen after this is the drain's, which then waits for held to clear. */
+@@ -689,12 +693,14 @@
+        * in slices of at most WSI_VIDEOOUT_LIMIT_SLICE_NS, so a stop ends the wait. */
+       uint64_t vblank_ns = 0;
+       if (out->limit.mode != WSI_VIDEOOUT_LIMIT_OFF && !stopped) {
++         const uint64_t limit_start = pw_gpu_now();
+          for (uint64_t sleep_ns; !stopped && (sleep_ns = wsi_videoout_limit_sleep_ns(&out->limit, os_time_get_nano()));
+               stopped = __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST))
+             os_time_sleep((int64_t)(MIN2(sleep_ns, WSI_VIDEOOUT_LIMIT_SLICE_NS) / 1000u));
+          if (!stopped && wsi_videoout_limit_wait_vblank(&out->limit, os_time_get_nano()) &&
+              sceVideoOutWaitVblank(out->handle) == 0)
+             vblank_ns = os_time_get_nano();
++         pw_gpu_time(PW_LIMIT, limit_start);
+          stopped = __atomic_load_n(&out->stopping, __ATOMIC_SEQ_CST);
+       }
+       /* Dropped: nothing more to wait for, even if the lock below is never free again. */
+@@ -707,6 +713,8 @@
+       const uint64_t submit_ns = os_time_get_nano();
+       const int result = stopped ? -1 : sceVideoOutSubmitFlip(out->handle, (int32_t)present.buffer,
+                                                               PS5_VIDEO_OUT_FLIP_VSYNC, argument);
++      if (__atomic_load_n(&pw_gpu_enabled, __ATOMIC_RELAXED))
++         pw_gpu_time(PW_FLIP_CALL, submit_ns);
+       if (out->limit.mode != WSI_VIDEOOUT_LIMIT_OFF && !stopped)
+          wsi_videoout_limit_flipped(&out->limit, submit_ns, vblank_ns);
+       if (stopped) {
+@@ -714,6 +722,7 @@
+          if (!out->dropped++)
+             fprintf(stderr, "wsi/videoout: the title is leaving: flips are no longer submitted\n");
+       } else if (result == 0) {
++         pw_gpu_add(PW_FLIP, 1);
+          out->flip_argument = argument;
+          out->buffer[present.buffer].argument = argument;
+          out->swapchain_flip_ns = os_time_get_nano();
+@@ -758,6 +767,32 @@
+    mtx_unlock(&videoout_output.lock);
+    const uint64_t since = __atomic_load_n(&videoout_output.fence_wait_ns, __ATOMIC_RELAXED);
+    *waiting_ns = since ? os_time_get_nano() - since : 0;
++
++   /* Existing title poll. Never log with the output or submit lock held. */
++   const uint64_t now = pw_gpu_now();
++   if (now) {
++      static uint64_t last;
++      uint64_t prev = __atomic_load_n(&last, __ATOMIC_RELAXED);
++      /* The stall watch may poll on every tick, independently of alive. */
++      if (now < prev + UINT64_C(1000000000) ||
++          !__atomic_compare_exchange_n(&last, &prev, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++         return;
++      uint64_t v[PW_GPU_COUNTERS];
++      for (unsigned i = 0; i < PW_GPU_COUNTERS; i++)
++         v[i] = __atomic_exchange_n(&pw_gpu_counters[i], 0, __ATOMIC_RELAXED);
++      fprintf(stderr, "PW_GPU dt_us=%"PRIu64" dcb=%"PRIu64" empty=%"PRIu64" blocked=%"PRIu64" defer_us=%"PRIu64
++              " sync_us=%"PRIu64" lock_us=%"PRIu64" held_us=%"PRIu64" agc_us=%"PRIu64" suspend_us=%"PRIu64"\n",
++              prev ? (now-prev)/1000 : UINT64_C(0), v[PW_DCB], v[PW_EMPTY], v[PW_BLOCKED], v[PW_DEFER]/1000,
++              v[PW_SYNC]/1000, v[PW_LOCK]/1000, v[PW_HELD]/1000, v[PW_AGC]/1000, v[PW_SUSPEND]/1000);
++      fprintf(stderr, "PW_MARK seen=%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64
++              " stamps=%"PRIu64" busy_us=%"PRIu64" sleeps=%"PRIu64" sleep_us=%"PRIu64"\n",
++              v[PW_MARKER], v[PW_MARKER+1], v[PW_MARKER+2], v[PW_MARKER+3], v[PW_MARKER+4],
++              v[PW_STAMP], v[PW_BUSY]/100, v[PW_SLEEP], v[PW_SLEEP_TIME]/1000);
++      fprintf(stderr, "PW_FLIP flips=%"PRIu64" fence_us=%"PRIu64" limit_us=%"PRIu64" blank_us=%"PRIu64
++              " buffer_us=%"PRIu64" hidden_us=%"PRIu64" flip_us=%"PRIu64"\n",
++              v[PW_FLIP], v[PW_FENCE]/1000, v[PW_LIMIT]/1000, v[PW_BLANK]/1000,
++              v[PW_BUFFER]/1000, v[PW_HIDDEN]/1000, v[PW_FLIP_CALL]/1000);
++   }
+ }
+ 
+ /* PS5 PC Game Launcher (0.2.0-ps5steam.37): the title drains VideoOut before it leaves (wine/ps5/pw_vulkan_radv.c,
+@@ -1602,7 +1637,9 @@
+          /* A flip still to show frees one at a vblank. */
+          const int handle = out->handle;
+          mtx_unlock(&out->lock);
++         const uint64_t start = pw_gpu_now();
+          sceVideoOutWaitVblank(handle);
++         pw_gpu_time(PW_BLANK, start);
+          mtx_lock(&out->lock);
+       } else {
+          /* A flip waiting for its frame, or an image held: wait for either. */
+@@ -1610,7 +1647,9 @@
+          const uint64_t wake = MIN2(deadline, os_time_get_nano() + UINT64_C(20000000));
+          until.tv_sec = wake / 1000000000;
+          until.tv_nsec = wake % 1000000000;
++         const uint64_t start = pw_gpu_now();
+          cnd_timedwait(&out->changed, &out->lock, &until);
++         pw_gpu_time(PW_BUFFER, start);
+       }
+    }
+ }
+@@ -1652,8 +1691,11 @@
+       const uint64_t period =
+          UINT64_C(1000000000000) / (high ? VIDEOOUT_HIGH_REFRESH_MILLIHERTZ : VIDEOOUT_REFRESH_MILLIHERTZ);
+       const uint64_t now = os_time_get_nano();
+-      if (chain->hidden_due_ns > now)
++      if (chain->hidden_due_ns > now) {
++         const uint64_t start = pw_gpu_now();
+          os_time_nanosleep_until((int64_t)chain->hidden_due_ns);
++         pw_gpu_time(PW_HIDDEN, start);
++      }
+       chain->hidden_due_ns = MAX2(now, chain->hidden_due_ns) + period;
+       return VK_SUCCESS;
+    }

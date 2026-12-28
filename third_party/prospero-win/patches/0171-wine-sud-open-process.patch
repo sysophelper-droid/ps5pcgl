@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wine: dispatch fixed open_process under the client lock
+
+Wine 1313. Accept decimal PW_SUD_FAST 0 through 31 with PW_SUD=1. Bit 8 uses
+the existing locked handler and keeps its pipe and thread-death fallbacks.
+---
+diff --git a/wine/patches/1313-sud-open-process.patch b/wine/patches/1313-sud-open-process.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1313-sud-open-process.patch
+@@ -0,0 +1,54 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 23:30:00 +0100
++Subject: [PATCH] server: dispatch fixed open_process under the client lock
++
++Accept decimal PW_SUD_FAST 0 through 31 with PW_SUD=1. Bit 8 uses
++the existing locked handler and keeps its pipe and thread-death fallbacks.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/include/wine/ps5_sud_fast.h b/include/wine/ps5_sud_fast.h
++--- a/include/wine/ps5_sud_fast.h
+++++ b/include/wine/ps5_sud_fast.h
++@@ -5,7 +5,14 @@
++ static inline unsigned int ps5_fast_options(void)
++ {
++     const char *sud = getenv( "PW_SUD" ), *value = getenv( "PW_SUD_FAST" );
++-    if (!sud || strcmp( sud, "1" ) || !value || *value < '1' || *value > '7' || value[1]) return 0;
++-    return *value - '0';
+++    unsigned int bits = 0;
+++    if (!sud || strcmp( sud, "1" ) || !value || !*value) return 0;
+++    for (; *value; value++)
+++    {
+++        if (*value < '0' || *value > '9') return 0;
+++        bits = bits * 10 + (*value - '0');
+++        if (bits > 31) return 0;
+++    }
+++    return bits;
++ }
++ #endif
++diff --git a/server/request.c b/server/request.c
++--- a/server/request.c
+++++ b/server/request.c
++@@ -504,16 +504,18 @@
++ 
++     if (req != REQ_get_process_info && req != REQ_get_thread_info &&
++         req != REQ_get_process_vm_counters && req != REQ_get_process_debug_info &&
++-        req != REQ_get_thread_times) return 0;
+++        req != REQ_get_thread_times && req != REQ_open_process) return 0;
++     if (info->data_count || info->u.req.request_header.request_size || info->u.req.request_header.reply_size)
++         return 0;
++     use = __atomic_load_n( &enabled, __ATOMIC_RELAXED );
++     if (use < 0)
++     {
++-        use = ps5_fast_options() & 1;
+++        use = ps5_fast_options();
++         __atomic_store_n( &enabled, use, __ATOMIC_RELAXED );
++     }
++-    return use;
+++    /* open_process has no variable data. Use the same handler for
+++     * INVALID_CID, denied access, handle allocation and success. */
+++    return use & (req == REQ_open_process ? 8 : 1);
++ }
++ #endif
++ 

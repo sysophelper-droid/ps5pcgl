@@ -1,0 +1,526 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wine: count native calls, SUD origins and first writes
+
+Wine 1317. Extend the opt-in 1311 poll. Count native APIs at the ntdll and
+wineserver PRX boundary and pipe operations at their call sites.
+Sample cumulative process CPU on the title thread, never per call.
+---
+diff --git a/wine/ps5/pw_native_stats.c b/wine/ps5/pw_native_stats.c
+new file mode 100644
+--- /dev/null
++++ b/wine/ps5/pw_native_stats.c
+@@ -0,0 +1,36 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/* Linked only in the two PRXs with --wrap. Count the API calls below
++ * the VM cache, direct-memory splits, fallback paths and lazy mapping.
++ * No errno, allocations, thread lookup or timing in these wrappers. */
++#include <stddef.h>
++#include <time.h>
++#include "wine/ps5_native_stats.h"
++
++extern int __real_clock_gettime(clockid_t, struct timespec *);
++extern int __real_sched_yield(void);
++extern int __real_mprotect(void *, size_t, int);
++extern int __real_sceKernelMprotect(const void *, size_t, int);
++
++int __wrap_clock_gettime(clockid_t id, struct timespec *ts)
++{
++    ps5_native_hit(PS5_N_CLOCK);
++    return __real_clock_gettime(id, ts);
++}
++
++int __wrap_sched_yield(void)
++{
++    ps5_native_hit(PS5_N_YIELD);
++    return __real_sched_yield();
++}
++
++int __wrap_mprotect(void *base, size_t size, int prot)
++{
++    ps5_native_hit(PS5_N_PROTECT);
++    return __real_mprotect(base, size, prot);
++}
++
++int __wrap_sceKernelMprotect(const void *base, size_t size, int prot)
++{
++    ps5_native_hit(PS5_N_DIRECT_PROTECT);
++    return __real_sceKernelMprotect(base, size, prot);
++}
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -628,6 +628,9 @@
+     done
+     # A title cannot chdir: ntdll and wineserver each keep their own working
+     # directory, and their path calls go through it (wine/ps5/pw_wine_cwd.h).
++    "$sdk/bin/prospero-clang" -std=gnu11 -O2 -Wall -Wextra -Werror -fPIC -I"$tree/include" \
++        -c "$root/wine/ps5/pw_native_stats.c" -o "$prx/obj/pw_native_stats.o" || fail "cannot compile native counters"
++    stats_wraps="$prx/obj/pw_native_stats.o --wrap=clock_gettime --wrap=sched_yield --wrap=mprotect --wrap=sceKernelMprotect"
+     cwd_wraps=""
+     for name in $(grep -o '__wrap_[a-z_]*' "$root/wine/ps5/pw_wine_cwd_libc.c" | sed 's/^__wrap_//' |
+             LC_ALL=C sort -u); do
+@@ -657,7 +660,7 @@
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/wineserver_desc.c" \
+         pw_wineserver_connect pw_wine_thread_register pw_wine_thread_unregister pw_wineserver_call_direct pw_wineserver_try_fast_mutex \
+-        pw_wineserver_ptid_absent pw_wineserver_section_callbacks \
++        pw_wineserver_bind_counts pw_wineserver_ptid_absent pw_wineserver_section_callbacks \
+         pw_wineserver_mutex_backend \
+         pw_wineserver_sync_backend \
+         pw_cwd_share_changes \
+@@ -701,14 +704,14 @@
+         "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -fPIC -I"$root/wine/ps5" \
+             -c "$prx/obj/$unit.c" -o "$prx/obj/$unit.o" || fail "cannot compile $unit.c"
+     done
+-    link_prx ntdll dlls/ntdll/ntdll.so "$heap $dmem $shims $prx/obj/ntdll_desc.o $cwd_wraps"
++    link_prx ntdll dlls/ntdll/ntdll.so "$heap $dmem $shims $prx/obj/ntdll_desc.o $cwd_wraps $stats_wraps"
+     link_prx win32u dlls/win32u/win32u.so "$prx/obj/win32u_desc.o" "$prx/ntdll.shared.elf"
+     # ntdll loads it with its own dlopen; it has its own heap, needs no
+     # dlfcn of its own, and signals threads through the registry ntdll fills.
+     link_prx wineserver server/wineserver "$heap $prx/obj/pw_wine_compat.o \
+         $prx/obj/pw_wine_compat_libc.o $prx/obj/pw_wine_threads.o \
+         $prx/obj/pw_wine_threads_libc.o $prx/obj/wineserver_desc.o \
+-        $prx/obj/pw_wine_cwd.o $prx/obj/pw_wine_cwd_libc.o $cwd_wraps"
++        $prx/obj/pw_wine_cwd.o $prx/obj/pw_wine_cwd_libc.o $cwd_wraps $stats_wraps"
+     # The WoW64 CPU backend (wine/wowprospero): its Unix library runs i386
+     # code through the IA-32 DBT and imports ntdll's functions like win32u.
+     wow=""
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1524,8 +1524,24 @@
+ static void (*stats_poll)(StatsLine);
+ static uint64_t stats_last;
+ static unsigned stats_second;
++static unsigned long long native_sample[20];
++
++static void stats_cpu(uint64_t now)
++{
++    struct rusage ru;
++    if (!getrusage(RUSAGE_SELF, &ru))
++        PS5LOG_LOG("PW_CPU s=%u wall_us=%llu user_us=%llu kernel_us=%llu", stats_second,
++                   (unsigned long long)(now / 1000),
++                   (unsigned long long)ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec,
++                   (unsigned long long)ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec);
++}
++
+ static void stats_line(unsigned kind, unsigned id, unsigned long long count, unsigned tid, unsigned long long high)
+ {
++    if (kind == 4) {
++        if (id < sizeof(native_sample) / sizeof(*native_sample)) native_sample[id] = count;
++        return;
++    }
+     PS5LOG_LOG("PW_STATS s=%u kind=%u id=%u n=%llu tid=%04x top=%llu", stats_second, kind, id, count, tid, high);
+ }
+ static int online_aborted;  /* exit(1) also invokes the normal atexit hook */
+@@ -3247,6 +3263,7 @@
+         if (status == PW_OK && getenv("PW_SYSCALL_STATS") && !strcmp(getenv("PW_SYSCALL_STATS"), "1")) {
+             stats_poll = (void (*)(StatsLine))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_stats_poll");
+             stats_last = now_ns();
++            if (stats_poll) stats_cpu(stats_last);
+         }
+         if (status == PW_OK) audio_queue_begin();     /* the profile's environment is in place, Wine has not started */
+         /* PS5 PC Game Launcher (children): helper processes only with PW_CHILDREN=1 (the profile's env). */
+@@ -3426,7 +3443,16 @@
+         if (stats_poll && now - stats_last >= 1000000000ull) {
+             stats_last = now;
+             ++stats_second;
++            stats_cpu(now);
+             stats_poll(stats_line);
++            PS5LOG_LOG("PW_NATIVE s=%u mprotect=%llu direct_protect=%llu clock_gettime=%llu sched_yield=%llu "
++                       "send=%llu reply=%llu server_read=%llu server_write=%llu wake_read=%llu wake_write=%llu",
++                       stats_second, native_sample[0], native_sample[1], native_sample[2], native_sample[3],
++                       native_sample[4], native_sample[5], native_sample[6], native_sample[7], native_sample[8], native_sample[9]);
++            PS5LOG_LOG("PW_FAST s=%u absent=%llu tsc=%llu refresh=%llu native_qpc=%llu sud_qpc=%llu sud_open=%llu "
++                       "watch=%llu watch_fast=%llu reset=%llu get_reset=%llu",
++                       stats_second, native_sample[10], native_sample[11], native_sample[12], native_sample[13],
++                       native_sample[14], native_sample[15], native_sample[16], native_sample[17], native_sample[18], native_sample[19]);
+         }
+         PwPresentView view;
+         PwWineInput events[2 * PW_GAME_BUTTON_COUNT + 1];
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -297,6 +297,11 @@
+ {
+     static const char alive[] = "PW_WINE64 alive tick=%llu sink_calls=%lu ";
+     return !strcmp(format, "PW_STATS s=%u kind=%u id=%u n=%llu tid=%04x top=%llu") ||
++           !strcmp(format, "PW_CPU s=%u wall_us=%llu user_us=%llu kernel_us=%llu") ||
++           !strcmp(format, "PW_NATIVE s=%u mprotect=%llu direct_protect=%llu clock_gettime=%llu sched_yield=%llu "
++                       "send=%llu reply=%llu server_read=%llu server_write=%llu wake_read=%llu wake_write=%llu") ||
++           !strcmp(format, "PW_FAST s=%u absent=%llu tsc=%llu refresh=%llu native_qpc=%llu sud_qpc=%llu sud_open=%llu "
++                       "watch=%llu watch_fast=%llu reset=%llu get_reset=%llu") ||
+            !strcmp(format, "PW_ONLINE begin=1") ||
+            !strcmp(format, "PW_ONLINE sud=%d") ||
+            !strcmp(format, "PW_ONLINE channel=%d") ||
+diff --git a/wine/patches/1317-sud-native-stats.patch b/wine/patches/1317-sud-native-stats.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1317-sud-native-stats.patch
+@@ -0,0 +1,364 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 23:30:00 +0100
++Subject: [PATCH] ntdll: count native calls, SUD origins and first writes
++
++Extend the opt-in 1311 poll. Count native APIs at the ntdll and
++wineserver PRX boundary and pipe operations at their call sites.
++Sample cumulative process CPU on the title thread, never per call.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/include/Makefile.in b/include/Makefile.in
++--- a/include/Makefile.in
+++++ b/include/Makefile.in
++@@ -1142,6 +1142,7 @@
++ 	wine/plugplay.idl \
++ 	wine/ps5_mutex_backend.h \
++ 	wine/ps5_mutex_word.h \
+++	wine/ps5_native_stats.h \
++ 	wine/ps5_sud_fast.h \
++ 	wine/ps5_sync_backend.h \
++ 	wine/ps5_sync_spin.h \
++diff --git a/include/wine/ps5_native_stats.h b/include/wine/ps5_native_stats.h
++new file mode 100644
++--- /dev/null
+++++ b/include/wine/ps5_native_stats.h
++@@ -0,0 +1,28 @@
+++/* SPDX-License-Identifier: LGPL-2.1-or-later */
+++#ifndef PS5_NATIVE_STATS_H
+++#define PS5_NATIVE_STATS_H
+++/* PW_STATS kind 4. Count attempts, including short transfers and retries.
+++ * Same layout in ntdll and the in-process server. No logging, timestamps,
+++ * locks or per-thread lookups on a counted call, including signal paths. */
+++enum ps5_native_stat
+++{
+++    PS5_N_PROTECT, PS5_N_DIRECT_PROTECT, PS5_N_CLOCK, PS5_N_YIELD,
+++    PS5_N_SEND, PS5_N_REPLY, PS5_N_SERVER_READ, PS5_N_SERVER_WRITE,
+++    PS5_N_WAKE_READ, PS5_N_WAKE_WRITE, PS5_N_ABSENT, PS5_N_TSC,
+++    PS5_N_REFRESH, PS5_N_NATIVE_QPC, PS5_N_SUD_QPC, PS5_N_SUD_OPEN,
+++    PS5_N_WATCH, PS5_N_WATCH_FAST, PS5_N_RESET, PS5_N_GET_RESET,
+++    PS5_N_COUNT
+++};
+++
+++#ifdef __PROSPERO__
+++extern unsigned long long *ps5_native_counts __attribute__((visibility("hidden")));
+++
+++static inline void ps5_native_hit( enum ps5_native_stat id )
+++{
+++    unsigned long long *p = __atomic_load_n( &ps5_native_counts, __ATOMIC_ACQUIRE );
+++    if (p) __atomic_fetch_add( p + id, 1, __ATOMIC_RELAXED );
+++}
+++#else
+++#define ps5_native_hit(id) ((void)0)
+++#endif
+++#endif
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -86,6 +86,7 @@
++ #include "wine/server.h"
++ #include "wine/debug.h"
++ #include "unix_private.h"
+++#include "wine/ps5_native_stats.h"
++ #include "ddk/wdm.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(server);
++@@ -110,12 +111,16 @@
++ #ifdef __PROSPERO__
++ #include "wine/ps5_sud_fast.h"
++ unsigned int ps5_sud_fast;
+++unsigned long long *ps5_native_counts;
+++static unsigned long long ps5_sample[PS5_N_COUNT];
++ #include "ps5_call_stats.h"
++ 
++ /* Entered from the common dispatcher, after restoring the host FS. */
++ __attribute__((visibility("hidden"))) int ps5_stats_enabled;
++-__attribute__((visibility("hidden"))) void ps5_stats_nt( unsigned int id )
++-{
+++__attribute__((visibility("hidden"))) void ps5_stats_nt( unsigned int id, unsigned int sud )
+++{
+++    if (sud && (id & 0x3fff) == 49) ps5_native_hit( PS5_N_SUD_QPC );
+++    if (sud && (id & 0x3fff) == 38) ps5_native_hit( PS5_N_SUD_OPEN );
++     ps5_count_call( get_thread_data()->tid, id & 0x3fff );
++ }
++ #endif
++@@ -214,7 +219,9 @@
++ 
++         for (;;)
++         {
++-            ssize_t ret = write( request_fd, write_ptr, to_write );
+++            ssize_t ret;
+++            ps5_native_hit( PS5_N_SEND );
+++            ret = write( request_fd, write_ptr, to_write );
++             if (ret == to_write) return STATUS_SUCCESS;
++             if (ret < 0) break;
++             to_write -= ret;
++@@ -237,7 +244,9 @@
++ 
++         for (;;)
++         {
++-            ssize_t ret = writev( request_fd, vec, i + 1 );
+++            ssize_t ret;
+++            ps5_native_hit( PS5_N_SEND );
+++            ret = writev( request_fd, vec, i + 1 );
++             if (ret == to_write) return STATUS_SUCCESS;
++ #ifdef __PROSPERO__
++             if (ret < 0 && errno == EFAULT)
++@@ -283,6 +292,7 @@
++ 
++     for (;;)
++     {
+++        ps5_native_hit( PS5_N_REPLY );
++         if ((ret = read( reply_fd, buffer, size )) > 0)
++         {
++             if (!(size -= ret)) return;
++@@ -788,6 +798,7 @@
++     struct thread_data *data = get_thread_data();
++ 
++     if (!ps5_ptid_absent || !data->tid || !ps5_ptid_absent( data->tid, inprocess_teb(), pid )) return 0;
+++    ps5_native_hit( PS5_N_ABSENT );
++     if (ps5_stats_enabled) ps5_count_request( data->tid, REQ_open_process, 0 );
++     return 1;
++ }
++@@ -899,6 +910,7 @@
++     for (;;)
++     {
++         int ret;
+++        ps5_native_hit( PS5_N_WAKE_READ );
++         ret = read( wait_fd[0], &reply, sizeof(reply) );
++         if (ret == sizeof(reply))
++         {
++@@ -909,6 +921,7 @@
++             /* and now put the wrong one back in the pipe */
++             for (;;)
++             {
+++                ps5_native_hit( PS5_N_WAKE_WRITE );
++                 ret = write( wait_fd[1], &reply, sizeof(reply) );
++                 if (ret == sizeof(reply)) break;
++                 if (ret >= 0) server_protocol_error( "partial wakeup write %d\n", ret );
++@@ -2172,6 +2185,11 @@
++ #ifdef __PROSPERO__
++     share_name_changes( module );  /* before the server starts creating files */
++     ps5_server_module = module;
+++    if (ps5_stats_enabled)
+++    {
+++        void (*bind_counts)( unsigned long long *, unsigned int ) = dlsym( module, "pw_wineserver_bind_counts" );
+++        if (bind_counts) bind_counts( ps5_sample, PS5_N_COUNT );
+++    }
++     ps5_pass_remote_kill();        /* Wine patch 1161: before the server signals anything */
++ #endif
++     if (!(connect_server = dlsym( module, "pw_wineserver_connect" )))
++@@ -2530,6 +2548,7 @@
++     {
++         const char *stats = getenv( "PW_SYSCALL_STATS" );
++         ps5_stats_enabled = stats && !strcmp( stats, "1" );
+++        if (ps5_stats_enabled) __atomic_store_n( &ps5_native_counts, ps5_sample, __ATOMIC_RELEASE );
++     }
++ #endif
++     server_pid = -1;
++diff --git a/server/request.c b/server/request.c
++--- a/server/request.c
+++++ b/server/request.c
++@@ -60,6 +60,16 @@
++ #include "security.h"
++ #include "handle.h"
++ #include "request_handlers.h"
+++#include "wine/ps5_native_stats.h"
+++#ifdef __PROSPERO__
+++unsigned long long *ps5_native_counts;
+++
+++/* Called before the server starts. Both modules live for the process. */
+++DECLSPEC_EXPORT void pw_wineserver_bind_counts( unsigned long long *counts, unsigned int size )
+++{
+++    if (size == PS5_N_COUNT) __atomic_store_n( &ps5_native_counts, counts, __ATOMIC_RELEASE );
+++}
+++#endif
++ #ifdef WINE_INPROCESS_SERVER
++ #include "wine/server.h"
++ #include "wine/ps5_mutex_backend.h"
++@@ -213,6 +223,7 @@
++ {
++     int ret;
++ 
+++    ps5_native_hit( PS5_N_SERVER_WRITE );
++     if ((ret = write( get_unix_fd( thread->reply_fd ),
++                       (char *)thread->reply_data + thread->reply_size - thread->reply_towrite,
++                       thread->reply_towrite )) >= 0)
++@@ -240,6 +251,7 @@
++ 
++     if (!current->reply_size)
++     {
+++        ps5_native_hit( PS5_N_SERVER_WRITE );
++         if ((ret = write( get_unix_fd( current->reply_fd ),
++                           reply, sizeof(*reply) )) != sizeof(*reply)) goto error;
++     }
++@@ -252,6 +264,7 @@
++         vec[1].iov_base = current->reply_data;
++         vec[1].iov_len  = current->reply_size;
++ 
+++        ps5_native_hit( PS5_N_SERVER_WRITE );
++         if ((ret = writev( get_unix_fd( current->reply_fd ), vec, 2 )) < sizeof(*reply)) goto error;
++ 
++         if ((current->reply_towrite = current->reply_size - (ret - sizeof(*reply))))
++@@ -657,6 +670,7 @@
++ 
++     if (!thread->req_toread)  /* no pending request */
++     {
+++        ps5_native_hit( PS5_N_SERVER_READ );
++         if ((ret = read( get_unix_fd( thread->request_fd ), &thread->req,
++                          sizeof(thread->req) )) != sizeof(thread->req)) goto error;
++         if (!(thread->req_toread = thread->req.request_header.request_size))
++@@ -676,6 +690,7 @@
++     /* read the variable sized data */
++     for (;;)
++     {
+++        ps5_native_hit( PS5_N_SERVER_READ );
++         ret = read( get_unix_fd( thread->request_fd ),
++                     (char *)thread->req_data + thread->req.request_header.request_size
++                       - thread->req_toread,
++diff --git a/server/thread.c b/server/thread.c
++--- a/server/thread.c
+++++ b/server/thread.c
++@@ -59,6 +59,7 @@
++ #include "request.h"
++ #include "user.h"
++ #include "security.h"
+++#include "wine/ps5_native_stats.h"
++ #ifdef __PROSPERO__
++ #include "pw_children_rules.h"
++ #include "pw_children_budget.h"
++@@ -1510,6 +1511,7 @@
++     memset( &reply, 0, sizeof(reply) );
++     reply.cookie   = cookie;
++     reply.signaled = signaled;
+++    ps5_native_hit( PS5_N_WAKE_WRITE );
++     if ((ret = write( get_unix_fd( thread->wait_fd ), &reply, sizeof(reply) )) == sizeof(reply))
++         return 0;
++     if (ret >= 0)
++diff --git a/dlls/ntdll/unix/ps5_call_stats.h b/dlls/ntdll/unix/ps5_call_stats.h
++--- a/dlls/ntdll/unix/ps5_call_stats.h
+++++ b/dlls/ntdll/unix/ps5_call_stats.h
++@@ -54,6 +54,8 @@
++     unsigned int i, j;
++     ps5_count_t overflow = 0;
++ 
+++    for (i = 0; i < PS5_N_COUNT; ++i)
+++        sink( 4, i, __atomic_exchange_n( ps5_sample + i, 0, __ATOMIC_RELAXED ), 0, 0 );
++     memset( threads, 0, sizeof(threads) );
++     for (i = 0; i < PS5_STATS_SLOTS; ++i)
++     {
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -6904,6 +6904,9 @@
++                    "2:\n\t"
++ #elif defined(__PROSPERO__)
++                    "movb $0,0x340(%r13)\n\t"       /* amd64_thread_data()->syscall_dispatch (Wine 1290) */
+++                   /* r12 is saved, preserved across PW_RESTORE_FS, then
+++                    * reassigned to the handler after the statistics call. */
+++                   "movzbl 0x341(%r13),%r12d\n\t"
++                    "movb $0,0x341(%r13)\n\t"       /* amd64_thread_data()->sud_entry: the frame is coherent now */
++                    PW_RESTORE_FS
++ #elif defined(__FreeBSD__)
++@@ -6947,6 +6950,7 @@
++                    "pushq %r9\n\t"
++                    "movl 0xb0(%rcx),%edi\n\t"
++                    "cld\n\t"
+++                   "movl %r12d,%esi\n\t"
++                    "call ps5_stats_nt\n\t"
++                    "popq %r9\n\t"
++                    "popq %r8\n\t"
++diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
++--- a/dlls/ntdll/unix/sync.c
+++++ b/dlls/ntdll/unix/sync.c
++@@ -72,6 +72,7 @@
++ #include "wine/server.h"
++ #include "wine/debug.h"
++ #include "unix_private.h"
+++#include "wine/ps5_native_stats.h"
++ #include "wine/ps5_sync_backend.h"
++ 
++ WINE_DEFAULT_DEBUG_CHANNEL(sync);
++@@ -2596,6 +2597,7 @@
++         {
++             struct pw_qpc_anchor fresh;
++             NTSTATUS status = ps5_measure_anchor( &fresh, &value );
+++            ps5_native_hit( PS5_N_REFRESH );
++ 
++             if (!status)
++             {
++@@ -2609,7 +2611,12 @@
++         }
++         __atomic_store_n( &gate, 0, __ATOMIC_RELEASE );
++     }
++-    if (!have && !sampled) value = monotonic_counter();
+++    if (have) ps5_native_hit( PS5_N_TSC );
+++    else
+++    {
+++        ps5_native_hit( PS5_N_NATIVE_QPC );
+++        if (!sampled) value = monotonic_counter();
+++    }
++     before = __atomic_load_n( &last, __ATOMIC_RELAXED );
++     while (value > before)
++         if (__atomic_compare_exchange_n( &last, &before, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED ))
++@@ -2625,10 +2632,13 @@
++ NTSTATUS WINAPI NtQueryPerformanceCounter( LARGE_INTEGER *counter, LARGE_INTEGER *frequency )
++ {
++ #if defined(__PROSPERO__) && defined(__x86_64__)
++-    if (ps5_sud_fast & 16) counter->QuadPart = ps5_nt_counter();
+++    if (ps5_sud_fast & 16) counter->QuadPart = ps5_nt_counter(); /* includes fallback */
++     else
++ #endif
+++    {
+++        ps5_native_hit( PS5_N_NATIVE_QPC );
++         counter->QuadPart = monotonic_counter();
+++    }
++     if (frequency) frequency->QuadPart = TICKSPERSEC;
++     return STATUS_SUCCESS;
++ }
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -89,6 +89,7 @@
++ #include "wine/list.h"
++ #include "wine/rbtree.h"
++ #include "unix_private.h"
+++#include "wine/ps5_native_stats.h"
++ #include "wine/debug.h"
++ /* PS5 PC Game Launcher (memory, Wine patches 1089-1094): the decisions, header only,
++  * which the fork's tests/test_pw_wine_vm.c runs on the host (wine/ps5/memory). */
++@@ -6585,6 +6586,7 @@
++                  * of walking the pages and view tree again after repair.
++                  * Never infer guest write permission from the host union. */
++                 const BYTE watched = VPROT_COMMITTED | VPROT_READ | VPROT_WRITE | VPROT_WRITEWATCH;
+++                ps5_native_hit( PS5_N_WATCH );
++                 if ((ps5_sud_fast & 16) && vprot == watched && get_page_vprot( addr ) == watched &&
++                     !watch_page_active_count)
++                 {
++@@ -6592,6 +6594,7 @@
++ 
++                     if (prot & PROT_WRITE)
++                     {
+++                        ps5_native_hit( PS5_N_WATCH_FAST );
++                         if (mprotect_exec( page, host_page_size, prot )) goto failed_repair;
++                         set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
++                         ret = STATUS_SUCCESS;
++@@ -9247,6 +9250,7 @@
++         }
++         if (flags & WRITE_WATCH_FLAG_RESET && (enable_write_exceptions || !use_kernel_writewatch))
++         {
+++            ps5_native_hit( PS5_N_GET_RESET );
++             if (use_kernel_writewatch)
++                 set_page_vprot_exec_write_protect( base, size );
++             else
++@@ -9281,7 +9285,10 @@
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++ 
++     if (is_write_watch_range( base, size ))
+++    {
+++        ps5_native_hit( PS5_N_RESET );
++         reset_write_watches( base, size );
+++    }
++     else
++         status = STATUS_INVALID_PARAMETER;
++ 

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wine: reuse the checked write-watch repair protection
+
+Wine 1316. Bit 16 avoids the second host-page scan on a plain RW write watch.
+Keep the trap, host cache invalidation, mixed protection checks, debug
+watches, mprotect failure handling and write-watch reset granularity.
+---
+diff --git a/wine/patches/1316-sud-write-watch.patch b/wine/patches/1316-sud-write-watch.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1316-sud-write-watch.patch
+@@ -0,0 +1,39 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 23:30:00 +0100
++Subject: [PATCH] ntdll: reuse the checked write-watch repair protection
++
++Bit 16 avoids the second host-page scan on a plain RW write watch.
++Keep the trap, host cache invalidation, mixed protection checks, debug
++watches, mprotect failure handling and write-watch reset granularity.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -6579,6 +6579,25 @@
++             else
++             {
++ #ifdef __PROSPERO__
+++                /* A real reset still needs a first-write trap and a host
+++                 * permission change. For plain watched RW data, reuse the
+++                 * exact protection computed for the single host page instead
+++                 * of walking the pages and view tree again after repair.
+++                 * Never infer guest write permission from the host union. */
+++                const BYTE watched = VPROT_COMMITTED | VPROT_READ | VPROT_WRITE | VPROT_WRITEWATCH;
+++                if ((ps5_sud_fast & 16) && vprot == watched && get_page_vprot( addr ) == watched &&
+++                    !watch_page_active_count)
+++                {
+++                    int prot = get_host_page_unix_prot( page, page, page + host_page_size, 0, VPROT_WRITEWATCH );
+++
+++                    if (prot & PROT_WRITE)
+++                    {
+++                        if (mprotect_exec( page, host_page_size, prot )) goto failed_repair;
+++                        set_page_vprot_bits( page, host_page_size, 0, VPROT_WRITEWATCH );
+++                        ret = STATUS_SUCCESS;
+++                        goto report_fault;
+++                    }
+++                }
++                 /* Compute protection with the watch cleared, but only
++                  * record the write after the host accepts the change. */
++                 if (mprotect_range( page, host_page_size, 0, VPROT_WRITEWATCH )) goto failed_repair;

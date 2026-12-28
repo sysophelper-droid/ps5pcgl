@@ -1,0 +1,62 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:56:00 +0100
+Subject: [PATCH] radv/ps5: bound marker expansion and synchronize timeline reads
+
+DEATHLOOP only. More concurrent acquisition and observation must
+never turn a racing marker into a future completion.
+MIT as Mesa.
+---
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -73,7 +73,7 @@
+ uint64_t
+ radv_ps5_queue_poll(struct radv_ps5_queue *queue)
+ {
+-   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
++   uint64_t known = p_atomic_read(&queue->completed_seq);
+    /* The marker holds the low 32 bits of the newest sequence the GPU has run.
+     * Its CPU cache line may hold an older value, so it is evicted before the
+     * read, as ps5vk's marker poll does. */
+@@ -81,8 +81,16 @@
+    const uint32_t marker = *queue->marker;
+    /* The GPU never lags the CPU by 2^32 submissions, so the newest sequence
+     * with these low bits that is not past the submitted one is the one. */
+-   const uint64_t completed = submitted - (uint32_t)((uint32_t)submitted - marker);
+-   uint64_t known = p_atomic_read(&queue->completed_seq);
++   /* A submit can advance between reading submitted_seq and the GPU
++    * marker. With the old order, e.g. submitted=1, marker=2, unsigned
++    * subtraction could publish a near-UINT64_MAX completion forever.
++    * Bound both the lag and the observation window by the ring size.
++    * Even a reader suspended for a full wrap must not use a stale epoch. */
++   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
++   const uint32_t behind = (uint32_t)submitted - marker;
++   if (submitted - known > RADV_PS5_MAX_IN_FLIGHT || behind > submitted - known)
++      return p_atomic_read(&queue->completed_seq);
++   const uint64_t completed = submitted - behind;
+    while (completed > known) {
+       const uint64_t seen = p_atomic_cmpxchg(&queue->completed_seq, known, completed);
+       if (seen == known) {
+diff --git a/src/vulkan/runtime/vk_sync_timeline.c b/src/vulkan/runtime/vk_sync_timeline.c
+--- a/src/vulkan/runtime/vk_sync_timeline.c
++++ b/src/vulkan/runtime/vk_sync_timeline.c
+@@ -490,14 +490,11 @@
+ 
+    mtx_lock(&state->mutex);
+    VkResult result = vk_sync_timeline_gc_locked(device, state, true);
+-   mtx_unlock(&state->mutex);
+-
+-   if (result != VK_SUCCESS)
+-      return result;
+-
+-   *value = state->highest_past;
+-
+-   return VK_SUCCESS;
++   /* Snapshot under the same mutex as concurrent point retirement. */
++   if (result == VK_SUCCESS)
++      *value = state->highest_past;
++   mtx_unlock(&state->mutex);
++   return result;
+ }
+ 
+ static VkResult

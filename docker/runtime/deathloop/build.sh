@@ -20,7 +20,11 @@ if [[ $what != core ]]; then
   docker run --rm --network none -v ps5steam-pc5-radv:/from:ro -v "$volume:/w" -v "$patches:/patches:ro" ps5steam-radv:1 bash -ec '
     cp -a /from/. /w/; cd /w/PS5_Vulkan/.deps/work/radv-src
     grep -q "heap_info->allocated_vram = driver;" src/amd/vulkan/radv_physical_device.c
-    GIT_CEILING_DIRECTORIES=/w/PS5_Vulkan/.deps/work git apply --whitespace=nowarn /patches/deathloop/radv-0022-*.patch
+    GIT_CEILING_DIRECTORIES=/w/PS5_Vulkan/.deps/work git apply --whitespace=nowarn \
+      /patches/deathloop/radv-0022-count-visible-once.patch \
+      /patches/deathloop/radv-0023-reclaim-idle-sparse-pieces.patch \
+      /patches/deathloop/radv-0024-completion-snapshot.patch \
+      /patches/deathloop/radv-0025-queue-stats.patch
     cd ..; ninja -j3 -C radv-build-ps5-release src/amd/vulkan/libvulkan_radeon.a
     cp radv-build-ps5-release/src/amd/vulkan/libvulkan_radeon.a ../native/radv-release/lib/libvulkan_radeon.ps5.a'
   docker run --rm --network none -v "$volume:/w:ro" -v ps5steam-runtime-wineps5-patched:/p:ro -v ps5steam-runtime-wineps5-deps:/d:ro -v "$out:/out" \

@@ -1,0 +1,247 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:30:00 +0100
+Subject: [PATCH] wine: share a checked NT counter across SUD and PE callers
+
+Wine 1315. Bit 16 requests the existing title calibration. Use the validated
+0900 anchor in NtQueryPerformanceCounter. Keep native deadlines,
+the counter frequency, and a single maximum across all callers.
+---
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -363,6 +363,25 @@
+     return (uint64_t)value.tv_sec * 1000000000u + (uint64_t)value.tv_nsec;
+ }
+ 
++/* PW_SUD_FAST is a decimal mask in [0,31]. Collect the profile before
++ * building extra_env, so bit 16 can request the normal calibration. */
++static int sud_clock_requested(const PwGameEnv *env, size_t count)
++{
++    const char *sud = getenv("PW_SUD"), *mask = getenv("PW_SUD_FAST");
++    unsigned bits = 0;
++    for (size_t i = 0; i < count; ++i) {
++        if (!strcmp(env[i].name, "PW_SUD")) sud = env[i].value;
++        if (!strcmp(env[i].name, "PW_SUD_FAST")) mask = env[i].value;
++    }
++    if (!sud || strcmp(sud, "1") || !mask) return 0;
++    for (; *mask; ++mask) {
++        if (*mask < '0' || *mask > '9') return 0;
++        bits = bits * 10 + (*mask - '0');
++        if (bits > 31) return 0;
++    }
++    return (bits & 16) != 0;
++}
++
+ /* [runtime] fast_clock: the readers pw_tsc_measure takes. */
+ static uint64_t calibration_clock(void *context) { (void)context; return now_ns(); }
+ static uint64_t calibration_tsc(void *context) { (void)context; return __builtin_ia32_rdtsc(); }
+@@ -2515,6 +2534,7 @@
+         .extra_env = extra, .extra_env_count = WINE64_FIXED_ENV_COUNT,
+         .argc = 2, .argv = wine_argv, .stack_bytes = 16u << 20,
+     };
++    int sud_clock = 0;
+     static PwWineStart start;
+     static PwVideoOutPs5 video;
+     static PwPadPs5 pad;
+@@ -2579,6 +2599,7 @@
+     if (game) {
+         PwGameEnv env[PW_GAME_DEBUG_ENV_MAX];
+         size_t count = pw_game_debug_env(game, env);
++        sud_clock = sud_clock_requested(env, count);
+         for (size_t i = 0; i < count; ++i) {
+             if (!strcmp(env[i].name, "PW_SUD") && !strcmp(env[i].value, "1")) online_sud = 1;
+             if (strcmp(env[i].name, PW_HELPER_READY_ENV)) continue;
+@@ -2751,7 +2772,7 @@
+          * from the TSC only when told its frequency; measure it now, and
+          * leave the game on Wine's normal counter if the two measurements
+          * disagree or look wrong (src/pw_tsc_calibrate.h). */
+-        if (game->runtime.fast_clock) {
++        if (game->runtime.fast_clock || sud_clock) {
+             static char tsc_hz_text[24];
+             uint64_t hz = 0;
+             PwTscStatus clock_status = pw_tsc_measure(calibration_clock, calibration_tsc, NULL, &hz);
+diff --git a/wine/patches/1315-sud-nt-qpc.patch b/wine/patches/1315-sud-nt-qpc.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1315-sud-nt-qpc.patch
+@@ -0,0 +1,179 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Mon, 28 Dec 2026 23:30:00 +0100
++Subject: [PATCH] ntdll: share a checked NT counter across SUD and PE callers
++
++Bit 16 requests the existing title calibration. Use the validated
++0900 anchor in NtQueryPerformanceCounter. Keep native deadlines,
++the counter frequency, and a single maximum across all callers.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/process.c b/dlls/ntdll/unix/process.c
++--- a/dlls/ntdll/unix/process.c
+++++ b/dlls/ntdll/unix/process.c
++@@ -1597,6 +1597,12 @@
++         if (handle != NtCurrentProcess()) ret = STATUS_INVALID_HANDLE;
++         else if (size != len) ret = STATUS_INFO_LENGTH_MISMATCH;
++         else if (!info) ret = STATUS_ACCESS_VIOLATION;
+++#if defined(__PROSPERO__) && defined(__x86_64__)
+++        /* Private 0900 bypass negotiation. Two independent PE and Unix
+++         * maxima could run backwards on a transition. In NT clock mode
+++         * RtlQueryPerformanceCounter uses its ordinary NT fallback. */
+++        else if (ps5_sud_fast & 16) ret = STATUS_NOT_SUPPORTED;
+++#endif
++         else ret = ps5_qpc_anchor( info );
++         break;
++     case PW_TITLE_MENU_PROCESS_INFO:
++diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
++--- a/dlls/ntdll/unix/unix_private.h
+++++ b/dlls/ntdll/unix/unix_private.h
++@@ -337,6 +337,7 @@
++ extern unsigned int ps5_sud_fast;
++ extern int ps5_process_absent( unsigned int pid );
++ extern void ps5_yield_ignored(void);
+++extern ULONGLONG ps5_deadline_counter(void);
++ extern void ps5_sud_thread_gone(void);   /* Wine 1290 (signal_x86_64.c) */
++ extern void ps5_sud_quiesce(void);       /* Wine 1290 (signal_x86_64.c): before every process exit */
++ #endif
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -1346,10 +1346,15 @@
++ 
++     if (abs_timeout < 0)
++     {
+++#ifdef __PROSPERO__
+++        /* Absolute deadline in the server's native monotonic epoch. */
+++        abs_timeout -= ps5_deadline_counter();
+++#else
++         LARGE_INTEGER now;
++ 
++         NtQueryPerformanceCounter( &now, NULL );
++         abs_timeout -= now.QuadPart;
+++#endif
++     }
++ 
++     ret = server_select( select_op, size, flags, abs_timeout, NULL, &apc );
++diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
++--- a/dlls/ntdll/unix/sync.c
+++++ b/dlls/ntdll/unix/sync.c
++@@ -2304,7 +2304,7 @@
++         if (basic_info->RemainingTime.QuadPart > 0) NtQuerySystemTime( &now );
++         else
++         {
++-            NtQueryPerformanceCounter( &now, NULL );
+++            now.QuadPart = monotonic_counter();
++             basic_info->RemainingTime.QuadPart = -basic_info->RemainingTime.QuadPart;
++         }
++ 
++@@ -2559,12 +2559,76 @@
++ }
++ 
++ 
+++#ifdef __PROSPERO__
+++ULONGLONG ps5_deadline_counter(void)
+++{
+++    return monotonic_counter();
+++}
+++
+++#ifdef __x86_64__
+++#include "../pw_qpc_clock.h"
+++static NTSTATUS ps5_measure_anchor( void *args, uint64_t *native );
+++
+++static inline uint64_t ps5_counter_tsc(void)
+++{
+++    unsigned int lo, hi;
+++    __asm__ volatile( "lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory" );
+++    return ((uint64_t)hi << 32) | lo;
+++}
+++
+++/* 0900's checked, one-second anchor. The owner never touches the
+++ * application's buffer. Contention or reentry takes the native path
+++ * instead of spinning behind a suspended thread. All samples, including
+++ * native fallbacks and refreshes, share one atomic maximum. */
+++static uint64_t ps5_nt_counter(void)
+++{
+++    static struct pw_qpc_anchor anchor;
+++    static unsigned int gate;
+++    static int disabled;
+++    static uint64_t last;
+++    uint64_t value, before;
+++    int have = 0, sampled = 0;
+++
+++    if (!__atomic_exchange_n( &gate, 1, __ATOMIC_ACQUIRE ))
+++    {
+++        if (anchor.validated) have = pw_qpc_read_anchor( &anchor, ps5_counter_tsc(), &value );
+++        if (!have && !disabled)
+++        {
+++            struct pw_qpc_anchor fresh;
+++            NTSTATUS status = ps5_measure_anchor( &fresh, &value );
+++
+++            if (!status)
+++            {
+++                anchor = fresh;
+++                have = pw_qpc_read_anchor( &anchor, ps5_counter_tsc(), &value );
+++            }
+++            /* A rejected timing bracket already contains a valid native
+++             * sample. Do not read the clock a second time under load. */
+++            else if (status == STATUS_RETRY) sampled = 1;
+++            else disabled = 1;
+++        }
+++        __atomic_store_n( &gate, 0, __ATOMIC_RELEASE );
+++    }
+++    if (!have && !sampled) value = monotonic_counter();
+++    before = __atomic_load_n( &last, __ATOMIC_RELAXED );
+++    while (value > before)
+++        if (__atomic_compare_exchange_n( &last, &before, value, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED ))
+++            return value;
+++    return before;
+++}
+++#endif
+++#endif
+++
++ /******************************************************************************
++  *              NtQueryPerformanceCounter (NTDLL.@)
++  */
++ NTSTATUS WINAPI NtQueryPerformanceCounter( LARGE_INTEGER *counter, LARGE_INTEGER *frequency )
++ {
++-    counter->QuadPart = monotonic_counter();
+++#if defined(__PROSPERO__) && defined(__x86_64__)
+++    if (ps5_sud_fast & 16) counter->QuadPart = ps5_nt_counter();
+++    else
+++#endif
+++        counter->QuadPart = monotonic_counter();
++     if (frequency) frequency->QuadPart = TICKSPERSEC;
++     return STATUS_SUCCESS;
++ }
++@@ -3919,7 +3983,7 @@
++ /* The bypass stays disabled until the platform's TSC has been independently
++  * validated on every allowed CPU. A frequency override alone is insufficient. */
++ #include "../pw_qpc_clock.h"
++-NTSTATUS ps5_qpc_anchor( void *args )
+++static NTSTATUS ps5_measure_anchor( void *args, uint64_t *native )
++ {
++ #if defined(__PROSPERO__) && defined(__x86_64__)
++     struct pw_qpc_anchor *anchor = args;
++@@ -3940,12 +4004,22 @@
++     counter = monotonic_counter();
++     __asm__ volatile( "lfence; rdtsc" : "=a"(lo), "=d"(hi) :: "memory" );
++     t1 = ((uint64_t)hi << 32) | lo;
++-    if (t1 < t0 || t1 - t0 > hz / 200000) return STATUS_RETRY;
+++    if (t1 < t0 || t1 - t0 > hz / 200000)
+++    {
+++        if (native) *native = counter;
+++        return STATUS_RETRY;
+++    }
++     if (!pw_qpc_make_anchor( anchor, t0 + (t1 - t0) / 2, counter, hz, 1 ))
++         return STATUS_NOT_SUPPORTED;
++     return STATUS_SUCCESS;
++ #else
++     (void)args;
+++    (void)native;
++     return STATUS_NOT_SUPPORTED;
++ #endif
++ }
+++
+++NTSTATUS ps5_qpc_anchor( void *args )
+++{
+++    return ps5_measure_anchor( args, NULL );
+++}

@@ -1,0 +1,496 @@
+From: sysophelper <sysophelper@gmail.com>
+Date: Mon, 28 Dec 2026 23:56:00 +0100
+Subject: [PATCH] vkd3d: count fresh fence completions and separate the waiting stages
+
+PW_SYSCALL_STATS=1 in DEATHLOOP. The two histograms time the public
+Signal call and the last matching Execute submit through publication.
+Probe the timeline on sampled misses to detect late CPU publication.
+Never use a probe result as a D3D12 fence value.
+LGPL-2.1-or-later.
+---
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -27,6 +27,72 @@
+ #ifdef VKD3D_ENABLE_RENDERDOC
+ #include "vkd3d_renderdoc.h"
+ #endif
++
++uint64_t pw_counts[PW_COUNT];
++
++/* Intervals from active Present/Signal calls. No logging from a queue
++ * critical section. Individual increments can straddle the snapshot. */
++void pw_report(void)
++{
++    static uint64_t last;
++    uint64_t now, prev, v[PW_COUNT];
++    unsigned int i;
++
++    if (!pw_stats)
++        return;
++    now = pw_now();
++    prev = __atomic_load_n(&last, __ATOMIC_RELAXED);
++    if (now < prev + 1000000000ull ||
++            !__atomic_compare_exchange_n(&last, &prev, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED) || !prev)
++        return;
++    for (i = 0; i < PW_COUNT; i++)
++        v[i] = __atomic_exchange_n(&pw_counts[i], 0, __ATOMIC_RELAXED);
++
++    INFO("PW_FENCE dt_us=%"PRIu64" create=%"PRIu64" signal=%"PRIu64" cpu=%"PRIu64
++            " fresh=%"PRIu64" done=%"PRIu64" poll=%"PRIu64" hit=%"PRIu64"\n",
++            (now - prev) / 1000, v[PW_CREATED], v[PW_SIGNAL], v[PW_CPU_SIGNAL],
++            v[PW_FRESH], v[PW_DONE], v[PW_POLL], v[PW_HIT]);
++    INFO("PW_HIST signal=%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64
++            " submit=%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64",%"PRIu64"\n",
++            v[PW_END_TO_END], v[PW_END_TO_END+1], v[PW_END_TO_END+2], v[PW_END_TO_END+3], v[PW_END_TO_END+4],
++            v[PW_EXECUTE], v[PW_EXECUTE+1], v[PW_EXECUTE+2], v[PW_EXECUTE+3], v[PW_EXECUTE+4]);
++    INFO("PW_ROUTE same=%"PRIu64" same_vk=%"PRIu64" in_pre=%"PRIu64" in_back=%"PRIu64
++            " done_pre=%"PRIu64" push_lock_us=%"PRIu64" push_held_us=%"PRIu64"\n",
++            v[PW_SAME], v[PW_SAME_VK], v[PW_IN_CALLER], v[PW_IN_WORKER], v[PW_DURING],
++            v[PW_PUSH_LOCK]/1000, v[PW_PUSH_HELD]/1000);
++    INFO("PW_WORK direct=%"PRIu64" compute=%"PRIu64" copy=%"PRIu64
++            " post_us=%"PRIu64" worker_us=%"PRIu64
++            " wait_us=%"PRIu64" probe=%"PRIu64" ready=%"PRIu64" lag_us=%"PRIu64"\n",
++            v[PW_DIRECT], v[PW_COMPUTE], v[PW_COPY],
++            v[PW_POST]/1000, v[PW_WORKER]/1000, v[PW_VK_WAIT]/1000, v[PW_PROBE], v[PW_READY], v[PW_LAG]/1000);
++    INFO("PW_QUEUE lock_us=%"PRIu64" held_us=%"PRIu64" submit_us=%"PRIu64" present_us=%"PRIu64
++            " latency_us=%"PRIu64" pre=%"PRIu64" back=%"PRIu64" pre_us=%"PRIu64
++            " back_us=%"PRIu64" prep_us=%"PRIu64"\n", v[PW_LOCK]/1000, v[PW_HELD]/1000,
++            v[PW_SUBMIT]/1000, v[PW_PRESENT]/1000, v[PW_LATENCY]/1000, v[PW_PRE], v[PW_BACK],
++            v[PW_PRE_NS]/1000, v[PW_BACK_NS]/1000, v[PW_PREP]/1000);
++}
++
++static unsigned int pw_bucket(uint64_t ns)
++{
++    return ns < 1000000 ? 0 : ns < 4000000 ? 1 : ns < 12000000 ? 2 : ns <= 20000000 ? 3 : 4;
++}
++
++static void pw_completed(struct d3d12_fence *fence)
++{
++    uint64_t now = pw_now();
++    uint64_t ready = __atomic_load_n(&fence->pw_ready_ns, __ATOMIC_RELAXED);
++
++    pw_add(PW_DONE, 1);
++    pw_add(PW_END_TO_END + pw_bucket(now - fence->pw_request_ns), 1);
++    if (fence->pw_submit_ns && now >= fence->pw_submit_ns)
++        pw_add(PW_EXECUTE + pw_bucket(now - fence->pw_submit_ns), 1);
++    pw_time(PW_WORKER, fence->pw_post_ns, now);
++    if (ready && ready <= now)
++    {
++        pw_add(PW_READY, 1);
++        pw_time(PW_LAG, ready, now);
++    }
++}
+ 
+ enum { PW_POLL_OFF, PW_POLL_NEW, PW_POLL_ONE };
+ 
+@@ -321,6 +387,7 @@
+ 
+ VkQueue vkd3d_queue_acquire(struct vkd3d_queue *queue)
+ {
++    uint64_t start = pw_now();
+     int rc;
+ 
+     TRACE("queue %p.\n", queue);
+@@ -331,6 +398,8 @@
+         return VK_NULL_HANDLE;
+     }
+ 
++    queue->pw_locked_ns = pw_now();
++    pw_time(PW_LOCK, start, queue->pw_locked_ns);
+     assert(queue->vk_queue);
+     return queue->vk_queue;
+ }
+@@ -338,6 +407,7 @@
+ void vkd3d_queue_release(struct vkd3d_queue *queue)
+ {
+     TRACE("queue %p.\n", queue);
++    pw_time(PW_HELD, queue->pw_locked_ns, pw_now());
+     pthread_mutex_unlock(&queue->mutex);
+ }
+ 
+@@ -833,7 +903,9 @@
+         }
+         else
+         {
++            uint64_t start = pw_now();
+             vr = VK_CALL(vkWaitSemaphores(device->vk_device, &wait_info, timeout));
++            pw_time(PW_VK_WAIT, start, pw_now());
+         }
+ 
+         if (vr != VK_SUCCESS)
+@@ -1421,6 +1493,12 @@
+         {
+             if (fence->signal_count == fence->pending_updates[i].update_count)
+             {
++                if (fence->signal_count == 1 && fence->pw_request_ns)
++                {
++                    if (worker && __atomic_load_n(&worker->queue->pw_pre, __ATOMIC_RELAXED))
++                        pw_add(PW_DURING, 1);
++                    pw_completed(fence);
++                }
+                 fence->virtual_value = fence->pending_updates[i].virtual_value;
+                 __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
+                 d3d12_fence_signal_external_events_locked(fence, worker);
+@@ -1563,7 +1641,9 @@
+ static UINT64 STDMETHODCALLTYPE d3d12_fence_GetCompletedValue(d3d12_fence_iface *iface)
+ {
+     struct d3d12_fence *fence = impl_from_ID3D12Fence1(iface);
+-    uint64_t completed_value;
++    uint64_t completed_value, target = 0;
++    VkSemaphore probe = VK_NULL_HANDLE;
++    bool polling = false;
+     int rc;
+ 
+     TRACE("iface %p.\n", iface);
+@@ -1575,6 +1655,8 @@
+     if (__atomic_load_n(&fence->pw_poll, __ATOMIC_RELAXED) == PW_POLL_ONE)
+     {
+         unsigned int i;
++        polling = true;
++        pw_add(PW_POLL, 1);
+         for (i = 0; i < 2048 && __atomic_load_n(&fence->pw_poll, __ATOMIC_RELAXED) == PW_POLL_ONE; i++)
+             vkd3d_pause();
+     }
+@@ -1585,7 +1667,31 @@
+         return 0;
+     }
+     completed_value = fence->virtual_value;
++    if (pw_stats && polling)
++    {
++        if (completed_value == 1)
++            pw_add(PW_HIT, 1);
++        else if (fence->pw_request_ns && fence->pending_updates_count == 1 &&
++                !__atomic_load_n(&fence->pw_ready_ns, __ATOMIC_RELAXED) && !(fence->pw_samples++ & 7))
++        {
++            probe = fence->pending_updates[0].vk_semaphore;
++            target = fence->pending_updates[0].vk_semaphore_value;
++        }
++    }
+     pthread_mutex_unlock(&fence->mutex);
++
++    /* Diagnostic only. Device-owned queue timeline, held alive by the
++     * fence. Never retain a pointer into pending_updates across unlock. */
++    if (probe)
++    {
++        const struct vkd3d_vk_device_procs *vk_procs = &fence->device->vk_procs;
++        uint64_t value, zero = 0;
++        pw_add(PW_PROBE, 1);
++        if (VK_CALL(vkGetSemaphoreCounterValue(fence->device->vk_device, probe, &value)) == VK_SUCCESS &&
++                value >= target)
++            __atomic_compare_exchange_n(&fence->pw_ready_ns, &zero, pw_now(), false,
++                    __ATOMIC_RELAXED, __ATOMIC_RELAXED);
++    }
+     return completed_value;
+ }
+ 
+@@ -1692,6 +1798,7 @@
+ 
+     TRACE("iface %p, value %#"PRIx64".\n", iface, value);
+ 
++    pw_add(PW_CPU_SIGNAL, 1);
+     return d3d12_fence_signal_cpu_timeline_semaphore(fence, value);
+ }
+ 
+@@ -22381,6 +22488,8 @@
+ 
+     d3d12_fence_iface_inc_ref((d3d12_fence_iface *)fence_iface);
+ 
++    sub.signal.pw_request_ns = 0;
++    pw_add(PW_SIGNAL, 1);
+     if (pw_deathloop && !is_shared_ID3D12Fence(fence_iface))
+     {
+         struct d3d12_fence *fence = impl_from_ID3D12Fence(fence_iface);
+@@ -22390,11 +22499,22 @@
+         if (value != 1 || !__atomic_compare_exchange_n(&fence->pw_poll, &expected,
+                 PW_POLL_ONE, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+             __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
++        else if (pw_stats)
++        {
++            sub.signal.pw_request_ns = pw_now();
++            pw_add(PW_FRESH, 1);
++            pw_add(command_queue->desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT ? PW_DIRECT :
++                    command_queue->desc.Type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? PW_COMPUTE : PW_COPY, 1);
++            pw_add(PW_SAME, __atomic_load_n(&command_queue->pw_presented, __ATOMIC_RELAXED));
++            pw_add(PW_IN_CALLER, !!__atomic_load_n(&command_queue->pw_pre, __ATOMIC_RELAXED));
++            pw_add(PW_IN_WORKER, !!__atomic_load_n(&command_queue->pw_back, __ATOMIC_RELAXED));
++        }
+     }
+     sub.type = VKD3D_SUBMISSION_SIGNAL;
+     sub.signal.fence = (d3d12_fence_iface *)fence_iface;
+     sub.signal.value = value;
+     d3d12_command_queue_add_submission(command_queue, &sub);
++    pw_report();
+     return S_OK;
+ }
+ 
+@@ -22987,6 +23107,15 @@
+     d3d12_fence_lock(fence);
+ 
+     update_count = d3d12_fence_add_pending_signal_locked(fence, value, command_queue);
++    if (update_count == 1 && command_queue->pw_request_ns)
++    {
++        pw_add(PW_SAME_VK, __atomic_load_n(&command_queue->vkd3d_queue->pw_presented, __ATOMIC_RELAXED));
++        fence->pw_request_ns = command_queue->pw_request_ns;
++        fence->pw_post_ns = pw_now();
++        pw_time(PW_POST, fence->pw_request_ns, fence->pw_post_ns);
++        if (command_queue->pw_submit_value && command_queue->pw_submit_value == command_queue->last_submission_timeline_value)
++            fence->pw_submit_ns = command_queue->pw_submit_ns;
++    }
+ 
+     memset(&fence_info, 0, sizeof(fence_info));
+     fence_info.vk_semaphore = command_queue->vkd3d_queue->submission_timeline;
+@@ -23755,6 +23884,8 @@
+         assert(!is_last || command_queue->serializing_semaphore || !fallback);
+ 
+         proxy_fence = vkd3d_queue_get_signal_fence_proxy_locked(vkd3d_queue);
++        command_queue->pw_submit_ns = pw_now();
++        command_queue->pw_submit_value = 0;
+ 
+         if (fallback)
+         {
+@@ -23778,6 +23909,7 @@
+             ERR("Failed to submit queue(s), vr %d.\n", vr);
+         }
+ 
++        pw_time(PW_SUBMIT, command_queue->pw_submit_ns, pw_now());
+         if (is_first)
+             d3d12_command_queue_finalize_waits(command_queue, vr);
+ 
+@@ -23813,6 +23945,7 @@
+ 
+         /* Update timeline value *after* waiting for staggered submissions */
+         command_queue->last_submission_timeline_value = signal_semaphore_infos[0].value;
++        command_queue->pw_submit_value = command_queue->last_submission_timeline_value;
+         is_first = false;
+         serialize_transition = false;
+     }
+@@ -24342,9 +24475,15 @@
+     if (d3d12_device_use_embedded_mutable_descriptors(queue->device))
+         vkd3d_memcpy_non_temporal_barrier();
+ 
+-    pthread_mutex_lock(&queue->queue_lock);
+-    d3d12_command_queue_add_submission_locked(queue, sub);
+-    pthread_mutex_unlock(&queue->queue_lock);
++    {
++        uint64_t start = pw_now(), held;
++        pthread_mutex_lock(&queue->queue_lock);
++        held = pw_now();
++        d3d12_command_queue_add_submission_locked(queue, sub);
++        pthread_mutex_unlock(&queue->queue_lock);
++        pw_time(PW_PUSH_LOCK, start, held);
++        pw_time(PW_PUSH_HELD, held, pw_now());
++    }
+ }
+ 
+ static void d3d12_command_queue_acquire_serialized(struct d3d12_command_queue *queue)
+@@ -24460,7 +24599,9 @@
+             d3d12_command_queue_flush_waiters(queue, 0u);
+ 
+             VKD3D_REGION_BEGIN(queue_signal);
++            queue->pw_request_ns = submission.signal.pw_request_ns;
+             d3d12_command_queue_signal_inline(queue, submission.signal.fence, submission.signal.value);
++            queue->pw_request_ns = 0;
+             d3d12_fence_iface_dec_ref(submission.signal.fence);
+             VKD3D_REGION_END(queue_signal);
+             break;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1306,7 +1306,7 @@
+     {"no_nvx", VKD3D_CONFIG_FLAG_NO_NVX},
+ };
+ 
+-bool pw_deathloop;
++bool pw_deathloop, pw_stats;
+ 
+ static void vkd3d_config_flags_init_once(void)
+ {
+@@ -1314,6 +1314,8 @@
+ 
+     pw_deathloop = vkd3d_get_env_var("VKD3D_DEATHLOOP_TIER2", config, sizeof(config)) &&
+             !strcmp(config, "1") && vkd3d_get_program_name(config) && !ascii_strcasecmp(config, "Deathloop.exe");
++
++    pw_stats = pw_deathloop && vkd3d_get_env_var("PW_SYSCALL_STATS", config, sizeof(config)) && !strcmp(config, "1");
+ 
+     vkd3d_get_env_var("VKD3D_CONFIG", config, sizeof(config));
+     vkd3d_config_flags = vkd3d_parse_debug_options(config, vkd3d_config_options, ARRAY_SIZE(vkd3d_config_options));
+@@ -7521,7 +7523,10 @@
+     if (flags & D3D12_FENCE_FLAG_SHARED)
+     {
+         if (SUCCEEDED(hr = d3d12_shared_fence_create(device, initial_value, flags, &shared_object)))
++        {
++            pw_add(PW_CREATED, 1);
+             return return_interface(&shared_object->ID3D12Fence_iface, &IID_ID3D12Fence, riid, fence);
++        }
+ 
+         if (hr != E_NOTIMPL)
+             return hr;
+@@ -7532,6 +7537,7 @@
+     if (FAILED(hr = d3d12_fence_create(device, initial_value, flags, &object)))
+         return hr;
+ 
++    pw_add(PW_CREATED, 1);
+     return return_interface(&object->ID3D12Fence_iface, &IID_ID3D12Fence, riid, fence);
+ }
+ 
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -1220,6 +1220,8 @@
+ 
+     /* Need to process this task in queue thread to deal with wait-before-signal.
+      * All interesting works happens in the callback. */
++    if (pw_stats)
++        __atomic_store_n(&chain->queue->pw_presented, 1, __ATOMIC_RELAXED);
+     request->pw_acquire = pw_acquire_before_enqueue(chain, request, PresentFlags);
+     chain->user.blit_count += 1;
+     d3d12_command_queue_enqueue_callback(chain->queue, dxgi_vk_swap_chain_present_callback, chain);
+@@ -1234,7 +1236,12 @@
+ 
+     /* Relevant if application does not use latency fence, or we force a lower latency through VKD3D_SWAPCHAIN_FRAME_LATENCY overrides. */
+     if (vkd3d_native_sync_handle_is_valid(chain->frame_latency_event_internal))
++    {
++        uint64_t start = pw_now();
+         dxgi_vk_swap_chain_wait_internal_handle(chain, low_latency_enable);
++        pw_time(PW_LATENCY, start, pw_now());
++    }
++    pw_report();
+ 
+     /* For latency debug purposes. Consider a frame to begin when we return from Present() with the next user index set.
+      * This isn't necessarily correct if the application does WaitSingleObject() on the latency right after this call.
+@@ -2845,6 +2852,7 @@
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
+     VkDevice device = chain->queue->device->vk_device;
++    uint64_t start = pw_now();
+     uint64_t previous = chain->user.present_count - 1;
+     uint64_t consumed, completed;
+     uint32_t index, image;
+@@ -2889,12 +2897,20 @@
+     if (vr != VK_SUCCESS)
+         return vr;
+ 
++    pw_time(PW_PREP, start, pw_now());
++    if (pw_stats)
++        __atomic_fetch_add(&chain->queue->pw_pre, 1, __ATOMIC_RELAXED);
++    start = pw_now();
+     vr = VK_CALL(vkAcquireNextImageKHR(device, chain->present.vk_swapchain, 20000000ull,
+             chain->present.vk_acquire_semaphore[index], VK_NULL_HANDLE, &image));
++    pw_time(PW_PRE_NS, start, pw_now());
++    if (pw_stats)
++        __atomic_fetch_sub(&chain->queue->pw_pre, 1, __ATOMIC_RELAXED);
+     if (vr == VK_TIMEOUT || vr == VK_NOT_READY)
+         return VK_NOT_READY;
+     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)
+     {
++        pw_add(PW_PRE, 1);
+         chain->present.acquire_semaphore_index = index;
+         chain->present.acquire_semaphore_signalled[index] = true;
+         chain->present.current_backbuffer_index = image;
+@@ -3111,7 +3127,16 @@
+      * SUBOPTIMAL. A recreated swapchain always needs a new acquire. */
+     vr = chain->request.pw_acquire;
+     if (retry_counter || vr == VK_NOT_READY)
++    {
++        uint64_t start = pw_now();
++        if (pw_stats)
++            __atomic_fetch_add(&chain->queue->pw_back, 1, __ATOMIC_RELAXED);
+         vr = dxgi_vk_swap_chain_try_acquire_next_image(chain);
++        if (pw_stats)
++            __atomic_fetch_sub(&chain->queue->pw_back, 1, __ATOMIC_RELAXED);
++        pw_add(PW_BACK, 1);
++        pw_time(PW_BACK_NS, start, pw_now());
++    }
+     VKD3D_DEVICE_REPORT_FAULT_AND_BREADCRUMB_IF(chain->queue->device, vr == VK_ERROR_DEVICE_LOST);
+ 
+     /* Handle any errors and retry as needed. If we cannot make meaningful forward progress, just give up and retry later. */
+@@ -3238,7 +3263,13 @@
+ 
+     vk_queue = vkd3d_queue_acquire(chain->queue->vkd3d_queue);
+     VKD3D_REGION_BEGIN(queue_present);
+-    vr = VK_CALL(vkQueuePresentKHR(vk_queue, &present_info));
++    {
++        uint64_t start = pw_now();
++        if (pw_stats)
++            __atomic_store_n(&chain->queue->vkd3d_queue->pw_presented, 1, __ATOMIC_RELAXED);
++        vr = VK_CALL(vkQueuePresentKHR(vk_queue, &present_info));
++        pw_time(PW_PRESENT, start, pw_now());
++    }
+     VKD3D_REGION_END(queue_present);
+     vkd3d_queue_release(chain->queue->vkd3d_queue);
+ 
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -584,7 +584,34 @@
+ void d3d_destruction_notifier_free(struct d3d_destruction_notifier *notifier);
+ void d3d_destruction_notifier_notify(struct d3d_destruction_notifier *notifier);
+ 
+-extern bool pw_deathloop;
++extern bool pw_deathloop, pw_stats;
++enum pw_metric
++{
++    PW_CREATED, PW_SIGNAL, PW_CPU_SIGNAL, PW_FRESH, PW_DONE, PW_POLL, PW_HIT,
++    PW_DIRECT, PW_COMPUTE, PW_COPY, PW_SAME, PW_SAME_VK, PW_IN_CALLER, PW_IN_WORKER, PW_DURING, PW_PUSH_LOCK, PW_PUSH_HELD,
++    PW_POST, PW_WORKER, PW_VK_WAIT, PW_PROBE, PW_READY, PW_LAG, PW_LOCK, PW_HELD,
++    PW_SUBMIT, PW_PRESENT, PW_LATENCY, PW_PRE, PW_BACK, PW_PRE_NS, PW_BACK_NS, PW_PREP,
++    PW_END_TO_END, PW_EXECUTE = PW_END_TO_END + 5, PW_COUNT = PW_EXECUTE + 5
++};
++extern uint64_t pw_counts[PW_COUNT];
++void pw_report(void);
++
++static inline void pw_add(enum pw_metric metric, uint64_t n)
++{
++    if (pw_stats)
++        __atomic_fetch_add(&pw_counts[metric], n, __ATOMIC_RELAXED);
++}
++
++static inline uint64_t pw_now(void)
++{
++    return pw_stats ? vkd3d_get_current_time_ns() : 0;
++}
++
++static inline void pw_time(enum pw_metric metric, uint64_t start, uint64_t end)
++{
++    if (start && end >= start)
++        pw_add(metric, end - start);
++}
+ 
+ /* ID3D12Fence */
+ struct d3d12_fence_value
+@@ -633,6 +660,8 @@
+ 
+     /* Polling hint only. The mutex still protects the actual answer. */
+     uint32_t pw_poll;
++    unsigned int pw_samples;
++    uint64_t pw_request_ns, pw_post_ns, pw_submit_ns, pw_ready_ns;
+     uint64_t max_pending_virtual_timeline_value;
+     uint64_t virtual_value;
+     uint64_t signal_count;
+@@ -3463,6 +3492,8 @@
+ 
+ struct vkd3d_queue
+ {
++    uint32_t pw_presented;
++    uint64_t pw_locked_ns;
+     /* Access to VkQueue must be externally synchronized. */
+     pthread_mutex_t mutex;
+ 
+@@ -3570,6 +3601,7 @@
+ 
+ struct d3d12_command_queue_submission_signal
+ {
++    uint64_t pw_request_ns;
+     d3d12_fence_iface *fence;
+     UINT64 value;
+ };
+@@ -3702,6 +3734,8 @@
+     uint64_t drain_count;
+     uint64_t queue_drain_count;
+ 
++    uint32_t pw_presented, pw_pre, pw_back;
++    uint64_t pw_submit_ns, pw_submit_value, pw_request_ns;
+     uint64_t last_submission_timeline_value;
+     UINT64 last_submission_time_ns;
+     bool stagger_submissions;
