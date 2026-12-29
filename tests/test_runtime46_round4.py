@@ -9,15 +9,15 @@ import tempfile
 import unittest
 from unittest.mock import patch as mock_patch
 
-from tests.test_runtime46 import ROOT, added, ctest, patch, pins
+from tests.test_runtime46 import ROOT, added, ctest, patch, pins, third_trial
 from tests.test_runtime46_round2 import UNIX, apply_to_file, hunk, inner
 from tests.test_runtime46_round3 import CMD, SWAP, private
 
 
-def swap_hunks(diff, *indices):
-    section = diff.split('diff --git a/' + SWAP + ' ', 1)[1].split('diff --git ', 1)[0]
+def file_hunks(diff, name, *indices):
+    section = diff.split('diff --git a/' + name + ' ', 1)[1].split('diff --git ', 1)[0]
     parts = re.split(r'(?=^@@ -)', section, flags=re.M)
-    return 'diff --git a/' + SWAP + ' ' + parts[0] + ''.join(parts[i + 1] for i in indices)
+    return 'diff --git a/' + name + ' ' + parts[0] + ''.join(parts[i + 1] for i in indices)
 
 
 class RoundFour(unittest.TestCase):
@@ -234,8 +234,8 @@ int main(void){
     def test_fifo_drop_and_immediate_recovery(self):
         diff = private('vkd3d-0007')
         body = hunk(private('vkd3d-0004'), SWAP, 6)
-        body = apply_to_file(SWAP, body, swap_hunks(private('vkd3d-0006'), 2, 3))
-        body = apply_to_file(SWAP, body, swap_hunks(diff, 6, 7))
+        body = apply_to_file(SWAP, body, file_hunks(private('vkd3d-0006'), SWAP, 2, 3))
+        body = apply_to_file(SWAP, body, file_hunks(diff, SWAP, 6, 7))
         body = body[body.index('static void dxgi_vk_swap_chain_platform_sleep_for_ns'):].split(
             'static VkResult dxgi_vk_swap_chain_try_acquire_next_image')[0]
         state = hunk(diff, SWAP, 1)
@@ -387,52 +387,66 @@ int main(void){
 }
 ''')
 
-    def test_round_four_builder_copy(self):
-        subprocess.run(['bash', '-n', pins.build.DOCKER_DIR / 'deathloop/round4.sh'], check=True)
-        doc, gbe = pins.build.locks()
-        if doc['fork']['patches'][-1]['file'][:4] != '0175':
-            self.assertIn('0178', [entry['file'][:4] for entry in doc['fork']['patches']])
-            return
-        before = copy.deepcopy(doc)
+    def test_rebuild_check_on_fixture_only(self):
+        doc = third_trial()
         pins.update(doc, 'prepare', None, None)
-        with mock_patch.object(pins.build, 'locks', return_value=(doc, gbe)):
-            self.assertEqual(pins.build.verify_tree(need_downloads=False), [])
-        self.assertEqual(doc['fork']['patches'][:-4], before['fork']['patches'])
-        with self.assertRaises(ValueError):
-            pins.update(doc, 'prepare', None, None)
         wine = doc['wine_ps5']
         with tempfile.TemporaryDirectory() as work:
             folder = Path(work)
-            (folder/'prx').mkdir()
-            (folder/'PROVENANCE.txt').write_text(''.join(f"  {p['file']} {p['sha256']}\n" for p in doc['fork']['patches']))
-            checks = folder/'checks.txt'
-            checks.write_text('variant: patched\nseries: 317 patches\n')
-            wine['ship'] = list(pins.MODULES)
+            pair = folder / 'deathloop-round4'
+            pair.mkdir()
+            paths = {}
             for name in wine['ship']:
-                pins.build.built_module(folder, name).write_bytes(b'changed')
-            driver = folder/'libvulkan-deathloop.prx'
-            core = folder/'d3d12core.dll'
-            driver.write_bytes(b'old driver')
-            wine['trial46'][driver.name] = pins.rr.sha256_file(driver)
-            driver.write_bytes(b'wrong driver')
-            core.write_bytes(b'PW_HIST signal=')
-            with self.assertRaisesRegex(ValueError, '1320'):
-                pins.update(doc, 'record', folder, folder)
-            checks.write_text(f'variant: patched\nseries: {pins.SERIES} patches, sha256 {pins.SERIES_SHA}\n')
-            with self.assertRaisesRegex(ValueError, 'driver'):
-                pins.update(doc, 'record', folder, folder)
-            driver.write_bytes(b'old driver')
-            with self.assertRaisesRegex(ValueError, 'core'):
-                pins.update(doc, 'record', folder, folder)
-            core.write_bytes(b'PW_LOAD match=')
-            pins.update(doc, 'record', folder, folder)
-            with self.assertRaises(ValueError):
-                pins.update(doc, 'record', folder, folder)
-        self.assertEqual(wine['wine_series']['patches'], 320)
-        self.assertEqual(wine['previous_modules_sha256'], before['wine_ps5']['previous_modules_sha256'])
-        self.assertEqual(before['components']['remedy'], doc['components']['remedy'])
-        self.assertEqual(len(doc['components']['deathloop']['files_in_repo']), 12)
-        self.assertEqual(before, pins.build.locks()[0])
+                path = paths[name] = pins.build.built_module(folder, name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(name.encode())
+                wine['modules_size'][name] = path.stat().st_size
+                wine['modules_sha256'][name] = pins.rr.sha256_file(path)
+            for name, spec in doc['components']['deathloop']['files'].items():
+                path = paths[name] = pair / name
+                path.write_bytes(name.encode())
+                spec['sha256'] = pins.rr.sha256_file(path)
+            # Replace only the prepared fixture digest. Keep the actual provenance,
+            # 320-patch series, complete ship list and all the checks under test.
+            digest = pins.rr.sha256_bytes(pins.rr.dumps(doc, False).encode())
+            with mock_patch.object(pins, 'PREPARED_LOCK', digest):
+                def record():
+                    pins.update(doc, 'record', folder, pair)
+
+                before = copy.deepcopy(doc)
+                patches = wine['upstream_patches'] + doc['fork']['patches']
+                rows = [f"  {p['file']} {p['sha256']}\n" for p in patches]
+                provenance = folder / 'PROVENANCE.txt'
+                provenance.write_text(''.join(rows[:-1]))
+                with self.assertRaisesRegex(ValueError, 'provenance'):
+                    record()
+                provenance.write_text(''.join(rows))
+                checks = folder / 'checks.txt'
+                checks.write_text('variant: patched\nseries: 317 patches\n')
+                with self.assertRaisesRegex(ValueError, '1320'):
+                    record()
+                checks.write_text(f"variant: patched\nseries: 320 patches, sha256 {wine['wine_series']['sha256']}\n")
+                for name in ('x86_64-unix/ntdll.prx', 'x86_64-unix/ntdll.prx.elf', 'x86_64-unix/wineserver.prx',
+                             next(n for n in wine['ship'] if n.startswith('i386-windows/')),
+                             next(n for n in wine['ship'] if n.startswith('x86_64-windows/')),
+                             'libvulkan-deathloop.prx', 'd3d12core.dll'):
+                    with self.subTest(name=name):
+                        path = paths[name]
+                        path.write_bytes(b'X' * len(name))
+                        with self.assertRaisesRegex(ValueError, path.name):
+                            record()
+                        path.write_bytes(name.encode())
+                core = paths['d3d12core.dll']
+                core.rename(folder / core.name)
+                with self.assertRaisesRegex(ValueError, core.name):
+                    record()
+                core.symlink_to(folder / core.name)
+                with self.assertRaisesRegex(ValueError, core.name):
+                    record()
+                core.unlink()
+                (folder / core.name).rename(core)
+                record()
+                self.assertEqual(doc, before)
 
     def test_callback_and_latency_tokens_with_cached_core(self):
         # Exercise the unchanged portions of the real callback and waiter too.

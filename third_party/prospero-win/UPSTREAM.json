@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "3eee68c34a7d8f8e13f12177a18de7ea2a6fcccb2f20d86da67c01dd09b1e45b",
-    "eboot_build_id": "d497a830205a113c088383acfc76b94c3cbc44ed",
+    "eboot_sha256": "930c6f13fef93d933f3b47985a2a324b8a032c8bc1e250227ef1761e6da56375",
+    "eboot_build_id": "e3b4b1ee47b3ba12dd902d113f5c2eb9b7ed75b4",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1194,6 +1194,12 @@
         "file": "0179-wine-sud-refused-call.patch",
         "sha256": "613b85d40cec45ad35641c0e3a0afe6b15b90d2a16133535d28a2ff592f3f1fb",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: hand a refused system call of a SUD game to Wine",
+        "capabilities": []
+      },
+      {
+        "file": "0180-deathloop-defaults.patch",
+        "sha256": "bf8521855e6872a9a3e79b563884f9b2c0fba4526eb710e54324e921e4713553",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: default DEATHLOOP to a 6 GiB DXGI budget and faster loading",
         "capabilities": []
       }
     ],
@@ -2726,7 +2732,7 @@
       },
       "runtime_0.2.0-ps5pcgl.46": {
         "date": "2026-12-29",
-        "changed_vs_0.2.0-ps5pcgl.45": "0167-0179, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025",
+        "changed_vs_0.2.0-ps5pcgl.45": "0167-0180, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025",
         "wine_series": "320 patches, 82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562"
       }
     },

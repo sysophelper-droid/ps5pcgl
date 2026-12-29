@@ -18,8 +18,8 @@ W Windowsie to zwykłe wywołanie NT. Wine na Linuksie przechwytuje je mechanizm
 kodu Wine kończy się sygnałem SIGSYS, a Wine wykonuje funkcję NT. Jądro PS5 (FreeBSD/Prospero) takiego mechanizmu nie ma
 i odrzuca każdy `syscall` spoza `libkernel`, więc tytuł kończy się błędem CE-108255-1. Tak wygląda zgłoszenie DEATHLOOP
 (issue #4, Epic): crash zaraz po tym, jak gra przełącza własną sekcję `.rdata` na tylko do odczytu, czyli gdy Denuvo kończy
-rozpakowywanie i wykonuje pierwsze bezpośrednie wywołanie. Playden opisuje ten sam kod dla gry Maneater bez SUD. To wniosek,
-jeszcze niesprawdzony na konsoli.
+rozpakowywanie i wykonuje pierwsze bezpośrednie wywołanie. Playden opisuje ten sam kod dla gry Maneater bez SUD. Potwierdziła
+to próba na konsoli: z SUD gra działa (§6).
 
 ## 2. kstuff-ng z SUD
 
@@ -140,3 +140,17 @@ Diagnostyka aplikacji: `runtime.stage 897` bity 512 (`PW_SUD=1`), 1024 (`PW_CPU_
 - PC5 (bornaradusin/PC5 `1c8b40c`, GPL-3.0): fork 0190/0202 (Wine 1058/1069), 0196/0207/0210/0219 (Wine 1064/1072/1075/1083),
   notatki wydania 2.6.2-test…test8 (opcje „Direct system calls” i „CPU cores”).
 - Playden (`COMPATIBILITY.md`: Maneater, Hi-Fi RUSH, Mad Max i inne z SUD; `src/runtime/game_settings.cpp`: „DRM system calls”).
+
+## 6. DEATHLOOP (aplikacja 1.5.1, runtime 0.2.0-ps5pcgl.46)
+
+Sprawdzone na konsoli 2026-12-29, wersja Epic, firmware 13.60. Pomiary: [RUNTIME_46.md](RUNTIME_46.md).
+
+1. Załaduj kstuff-ng z SUD zamiast zwykłego kstuff.
+2. Nie ładuj payloadu klogsrv (klog, port 3232). Z nim gra zawiesiła się na ładowaniu w czterech próbach z czterech, bez niego
+   nie zawiesiła się ani razu. Przyczyny nie znamy. Jeśli klog był już załadowany, zrestartuj konsolę.
+3. W profilu gry włącz „Denuvo: bezpośrednie wywołania”.
+
+Resztę ustawień runtime dobiera sam: osobny sterownik graficzny, limit pamięci karty 6144 MB i szybsze ładowanie. Bez limitu
+wolna pamięć konsoli kończyła się po ok. 10 minutach. Własna wartość w profilu gry ma pierwszeństwo.
+
+Marvel's Midnight Suns nadal się nie uruchamia, także z SUD.

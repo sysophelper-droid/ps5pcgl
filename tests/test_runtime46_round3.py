@@ -282,8 +282,12 @@ int main(void){
     ticks+=40000000;report();assert(lines==6&&!pw_gpu_counters[PW_FLIP]);
 }
 ''')
-        self.assertCountEqual([p.name for p in KIT.glob('*.patch')],pins.PRIVATE_PATCHES)
-        for file in pins.PRIVATE_PATCHES:
+        locked = pins.build.locks()[0]['components']['deathloop']['patches']
+        self.assertEqual(len(locked), 9)
+        self.assertCountEqual(['deathloop/' + p.name for p in KIT.glob('*.patch')], [p['file'] for p in locked])
+        for entry in locked:
+            file = entry['file'].split('/')[1]
+            self.assertEqual(pins.rr.sha256_file(KIT / file), entry['sha256'])
             script = 'core.sh' if file.startswith('vkd3d') else 'build.sh'
             if file.startswith('vkd3d-0007'):
                 script = 'round4.sh'

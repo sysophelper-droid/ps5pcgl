@@ -18,8 +18,8 @@ Windows that is an ordinary NT system call. Wine on Linux catches it with the ke
 outside Wine's code becomes SIGSYS and Wine runs the NT function. The PS5 kernel (FreeBSD/Prospero) has no such mechanism
 and refuses every `syscall` outside `libkernel`, so the title ends with CE-108255-1. That matches the DEATHLOOP report
 (issue #4, Epic): the crash comes right after the game turns its own `.rdata` section read-only, when Denuvo finishes unpacking
-and makes its first direct call. Playden documents the same code for Maneater without SUD. This is an inference, not yet
-checked on the console.
+and makes its first direct call. Playden documents the same code for Maneater without SUD. A console trial confirmed
+it: with SUD the game works (§6).
 
 ## 2. kstuff-ng with SUD
 
@@ -143,3 +143,17 @@ App diagnostics: `runtime.stage 897` bits 512 (`PW_SUD=1`), 1024 (`PW_CPU_CORES`
 - PC5 (bornaradusin/PC5 `1c8b40c`, GPL-3.0): fork 0190/0202 (Wine 1058/1069), 0196/0207/0210/0219 (Wine 1064/1072/1075/1083),
   release notes 2.6.2-test…test8 ("Direct system calls" and "CPU cores" options).
 - Playden (`COMPATIBILITY.md`: Maneater, Hi-Fi RUSH, Mad Max and others with SUD; `src/runtime/game_settings.cpp`: "DRM system calls").
+
+## 6. DEATHLOOP (app 1.5.1, runtime 0.2.0-ps5pcgl.46)
+
+Checked on the console on 2026-12-29, Epic version, firmware 13.60. Measurements: [RUNTIME_46.md](RUNTIME_46.md).
+
+1. Load kstuff-ng with SUD in place of the usual kstuff.
+2. Do not load the klogsrv payload (klog, port 3232). With it the game froze while loading in four trials out of four; without it
+   it never froze. We do not know the cause. If klog was already loaded, restart the console.
+3. Turn on "Denuvo: direct system calls" in the game profile.
+
+The runtime picks the other settings itself: a separate graphics driver, a video memory limit of 6144 MB and faster loading.
+Without the limit the console ran out of free memory after about 10 minutes. A value of your own in the game profile wins.
+
+Marvel's Midnight Suns still does not start, with SUD either.

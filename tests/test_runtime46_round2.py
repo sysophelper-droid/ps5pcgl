@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Focused checks of the code carried by fork 0171–0175. No console or Docker."""
-import copy
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch as mock_patch
 
-from tests.test_runtime46 import PATCHES, added, ctest, patch, pins, wine
+from tests.test_runtime46 import OLD, PATCHES, ROOT, added, ctest, patch, pins, third_trial, wine
 
 UNIX = 'dlls/ntdll/unix/'
+RECLAIM = 'radv-0023-reclaim-idle-sparse-pieces.patch'
 
 
 def inner(n):
@@ -297,7 +296,7 @@ int main(void){
     def test_remedy_matches_except_logging_and_accounting_is_separate(self):
         original = next((PATCHES/'remedy').glob('radv-0022-*'))
         self.assertEqual(pins.rr.sha256_file(original),'74c7023fb4e46594acc3cec50ff6a2021420f8d0a7d8876dabf832ed527f8c2b')
-        reclaim = (PATCHES/'deathloop'/pins.RECLAIM).read_text()
+        reclaim = (PATCHES/'deathloop'/RECLAIM).read_text()
         accounting = next((PATCHES/'deathloop').glob('radv-0022-*')).read_text()
         def body(text):
             return re.sub('^index .*\n','',text[text.index('diff --git '):],flags=re.M)
@@ -307,56 +306,33 @@ int main(void){
                          set(re.findall(r'^\+\+\+ b/(.*)',reclaim,re.M)))
         self.assertIn('radv_ps5_queue_wait_seq',reclaim)
         self.assertIn('radv_ps5_piece_idle',reclaim)
-        self.assertIn(pins.RECLAIM,(pins.build.DOCKER_DIR/'deathloop/build.sh').read_text())
+        self.assertIn(RECLAIM,(pins.build.DOCKER_DIR/'deathloop/build.sh').read_text())
 
-    def test_round_two_pins_only_on_fixture(self):
-        d,g=pins.build.locks()
-        if d['fork']['patches'][-1]['file'][:4] != '0170':
-            self.assertIn('0175',[p['file'][:4] for p in d['fork']['patches']])
-            return
-        before=copy.deepcopy(d)
-        pins.update(d,'prepare',None,None)
-        with mock_patch.object(pins.build,'locks',return_value=(d,g)):
-            self.assertEqual(pins.build.verify_tree(need_downloads=False),[])
-        with self.assertRaises(ValueError):
-            pins.update(d,'prepare',None,None)
-        w=d['wine_ps5']
-        with tempfile.TemporaryDirectory() as work:
-            folder=Path(work)
-            (folder/'prx').mkdir()
-            (folder/'PROVENANCE.txt').write_text(''.join(f"  {p['file']} {p['sha256']}\n" for p in d['fork']['patches']))
-            checks=folder/'checks.txt'
-            checks.write_text('variant: patched\nseries: 312 patches, sha256 '+w['wine_series']['sha256']+'\n')
-            w['ship']=list(pins.MODULES)
-            for name in w['ship']:
-                pins.build.built_module(folder,name).write_bytes(b'changed')
-            for name in pins.FILES:
-                (folder/name).write_bytes(b'fixture')
-            w['trial46']['d3d12core.dll']=pins.rr.sha256_file(folder/'d3d12core.dll')
-            w['trial46']['libvulkan-deathloop.prx']=pins.rr.sha256_file(folder/'libvulkan-deathloop.prx')
-            with self.assertRaisesRegex(ValueError,'1317'):
-                pins.update(d,'record',folder,folder)
-            checks.write_text(f'variant: patched\nseries: {pins.SERIES} patches, sha256 {pins.SERIES_SHA}\n')
-            with self.assertRaisesRegex(ValueError,'core'):
-                pins.update(d,'record',folder,folder)
-            (folder/'d3d12core.dll').write_bytes(b'PW_HIST signal=')
-            with self.assertRaisesRegex(ValueError,'driver'):
-                pins.update(d,'record',folder,folder)
-            (folder/'libvulkan-deathloop.prx').write_bytes(b'old sparse driver')
-            with self.assertRaisesRegex(ValueError,'driver'):
-                pins.update(d,'record',folder,folder)
-            (folder/'libvulkan-deathloop.prx').write_bytes(b'PW_MARK seen=')
-            pins.update(d,'record',folder,folder)
-            with self.assertRaises(ValueError):
-                pins.update(d,'record',folder,folder)
-        self.assertEqual(before['components']['remedy'],d['components']['remedy'])
-        self.assertEqual(before['wine_ps5']['previous_modules_sha256'],w['previous_modules_sha256'])
-        self.assertEqual(before['wine_ps5']['wine_series']['previous'],w['wine_series']['previous'])
-        self.assertEqual(d['fork']['runtime_version'],pins.NEW)
-        self.assertEqual(w['wine_series']['patches'],317)
-        self.assertEqual(len(d['components']['deathloop']['files_in_repo']),10)
-        patches = {x['file']: x['origin'] for x in d['components']['deathloop']['patches']}
-        self.assertIn('Leonardo Lobato',patches['deathloop/'+pins.RECLAIM])
+    def test_trial_wine_and_graphics_history(self):
+        doc = third_trial()
+        pins.update(doc, 'prepare', None, None)
+        wine = doc['wine_ps5']
+        self.assertEqual(doc['fork']['runtime_version'], pins.NEW)
+        self.assertNotIn('trial46', wine)
+        self.assertEqual(wine['wine_series']['patches'], 320)
+        self.assertEqual(wine['wine_series']['sha256'], '82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562')
+        self.assertEqual(set(wine['ship']), set(wine['modules_sha256']))
+        self.assertEqual(set(wine['ship']), set(wine['modules_size']))
+        history = wine['previous_modules_sha256'][OLD]
+        self.assertCountEqual(history, ['x86_64-unix/' + f for f in ('ntdll.prx', 'ntdll.prx.elf', 'wineserver.prx')])
+        for name in wine['ship']:
+            self.assertRegex(wine['modules_sha256'][name], '^[0-9a-f]{64}$')
+            self.assertGreater(wine['modules_size'][name], 0)
+            self.assertNotEqual(wine['modules_sha256'][name], history.get(name))
+        kit = doc['components']['deathloop']
+        self.assertEqual(len(kit['files_in_repo']), 12)
+        self.assertEqual(kit['from'], 'dlls/deathloop-round4')
+        self.assertNotEqual(kit['files']['d3d12core.dll']['sha256'],
+                            doc['components']['remedy']['files']['d3d12core.dll']['sha256'])
+        patches = {x['file']: x['origin'] for x in kit['patches']}
+        self.assertIn('Leonardo Lobato', patches['deathloop/' + RECLAIM])
+        for entry in kit['files_in_repo']:
+            self.assertEqual(pins.rr.sha256_file(ROOT / entry['path']), entry['sha256'])
 
     def test_default_and_manual_recipe(self):
         from tests import test_game_launch as launch
@@ -369,7 +345,8 @@ int main(void){
         game.deathloop_kit()
         game.local_dir=game.local_game(exe=exe)
         expected={'PW_SUD=1','PW_VK_DRIVER=deathloop','VKD3D_DEATHLOOP_TIER2=1','PW_SUD_FAST=31'}
-        for line in ('','PW_SYSCALL_STATS=1','PW_SUD_FAST=0'):
+        custom = 'DXVK_CONFIG=dxgi.maxDeviceMemory=4096,dxgi.maxFrameRate=48'
+        for line in ('','PW_SYSCALL_STATS=1','PW_SUD_FAST=0','PW_DEATHLOOP_LOAD=0',custom):
             self.assertEqual(game.h('override',appid=launch.LOCAL_ID,sud=1,env_a=line)['rc'],0)
             rows=game.remedy_prepare(exe)[1]
             want=expected.copy()
@@ -382,7 +359,11 @@ int main(void){
                 self.assertEqual(sum(row.startswith('LC_ALL=') for row in rows),1)
             self.assertLessEqual(len(rows),5)
             self.assertCountEqual([row for row in rows if not row.startswith('LC_ALL=')],want)
+        self.assertEqual(game.h('override', appid=launch.LOCAL_ID, sud=1,
+                                env_a=custom, env_b='PW_DEATHLOOP_LOAD=0')['rc'], 0)
+        self.assertCountEqual(game.remedy_prepare(exe)[1], [custom, 'PW_DEATHLOOP_LOAD=0', 'PW_SUD=1',
+                                                            'PW_VK_DRIVER=deathloop', 'VKD3D_DEATHLOOP_TIER2=1'])
         game.fresh()
-        game.runtime(caps=('return','exit','vkd3d','vkd3d_env','game_locale'),version=pins.OLD)
+        game.runtime(caps=('return','exit','vkd3d','vkd3d_env','game_locale'),version=OLD)
         game.local_dir=game.local_game(exe=exe)
         self.assertFalse(any(row.startswith('PW_SUD_FAST=') for row in game.remedy_prepare(exe)[1]))

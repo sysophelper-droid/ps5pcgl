@@ -13,6 +13,26 @@ from tests.test_runtime45 import added
 
 ROOT = Path(__file__).resolve().parents[1]
 PATCHES = ROOT / 'third_party/prospero-win/patches'
+OLD = '0.2.0-ps5pcgl.45'
+FILES = {'d3d12core.dll': 'deathloop/d3d12core.dll',
+         'libvulkan-deathloop.prx': pins.build.WINE_UNIX_DIR + '/libvulkan-deathloop.prx'}
+
+
+def third_trial():
+    """Recreate only the replaced fields so the same fixture works before prepare and after pin."""
+    doc, _ = pins.build.locks()
+    fork = doc['fork']
+    if fork['patches'][-1]['file'] == pins.PATCH:
+        fork['patches'].pop()
+        fork['eboot_sha256'] = '3eee68c34a7d8f8e13f12177a18de7ea2a6fcccb2f20d86da67c01dd09b1e45b'
+        fork['eboot_build_id'] = 'd497a830205a113c088383acfc76b94c3cbc44ed'
+        doc['build']['template']['zip_sha256'] = '3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f'
+        doc['wine_ps5']['checks']['runtime_' + pins.NEW] = {
+            'date': '2026-12-29',
+            'changed_vs_' + OLD: '0167-0179, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025',
+            'wine_series': '320 patches, 82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562',
+        }
+    return doc
 
 
 def patch(number):
@@ -294,16 +314,16 @@ int main(void){
         doc,_=build.locks()
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)
-            for name in pins.FILES:
+            for name in FILES:
                 (folder/name).write_bytes(b'trial')
-            spec=doc['components']['deathloop']=pins.component(folder)
+            spec=doc['components']['deathloop']
             doc['wine_ps5']['ffmpeg']['licenses']={}
             dirs=build.component_dirs()
             dirs['deathloop']=folder
             with mock_patch.object(build,'components_ready',return_value=dirs),mock_patch.object(build,'tree_files',return_value=[]):
                 extras,notes=build.package_extras(doc)
             self.assertTrue(any('deathloop/build.sh' in line for line in notes))
-            for name,target in pins.FILES.items():
+            for name,target in FILES.items():
                 self.assertEqual(extras[target],folder/name)
                 self.assertIn('"'+target+'"',(ROOT/'src/remedy_games.h').read_text())
             self.assertNotIn('drive_c/windows/system32/d3d12core.dll',extras)
@@ -311,39 +331,55 @@ int main(void){
                 self.assertEqual(extras[entry['to']],ROOT/entry['path'])
 
     def test_build_handoff_on_fixture_only(self):
-        for name in ('build.sh','core.sh'):
-            subprocess.run(['bash','-n',ROOT/'docker/runtime/deathloop'/name],check=True)
-        doc,_,_=pins.rr.load(pins.build.PW_LOCK)
-        if doc['fork']['runtime_version'] != pins.OLD:
-            self.assertIn('deathloop',doc['components'])
-            self.assertEqual(pins.FILES,{k:v['to'] for k,v in doc['components']['deathloop']['files'].items()})
-            return
+        for name in ('build.sh', 'core.sh', 'round4.sh'):
+            subprocess.run(['bash', '-n', pins.build.DOCKER_DIR / 'deathloop' / name], check=True)
+        current, gbe = pins.build.locks()
+        before = third_trial()
+        self.assertEqual(pins.rr.sha256_bytes(pins.rr.dumps(before, False).encode()), pins.TRIAL_LOCK)
+        self.assertEqual(before['fork']['previous_runtime_versions'][-1], OLD)
+        self.assertEqual(before['wine_ps5']['wine_series']['previous'][OLD]['patches'], 307)
+        self.assertEqual({k:v['to'] for k,v in before['components']['deathloop']['files'].items()}, FILES)
+        staged = copy.deepcopy(before)
+        pins.update(staged, 'prepare', None, None)
+        with mock_patch.object(pins.build, 'locks', return_value=(staged, gbe)):
+            self.assertEqual(pins.build.verify_tree(need_downloads=False), [])
+        self.assertEqual(pins.rr.sha256_bytes(pins.rr.dumps(staged, False).encode()), pins.PREPARED_LOCK)
+        expected = copy.deepcopy(before)
+        fork = expected['fork']
+        fork['patches'].append({'file': pins.PATCH, 'sha256': pins.rr.sha256_file(PATCHES / pins.PATCH),
+                                'origin': pins.rr.patch_origins([], [PATCHES / pins.PATCH])[pins.PATCH],
+                                'capabilities': []})
+        fork['eboot_sha256'] = fork['eboot_build_id'] = pins.rr.PENDING
+        expected['build']['template']['zip_sha256'] = pins.rr.PENDING
+        del expected['wine_ps5']['checks']['runtime_' + pins.NEW]
+        self.assertEqual(staged, expected)
         with self.assertRaises(ValueError):
-            pins.update(doc,'prepare',None,None)
-        staged,_=pins.rr.bump(doc,patch_dir=PATCHES,capabilities=pins.build.rm.CAPABILITIES,version=pins.NEW)
-        pins.update(staged,'prepare',None,None)
-        wine=staged['wine_ps5']
-        self.assertEqual(wine['previous_modules_sha256'][pins.OLD],
-                         {k:doc['wine_ps5']['modules_sha256'][k] for k in pins.MODULES})
+            pins.update(staged, 'prepare', None, None)
         with self.assertRaises(ValueError):
-            pins.update(staged,'prepare',None,None)
-        with tempfile.TemporaryDirectory() as work:
-            folder=Path(work)
-            (folder/'prx').mkdir()
-            (folder/'PROVENANCE.txt').write_text(''.join(f"  {p['file']} {p['sha256']}\n" for p in staged['fork']['patches']))
-            (folder/'checks.txt').write_text('variant: patched\nseries: 312 patches, sha256 '+'a'*64+'\n')
-            wine['ship']=list(pins.MODULES)
-            for name in pins.MODULES:
-                pins.build.built_module(folder,name).write_bytes(b'test module')
-            with self.assertRaises(ValueError):
-                pins.update(copy.deepcopy(staged),'record',folder,folder)
-            for name in pins.FILES:
-                (folder/name).write_bytes(b'test file')
-            pins.update(staged,'record',folder,folder)
-            self.assertEqual(wine['wine_series']['patches'],312)
-            self.assertEqual(wine['wine_series']['previous'][pins.OLD]['patches'],307)
-            self.assertTrue(all(wine['modules_size'][k]==11 for k in pins.MODULES))
-            self.assertEqual(len(staged['components']['deathloop']['files_in_repo']),4)
-            self.assertEqual({k:v['to'] for k,v in staged['components']['deathloop']['files'].items()},pins.FILES)
-            with self.assertRaises(ValueError):
-                pins.update(staged,'record',folder,folder)
+            pins.update(before, 'record', None, None)
+        with mock_patch.object(pins, 'PATCH_SHA', '0' * 64), self.assertRaisesRegex(ValueError, '0180'):
+            pins.update(before, 'prepare', None, None)
+        changed = copy.deepcopy(before)
+        changed['fork']['eboot_build_id'] = 'a' * 40
+        with self.assertRaisesRegex(ValueError, 'third'):
+            pins.update(changed, 'prepare', None, None)
+        changed = copy.deepcopy(staged)
+        changed['wine_ps5']['modules_sha256'][changed['wine_ps5']['ship'][0]] = 'a' * 64
+        with self.assertRaisesRegex(ValueError, 'prepared'):
+            pins.update(changed, 'record', None, None)
+
+        # The real lock must itself be trial three, prepared, or consistently pinned.
+        if current['fork']['patches'][-1]['file'] == pins.PATCH:
+            if current['fork']['eboot_sha256']:
+                self.assertEqual(pins.rr.problems(current, PATCHES, pins.build.rm.CAPABILITIES, pinned=True), [])
+                self.assertNotEqual(current['fork']['eboot_sha256'], before['fork']['eboot_sha256'])
+                self.assertNotEqual(current['fork']['eboot_build_id'], before['fork']['eboot_build_id'])
+                check = current['wine_ps5']['checks']['runtime_' + pins.NEW]
+                self.assertEqual(check['wine_series'], before['wine_ps5']['checks']['runtime_' + pins.NEW]['wine_series'])
+                self.assertTrue(check['changed_vs_' + OLD].strip())
+                self.assertEqual(current['fork']['patches'], staged['fork']['patches'])
+            else:
+                self.assertEqual(current, staged)
+        else:
+            self.assertEqual(current, before)
+        self.assertEqual(current, pins.build.locks()[0])
