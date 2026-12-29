@@ -15,26 +15,28 @@ MODULES = ('x86_64-unix/ntdll.prx', 'x86_64-unix/ntdll.prx.elf', 'x86_64-unix/wi
 FILES = {'d3d12core.dll': 'deathloop/d3d12core.dll', 'libvulkan-deathloop.prx': build.WINE_UNIX_DIR + '/libvulkan-deathloop.prx'}
 
 
-# Rounds two and three are built together from this exact first trial lock.
-TRIAL_LOCK = '5171a46e05520f9f5b91b0fb20ab54e1f6bf486693cde1d2bd7d1ef765f8d0b7'
-SERIES = 317
-SERIES_SHA = '2d3d5c72683fe51234415feaf56242d65cb7ade4403cdbc7da2a53726a581c4e'
+# Only in a builder's copy, starting from the second unpublished trial (3d38ba3).
+TRIAL_LOCK = '471345aa4e3e14787d7dab52f5c56f68228e1a6d29c604df48420529f2f8b761'
+SERIES = 320
+SERIES_SHA = '82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562'
+EXTRA = ('0176-wine-sud-clock-brackets.patch', '0177-wine-sud-spin-clock.patch',
+         '0178-deathloop-load-stats.patch', '0179-wine-sud-refused-call.patch')
 RECLAIM = 'radv-0023-reclaim-idle-sparse-pieces.patch'
 PRIVATE_PATCHES = (
     'vkd3d-0003-deathloop-tier2.patch', 'vkd3d-0004-caller-acquire.patch',
     'vkd3d-0005-poll-fresh-fences.patch', 'vkd3d-0006-fence-stats.patch',
-    'radv-0022-count-visible-once.patch', RECLAIM,
+    'vkd3d-0007-loading-present.patch', 'radv-0022-count-visible-once.patch', RECLAIM,
     'radv-0024-completion-snapshot.patch', 'radv-0025-queue-stats.patch',
 )
 
 
 def component(source: Path):
-    spec = {'version': 'VKD3D-Proton 3.0.1, RADV of wine_ps5.radv', 'build': 'ps5pcgl.3',
+    spec = {'version': 'VKD3D-Proton 3.0.1, RADV of wine_ps5.radv', 'build': 'ps5pcgl.4',
             'license': 'LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT)',
-            'built_by': 'docker/runtime/deathloop/build.sh', 'from': 'dlls/deathloop',
+            'built_by': 'docker/runtime/deathloop/round4.sh', 'from': 'dlls/deathloop-round4',
             'patches': [], 'files_in_repo': [], 'files': {}}
     for path in [build.PATCH_DIR / 'deathloop' / name for name in PRIVATE_PATCHES] + [
-                     build.DOCKER_DIR / 'deathloop' / name for name in ('build.sh', 'core.sh')]:
+                     build.DOCKER_DIR / 'deathloop' / name for name in ('build.sh', 'core.sh', 'round4.sh')]:
         digest = rr.sha256_file(path)
         spec['files_in_repo'].append({'path': str(path.relative_to(build.ROOT)), 'sha256': digest,
                                       'to': 'ps5steam-source/deathloop/' + path.name})
@@ -57,11 +59,14 @@ def update(doc, step, wine_dir, source):
     series, history = wine['wine_series'], wine['previous_modules_sha256']
     if step == 'prepare':
         if rr.sha256_bytes(rr.dumps(doc, False).encode()) != TRIAL_LOCK:
-            raise ValueError('expected the exact first .46 trial lock')
+            raise ValueError('expected the exact second .46 trial lock')
         problems = rr.problems(doc, build.PATCH_DIR, build.rm.CAPABILITIES, pinned=True)
         extra = rr.new_patches(doc, build.PATCH_DIR)
-        if problems or [int(p.name[:4]) for p in extra] != list(range(171, 176)):
-            raise ValueError(f'expected unchanged trial plus 0171-0175: {problems}')
+        if problems or tuple(p.name for p in extra) != EXTRA:
+            raise ValueError(f'expected unchanged trial plus 0176-0179: {problems}')
+        for entry in doc['components']['deathloop']['files_in_repo']:
+            if rr.sha256_file(build.ROOT / entry['path']) != entry['sha256']:
+                raise ValueError('changed second trial input: ' + entry['path'])
         origins = rr.patch_origins([], extra)
         for path in extra:
             fork['patches'].append({'file': path.name, 'sha256': rr.sha256_file(path),
@@ -79,10 +84,10 @@ def update(doc, step, wine_dir, source):
         return
     if (step != 'record' or fork['runtime_version'] != NEW or fork['eboot_sha256'] or
             fork['previous_runtime_versions'][-1] != OLD or OLD not in history or OLD not in series['previous'] or
-            series['patches'] != 312 or 'deathloop' in doc['components'] or 'trial46' not in wine or
+            series['patches'] != 317 or 'deathloop' in doc['components'] or 'trial46' not in wine or
             any(wine['modules_sha256'][name] for name in MODULES) or
-            [int(p['file'][:4]) for p in fork['patches'][-5:]] != list(range(171, 176))):
-        raise ValueError('prepare the combined .46 trial first')
+            tuple(p['file'] for p in fork['patches'][-len(EXTRA):]) != EXTRA):
+        raise ValueError('prepare round four first')
     prior = wine['trial46']
     provenance = (wine_dir / 'PROVENANCE.txt').read_text().splitlines()
     for entry in fork['patches']:
@@ -91,14 +96,16 @@ def update(doc, step, wine_dir, source):
             raise ValueError('wrong Wine build provenance: ' + entry['file'])
     checks = (wine_dir / 'checks.txt').read_text().splitlines()
     if checks[1:2] != [f'series: {SERIES} patches, sha256 {SERIES_SHA}']:
-        raise ValueError('expected the reviewed Wine series through 1317')
+        raise ValueError('expected the reviewed Wine series through 1320')
     kit = component(source)
-    for name, kind, marker in (('d3d12core.dll', 'core', b'PW_HIST signal='),
-                               ('libvulkan-deathloop.prx', 'driver', b'PW_MARK seen=')):
-        other = doc['components']['remedy']['files'][name.replace('-deathloop', '-remedy')]
-        if (kit['files'][name]['sha256'] in (prior[name], other['sha256']) or
-                marker not in (source / name).read_bytes()):
-            raise ValueError('stale or wrong DEATHLOOP ' + kind)
+    driver = 'libvulkan-deathloop.prx'
+    if kit['files'][driver]['sha256'] != prior[driver]:
+        raise ValueError('expected the exact second trial driver')
+    core = 'd3d12core.dll'
+    other = doc['components']['remedy']['files'][core]
+    if (kit['files'][core]['sha256'] in (prior[core], other['sha256']) or
+            b'PW_LOAD match=' not in (source / core).read_bytes()):
+        raise ValueError('stale or wrong DEATHLOOP core')
     changes = {}
     for name in wine['ship']:
         path = build.built_module(wine_dir, name)
@@ -116,7 +123,7 @@ def update(doc, step, wine_dir, source):
         wine['modules_size'][name] = size
     del wine['trial46']
     series.update(patches=SERIES, sha256=SERIES_SHA)
-    series['added'].append('1313-1317 (fork 0171-0175: open_process, NT QPC, write watch and native statistics)')
+    series['added'].append('1318-1320 (fork 0176, 0177, 0179: bounded NT QPC sampling, untimed shared-word spins, refused system calls)')
     doc['components']['deathloop'] = kit
 
 
@@ -125,5 +132,5 @@ if __name__ == '__main__':
     parser.add_argument('step', choices=('prepare','record'))
     args = parser.parse_args()
     lock, _, ascii_only = rr.load(build.PW_LOCK)
-    update(lock, args.step, build.OUT / 'wine-ps5/patched', build.ROOT / '.local/runtime04/pe/dlls/deathloop')
+    update(lock, args.step, build.OUT / 'wine-ps5/patched', build.ROOT / '.local/runtime04/pe/dlls/deathloop-round4')
     rr.write_atomic(build.PW_LOCK, rr.dumps(lock, ascii_only))

@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "a0fefacb24bb955a967ca959b97cab22b70bab00d6f0361fb639c53e2fc60a9a",
-    "eboot_build_id": "3ee93f19b17acc12d3a0b686e86c04231ae80f15",
+    "eboot_sha256": "3eee68c34a7d8f8e13f12177a18de7ea2a6fcccb2f20d86da67c01dd09b1e45b",
+    "eboot_build_id": "d497a830205a113c088383acfc76b94c3cbc44ed",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1171,6 +1171,30 @@
         "sha256": "2cda10fa9d0f340116cc808e987163c58d0fdeae247863c579334ca46fefb8c4",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: count native calls, SUD origins and first writes",
         "capabilities": []
+      },
+      {
+        "file": "0176-wine-sud-clock-brackets.patch",
+        "sha256": "e23b70df6f022594dd96331920970a13b3e6d01bec8b92897bf194a16cd67279",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: ntdll: amortize SUD clock sampling across native answers",
+        "capabilities": []
+      },
+      {
+        "file": "0177-wine-sud-spin-clock.patch",
+        "sha256": "b69ef39d46972f18fcc1740d01bef72618456b3a831320b03dbdf3aeb5633aba",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: ntdll: time only untimed shared-word spins in cycles",
+        "capabilities": []
+      },
+      {
+        "file": "0178-deathloop-load-stats.patch",
+        "sha256": "8e4a0c16de17ee2a47ebbf9e5d07557696e5d798a1c8a95de1da62bcf687ed18",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: allow an explicit DEATHLOOP load trial with statistics",
+        "capabilities": []
+      },
+      {
+        "file": "0179-wine-sud-refused-call.patch",
+        "sha256": "613b85d40cec45ad35641c0e3a0afe6b15b90d2a16133535d28a2ff592f3f1fb",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: hand a refused system call of a SUD game to Wine",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1694,8 +1718,8 @@
       }
     ],
     "wine_series": {
-      "patches": 317,
-      "sha256": "2d3d5c72683fe51234415feaf56242d65cb7ade4403cdbc7da2a53726a581c4e",
+      "patches": 320,
+      "sha256": "82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1759,7 +1783,8 @@
         "1306 (the fork's 0162: a self-launch Wine cannot serve is offered to the title; Alan Wake 2)",
         "1307 (the fork's 0164: Dr0-Dr7 for games with Steam CEG, only with PW_DEBUG_REGS=1; ported from leolobato/prospero-win 1034 and 1059)",
         "1308-1312 (fork 0167-0169: SUD trials, syscall statistics and Steam helper gate)",
-        "1313-1317 (fork 0171-0175: open_process, NT QPC, write watch and native statistics)"
+        "1313-1317 (fork 0171-0175: open_process, NT QPC, write watch and native statistics)",
+        "1318-1320 (fork 0176, 0177, 0179: bounded NT QPC sampling, untimed shared-word spins, refused system calls)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -2103,7 +2128,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "2664192fb2a81c58f0f3836265ed461cb223cd5133985796eda10e22e3c83c83",
+      "x86_64-unix/ntdll.prx": "13eaba9f68a37618da73e7e1cb24e64c82ac385fb2005850255dab05d3701f3c",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2139,7 +2164,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "3a5d4e7d06bbfa648ca8e3647e498431c14e652439fda189f5069af4a1a6f098",
+      "x86_64-unix/wineserver.prx": "272828e997a5737b8622d8cc057e01d42da59ebfda137836b0d3d175d79d868b",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -2260,12 +2285,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "a4653af3dc3446bb629fd407a90e5edb8cce94685b893f3c087502ccd2e0abf6",
+      "x86_64-unix/ntdll.prx.elf": "ea6e9adc280cef66dfa3c6ed9d66257dd40a23f1e00ba2389e05efe6f756154f",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 956290,
+      "x86_64-unix/ntdll.prx": 961138,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2422,7 +2447,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1070364,
+      "x86_64-unix/ntdll.prx.elf": 1070684,
       "x86_64-windows/resampledmo.dll": 2672013,
       "i386-windows/resampledmo.dll": 2230314
     },
@@ -2701,8 +2726,8 @@
       },
       "runtime_0.2.0-ps5pcgl.46": {
         "date": "2026-12-29",
-        "changed_vs_0.2.0-ps5pcgl.45": "0167-0175, Wine 1308-1317, DEATHLOOP vkd3d 0003-0006 and RADV 0022-0025",
-        "wine_series": "317 patches, 2d3d5c72683fe51234415feaf56242d65cb7ade4403cdbc7da2a53726a581c4e"
+        "changed_vs_0.2.0-ps5pcgl.45": "0167-0179, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025",
+        "wine_series": "320 patches, 82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562"
       }
     },
     "previous_modules_sha256": {
@@ -4591,10 +4616,10 @@
     },
     "deathloop": {
       "version": "VKD3D-Proton 3.0.1, RADV of wine_ps5.radv",
-      "build": "ps5pcgl.3",
+      "build": "ps5pcgl.4",
       "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT)",
-      "built_by": "docker/runtime/deathloop/build.sh",
-      "from": "dlls/deathloop",
+      "built_by": "docker/runtime/deathloop/round4.sh",
+      "from": "dlls/deathloop-round4",
       "patches": [
         {
           "file": "deathloop/vkd3d-0003-deathloop-tier2.patch",
@@ -4614,6 +4639,11 @@
         {
           "file": "deathloop/vkd3d-0006-fence-stats.patch",
           "sha256": "22fb52a2973977c5158bbd454329ef8714060bd3535b55d236afc60b1c838a5f",
+          "origin": "PS5 PC Game Launcher (sysophelper)"
+        },
+        {
+          "file": "deathloop/vkd3d-0007-loading-present.patch",
+          "sha256": "a3dd70fc0c2d31196bca9b0e7d29d453aa54b2e0866cf689a3fcfded18c74795",
           "origin": "PS5 PC Game Launcher (sysophelper)"
         },
         {
@@ -4659,6 +4689,11 @@
           "to": "ps5steam-source/deathloop/vkd3d-0006-fence-stats.patch"
         },
         {
+          "path": "third_party/prospero-win/patches/deathloop/vkd3d-0007-loading-present.patch",
+          "sha256": "a3dd70fc0c2d31196bca9b0e7d29d453aa54b2e0866cf689a3fcfded18c74795",
+          "to": "ps5steam-source/deathloop/vkd3d-0007-loading-present.patch"
+        },
+        {
           "path": "third_party/prospero-win/patches/deathloop/radv-0022-count-visible-once.patch",
           "sha256": "84df37f3a1f2474dfda7ede66560f196f26d4b21122b5ab1b3bf7ba49112501d",
           "to": "ps5steam-source/deathloop/radv-0022-count-visible-once.patch"
@@ -4687,11 +4722,16 @@
           "path": "docker/runtime/deathloop/core.sh",
           "sha256": "1ebf43babe5e92ca58392cd88d11e46ab5f6f628da7525b07e0025a130fe3144",
           "to": "ps5steam-source/deathloop/core.sh"
+        },
+        {
+          "path": "docker/runtime/deathloop/round4.sh",
+          "sha256": "efc98a224df4cf424bd0a86d86461e20f2b5fc54d242a35db58983c1a253ed8a",
+          "to": "ps5steam-source/deathloop/round4.sh"
         }
       ],
       "files": {
         "d3d12core.dll": {
-          "sha256": "ad471bdd8e3774b5969b895cc432408939282205d02148aa27283adc9dd8eac8",
+          "sha256": "5a9da13f9a4f4beb3a8f55f049364d884d3c90b7ba0a2fc2f329f9a6b99b1846",
           "to": "deathloop/d3d12core.dll"
         },
         "libvulkan-deathloop.prx": {

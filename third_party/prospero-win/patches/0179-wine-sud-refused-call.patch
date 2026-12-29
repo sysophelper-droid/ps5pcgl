@@ -1,0 +1,288 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 01:30:00 +0100
+Subject: [PATCH] wine: hand a refused system call of a SUD game to Wine
+
+Wine 1320, with the pure decoder in pw_sud.h and its host test.
+---
+diff --git a/tests/test_pw_sud.c b/tests/test_pw_sud.c
+--- a/tests/test_pw_sud.c
++++ b/tests/test_pw_sud.c
+@@ -7,6 +7,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ /* kstuff-ng's include/kstuff_sud.h (PR #9) as the handler receives it. */
+@@ -212,6 +213,48 @@
+     assert(pw_cpu_cores_count(-1, 13) == 13);
+ }
+ 
++/* Wine 1320: the number of a refused call, read back from the bytes in front of it. */
++static int stub(const char *hex, uint32_t *id)
++{
++    unsigned char bytes[64], *exact;
++    size_t n = 0;
++    int found;
++    for (; *hex; hex += 2) {
++        unsigned value;
++        while (*hex == ' ') hex++;
++        if (!*hex) break;
++        assert(n < sizeof(bytes) && sscanf(hex, "%2x", &value) == 1);
++        bytes[n++] = (unsigned char)value;
++    }
++    exact = malloc(n ? n : 1);   /* exactly as long: a sanitizer sees a read past the end */
++    assert(exact);
++    memcpy(exact, bytes, n);
++    *id = 0xdead;
++    found = pw_sud_stub_number(exact, n, id);
++    free(exact);
++    return found;
++}
++
++static void test_stub_number(void)
++{
++    uint32_t id;
++    assert(stub("4c8bd1 b826000000 f604250803fe7f01 7503 0f05",&id)&&id==0x26);           /* Windows stub */
++    assert(stub("cccccccc 4c8bd1 b826000000 f604250803fe7f01 7503 0f05",&id)&&id==0x26);   /* something else before it */
++    assert(stub("4c8bd1 b8bb000000 0f05",&id)&&id==0xbb);
++    assert(stub("4989ca 48c7c0e4000000 0f05",&id)&&id==0xe4);
++    assert(stub("4c8bd1 b80d000000 660f1f440000 0f05",&id)&&id==0x0d);                      /* 0x10 bytes, as the address in the crash */
++    assert(stub("b811000000 4c8bd1 9090 0f1f00 0f05",&id)&&id==0x11);
++    assert(!stub("4c8bd1 8b442408 0f05",&id)&&id==0xdead);                                   /* number from memory */
++    assert(!stub("4c8bd1 b826000000 31c0 0f05",&id));                                        /* changed after the mov */
++    assert(!stub("4c8bd1 b826000000 0f34",&id));assert(!stub("0f05",&id));assert(!stub("",&id));
++    assert(!stub("4c8bd1 0f05",&id));
++    /* the immediate itself looks like a mov: readings that disagree give nothing */
++    assert(stub("b8 b801020304 90 0f05",&id)&&id==0x04030201u);                             /* a stray byte in front */
++    assert(!stub("b8b8909090 909090 0f05",&id)&&id==0xdead);                                /* two readings, two numbers */
++    assert(stub("4c8bd1 b8b8000000 f604250803fe7f01 7503 0f05",&id)&&id==0xb8);
++    assert(pw_sud_stub_number(NULL,16,&id)==0);
++}
++
+ int main(void)
+ {
+     test_context_layout();
+@@ -223,6 +266,7 @@
+     test_route();
+     test_null_slots();
+     test_cpu_cores();
++    test_stub_number();
+     puts("test_pw_sud: ok");
+     return 0;
+ }
+diff --git a/wine/patches/1320-sud-refused-call.patch b/wine/patches/1320-sud-refused-call.patch
+new file mode 100644
+--- /dev/null
++++ b/wine/patches/1320-sud-refused-call.patch
+@@ -0,0 +1,142 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 29 Dec 2026 01:30:00 +0100
++Subject: [PATCH] ntdll: PS5: run a game system call the kernel refused
++
++kstuff-ng leaves some entries of the system call table alone. A call of
++the game to one of them raises SIGSYS, for which the PS5 build had no
++handler (Midnight Suns). Read the number back from the instructions in
++front of it and enter the dispatcher as ps5_sud_handler does. Only with
++PW_SUD=1, only for code outside libkernel and the Unix stack, never
++with a guessed number.
++Wine is LGPL-2.1-or-later.
++---
++diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
++--- a/dlls/ntdll/unix/signal_x86_64.c
+++++ b/dlls/ntdll/unix/signal_x86_64.c
++@@ -2914,6 +2914,7 @@
++ PW_NATIVE_SIGNAL_ENTRY( usr1 )
++ PW_NATIVE_SIGNAL_ENTRY( trap )
++ PW_NATIVE_SIGNAL_ENTRY( segv )
+++PW_NATIVE_SIGNAL_ENTRY( sigsys )
++ PW_NATIVE_SIGNAL_ENTRY( pw_sample )
++ #undef PW_NATIVE_SIGNAL_ENTRY
++ #define PW_SIGNAL_HANDLER(name) (pw_native_kernel.syscall ? pw_native_##name##_handler : name##_handler)
++@@ -6224,6 +6225,103 @@
++ #endif
++ 
++ 
+++#ifdef __PROSPERO__
+++/**********************************************************************
+++ *		sigsys_handler
+++ *
+++ * Wine 1320, installed only when the game asked for direct system calls (ps5_sud_state): a syscall instruction of the game that
+++ * kstuff-ng did not redirect and the kernel refused. The Windows call has not run, so it enters the dispatcher here, as
+++ * ps5_sud_handler would have entered it. Only the game's own code counts: outside libkernel and not on this thread's Unix stack.
+++ * Anything else stays as fatal as it was without the handler.
+++ */
+++extern int ps5_stats_enabled;   /* server.c (Wine 1311): PW_SYSCALL_STATS=1 */
+++static void ps5_sud_refused_say( unsigned int id, int known, const struct amd64_thread_data *thread_data, ULONG64 rax,
+++                                 const unsigned char *code, SIZE_T size )
+++{
+++    static LONG64 seen[16];   /* number + 1, first come */
+++    const LONG64 key = known ? (LONG64)id + 1 : -1;
+++    char line[256], bytes[2 * 16 + 1] = "";
+++    unsigned int i;
+++    int len;
+++
+++    for (i = 0; i < ARRAY_SIZE(seen); i++)
+++    {
+++        const LONG64 old = InterlockedCompareExchange64( &seen[i], key, 0 );
+++        if (!old) break;
+++        if (old == key) return;
+++    }
+++    if (i == ARRAY_SIZE(seen)) return;
+++    if (ps5_stats_enabled)   /* a trial's own switch: the few bytes in front of the call */
+++    {
+++        const SIZE_T first = size > 16 ? size - 16 : 0;
+++        for (i = 0; first + i < size; i++) snprintf( bytes + 2 * i, 3, "%02x", code[first + i] );
+++    }
+++    len = snprintf( line, sizeof(line), "wine-ps5: sud: refused by the kernel: number %s%#x, slot %s, selector %d, registered %d, "
+++                    "result %#llx%s%s\n", known ? "" : "unknown ", known ? id : 0,
+++                    !known ? "?" : pw_sud_null_slot( id ) ? "null" : id < 0x200 ? "other" : "high",
+++                    thread_data->syscall_dispatch, thread_data->sud_registered, (unsigned long long)rax,
+++                    bytes[0] ? ", code " : "", bytes );
+++    if (len > 0) ps5_sud_say( line, (size_t)len < sizeof(line) ? (size_t)len : sizeof(line) - 1 );
+++}
+++
+++static void __attribute__((used)) sigsys_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+++{
+++    ucontext_t *sigcontext = _sigcontext;
+++    struct thread_data *data = init_handler( sigcontext );
+++    struct amd64_thread_data *thread_data = amd64_thread_data( data );
+++    const ULONG64 rip = RIP_sig(sigcontext);
+++    unsigned char code[PW_SUD_STUB_MAX];
+++    struct syscall_frame *frame;
+++    SIZE_T size = 0;
+++    uint32_t id = ~0u;
+++    int known;
+++
+++    if (thread_data && data->teb && rip - ps5_libkernel_base >= ps5_libkernel_size &&
+++        !is_inside_syscall( data, RSP_sig(sigcontext) ))
+++    {
+++        /* the page before the call may not exist: the whole window, else what its own page holds */
+++        size = sizeof(code);
+++        if (virtual_uninterrupted_read_memory( (const char *)rip - size, code, size ) != size)
+++        {
+++            size = min( sizeof(code), rip & 0xfff );
+++            if (size && virtual_uninterrupted_read_memory( (const char *)rip - size, code, size ) != size) size = 0;
+++        }
+++    }
+++    if (size < 2 || code[size - 2] != 0x0f || code[size - 1] != 0x05)
+++    {
+++        static const char text[] = "wine-ps5: sud: a refused system call that is not the game's, the process ends\n";
+++        struct sigaction act = { 0 };
+++
+++        ps5_sud_say( text, sizeof(text) - 1 );
+++        act.sa_handler = SIG_DFL;
+++        pw_native_sigaction( SIGSYS, &act, NULL );
+++        pthread_kill( pthread_self(), SIGSYS );   /* pending until this handler returns */
+++        return;
+++    }
+++    known = pw_sud_stub_number( code, size, &id );
+++    ps5_sud_refused_say( id, known, thread_data, RAX_sig(sigcontext), code, size );
+++
+++    /* An unknown number gets STATUS_INVALID_SYSTEM_SERVICE from the dispatcher: ~0 is above every table's limit. */
+++    frame = get_syscall_frame( data );
+++    RAX_sig(sigcontext) = known ? id : ~0u;
+++    if (R10_sig(sigcontext) == PW_SUD_R10_SENTINEL) R10_sig(sigcontext) = RCX_sig(sigcontext);
+++    thread_data->syscall_dispatch = 0;
+++    thread_data->sud_entry = 1;   /* until the dispatcher's stack switch, for ps5_sud_rewind */
+++    frame->rax = RAX_sig(sigcontext);
+++    frame->rcx = rip;
+++    frame->rip = rip + 0xb;
+++    frame->eflags = EFL_sig(sigcontext);
+++    frame->restore_flags = 0;
+++    if (instrumentation_callback) frame->restore_flags |= RESTORE_FLAGS_INSTRUMENTATION;
+++    if (EFL_sig(sigcontext) & 0x100) frame->restore_flags |= CONTEXT_CONTROL;
+++    RCX_sig(sigcontext) = (ULONG_PTR)frame;
+++    R11_sig(sigcontext) = frame->eflags;
+++    EFL_sig(sigcontext) &= ~0x500;   /* TF and DF, as in ps5_sud_handler */
+++    RIP_sig(sigcontext) = (ULONG64)__wine_syscall_dispatcher_prolog_end_ptr;
+++}
+++#endif
+++
+++
++ #if defined(__APPLE__) || defined(__linux__)
++ /**********************************************************************
++  *		sigsys_handler
++@@ -6566,6 +6664,13 @@
++     if (pw_native_sigaction( SIGSEGV, &sig_act, NULL ) == -1) goto error;
++     if (pw_native_sigaction( SIGILL, &sig_act, NULL ) == -1) goto error;
++     if (pw_native_sigaction( SIGBUS, &sig_act, NULL ) == -1) goto error;
+++#ifdef __PROSPERO__
+++    if (ps5_sud_state)   /* Wine 1320 */
+++    {
+++        sig_act.sa_sigaction = PW_SIGNAL_HANDLER(sigsys);
+++        if (pw_native_sigaction( SIGSYS, &sig_act, NULL ) == -1) goto error;
+++    }
+++#endif
++ #if defined(__APPLE__) || defined(__linux__)
++     sig_act.sa_sigaction = sigsys_handler;
++     if (pw_native_sigaction( SIGSYS, &sig_act, NULL ) == -1) goto error;
+diff --git a/wine/ps5/sud/pw_sud.h b/wine/ps5/sud/pw_sud.h
+--- a/wine/ps5/sud/pw_sud.h
++++ b/wine/ps5/sud/pw_sud.h
+@@ -120,6 +120,62 @@
+     return 0;
+ }
+ 
++/* Wine 1320 (Midnight Suns): kstuff-ng leaves NULL entries and 0x200 up to the table's end alone, and a call it does not
++ * redirect makes the kernel raise SIGSYS. The kernel no longer has the number then (RAX is the call's result), so it is read
++ * back from the instructions that led to the call: CODE holds the SIZE bytes that end with the syscall instruction. Every start
++ * from which only known instructions run exactly up to it is tried - mov r10,rcx; mov eax,imm32; mov rax,imm32; the test of
++ * SharedUserData and the jne of a Windows stub; nops - and all of them that set the number must agree. 1 with *ID, 0 otherwise:
++ * never a guess. */
++#define PW_SUD_STUB_MAX 32u
++#define PW_SUD_R10_SENTINEL 0x515ca11ull   /* what the PS5 kernel leaves in the frame's R10; the caller's is in its RCX */
++static inline unsigned pw_sud_stub_step( const unsigned char *p, size_t left, uint32_t *id, int *set )
++{
++    unsigned n = 0, len;
++    if (left >= 3 && ((p[0] == 0x4c && p[1] == 0x8b && p[2] == 0xd1) || (p[0] == 0x49 && p[1] == 0x89 && p[2] == 0xca))) return 3;
++    if (left >= 5 && p[0] == 0xb8) { memcpy( id, p + 1, 4 ); *set = 1; return 5; }
++    if (left >= 7 && p[0] == 0x48 && p[1] == 0xc7 && p[2] == 0xc0) { memcpy( id, p + 3, 4 ); *set = 1; return 7; }
++    if (left >= 8 && p[0] == 0xf6 && p[1] == 0x04 && p[2] == 0x25) return 8;
++    if (left >= 2 && p[0] == 0x75) return 2;
++    while (n < left && n < 3 && p[n] == 0x66) n++;
++    if (n < left && p[n] == 0x90) return n + 1;
++    if (left - n >= 3 && p[n] == 0x0f && p[n + 1] == 0x1f && !(p[n + 2] & 0x38))
++    {
++        const unsigned mod = p[n + 2] >> 6, rm = p[n + 2] & 7;
++        if (mod == 3 || (!mod && rm == 5)) return 0;
++        len = n + 3 + (rm == 4) + (mod == 1 ? 1 : mod == 2 ? 4 : 0);
++        if (!mod && rm == 4 && (left < len || (p[n + 3] & 7) == 5)) return 0;
++        return len <= left ? len : 0;
++    }
++    return 0;
++}
++static inline int pw_sud_stub_number( const unsigned char *code, size_t size, uint32_t *id )
++{
++    size_t start, at, end;
++    uint32_t found = 0;
++    int have = 0;
++
++    if (!code || !id || size < 7 || size > PW_SUD_STUB_MAX) return 0;
++    end = size - 2;
++    if (code[end] != 0x0f || code[end + 1] != 0x05) return 0;
++    for (start = 0; start < end; start++)
++    {
++        uint32_t value = 0;
++        int set = 0;
++        for (at = start; at < end; )
++        {
++            const unsigned n = pw_sud_stub_step( code + at, end - at, &value, &set );
++            if (!n) break;
++            at += n;
++        }
++        if (at != end || !set) continue;
++        if (have && found != value) return 0;
++        found = value;
++        have = 1;
++    }
++    if (have) *id = found;
++    return have;
++}
++
+ /* The game's "CPU cores" option: [debug] env PW_CPU_CORES = 4, 6 or 8 exactly; anything else is 0 (Auto). */
+ static inline long pw_cpu_cores_value( const char *value )
+ {
