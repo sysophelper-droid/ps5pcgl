@@ -1,6 +1,6 @@
 # Rodzina Steam
 
-[English](en/STEAM_FAMILY.md) · Aplikacja 1.5.1 przed wydaniem. Sprawdzona na konsoli 2026-12-29 z prawdziwą Rodziną Steam: gry widoczne, dwie zagrane, własne gry bez zmian. Bez próby: DLC rodziny, utrata dostępu, start offline, zajęta kopia.
+[English](en/STEAM_FAMILY.md) · Aplikacja 1.5.1. Sprawdzona na konsoli 2026-12-29 z prawdziwą Rodziną Steam: gry widoczne, dwie zagrane, własne gry bez zmian. Bez próby: DLC rodziny, utrata dostępu, start offline, zajęta kopia.
 
 ## Jak korzystać z gier rodziny
 

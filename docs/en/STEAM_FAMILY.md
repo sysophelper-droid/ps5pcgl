@@ -1,6 +1,6 @@
 # Steam Families
 
-[Polski](../STEAM_FAMILY.md) · App 1.5.1, unreleased. Tried on the console on 2026-12-29 with a real Steam Family: games shown, two played, own games unchanged. Not tried: family DLC, lost access, offline start, a copy in use.
+[Polski](../STEAM_FAMILY.md) · App 1.5.1. Tried on the console on 2026-12-29 with a real Steam Family: games shown, two played, own games unchanged. Not tried: family DLC, lost access, offline start, a copy in use.
 
 ## Using shared games
 
