@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 01:00:00 +0100
+Subject: [PATCH] title: allow an explicit DEATHLOOP load trial with statistics
+
+Fit the measured configuration in the existing five profile rows.
+Only the private core can change presentation.
+---
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -79,6 +79,7 @@
+ #include <sys/user.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <sys/socket.h>
+ #include <time.h>
+ #include <unistd.h>
+@@ -2836,11 +2837,18 @@
+             char names[PW_GAME_DEBUG_ENV_MAX * PW_GAME_DEBUG_ENV_NAME] = "";
+ 
+             const char *helpers = NULL, *budget = NULL;
++            const char *exe = strrchr(launch.executable, '\\');
++            exe = exe ? exe + 1 : launch.executable;
+             for (size_t i = 0; i < debug_count; i++) {
+ #if PW_IN_TITLE
+                 if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
+                     kit && pw_restart_game(&launch)) restart_host = 1;
+ #endif
++                /* The four recipe rows leave one for this explicit combined trial.
++                 * Ordinary 1 does not request statistics. Profile overrides win. */
++                if (!strcasecmp(exe, "Deathloop.exe") && !strcmp(debug_env[i].name, "PW_DEATHLOOP_LOAD") &&
++                    !strcmp(debug_env[i].value, "stats") && setenv("PW_SYSCALL_STATS", "1", 0))
++                    PS5LOG_LOG("PW_CLOCK stats_error=1");
+                 if (!strcmp(debug_env[i].name, PW_CHILDREN_ENV)) helpers = debug_env[i].value;
+                 if (!strcmp(debug_env[i].name, PW_CEF_BUDGET_ENV)) budget = debug_env[i].value;
+             }

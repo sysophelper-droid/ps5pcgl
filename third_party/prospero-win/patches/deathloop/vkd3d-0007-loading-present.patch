@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 01:00:00 +0100
+Subject: [PATCH] vkd3d: opt in to bounded DEATHLOOP loading presents
+
+Sample short GPU publications independently of statistics. Throttle on
+the caller before a zero-timeout acquire. Only NOT_READY can discard a
+frame. Preserve FIFO scanout, completion and the normal latency wait.
+VKD3D-Proton is LGPL-2.1-or-later.
+---
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -584,13 +584,14 @@
+ void d3d_destruction_notifier_free(struct d3d_destruction_notifier *notifier);
+ void d3d_destruction_notifier_notify(struct d3d_destruction_notifier *notifier);
+ 
+-extern bool pw_deathloop, pw_stats;
++extern bool pw_deathloop, pw_stats, pw_load;
+ enum pw_metric
+ {
+     PW_CREATED, PW_SIGNAL, PW_CPU_SIGNAL, PW_FRESH, PW_DONE, PW_POLL, PW_HIT,
+     PW_DIRECT, PW_COMPUTE, PW_COPY, PW_SAME, PW_SAME_VK, PW_IN_CALLER, PW_IN_WORKER, PW_DURING, PW_PUSH_LOCK, PW_PUSH_HELD,
+     PW_POST, PW_WORKER, PW_VK_WAIT, PW_PROBE, PW_READY, PW_LAG, PW_LOCK, PW_HELD,
+     PW_SUBMIT, PW_PRESENT, PW_LATENCY, PW_PRE, PW_BACK, PW_PRE_NS, PW_BACK_NS, PW_PREP,
++    PW_LOAD_MATCH, PW_LOAD_FAST, PW_LOAD_DROP, PW_LOAD_SLEEP,
+     PW_END_TO_END, PW_EXECUTE = PW_END_TO_END + 5, PW_COUNT = PW_EXECUTE + 5
+ };
+ extern uint64_t pw_counts[PW_COUNT];
+@@ -3735,6 +3736,7 @@
+     uint64_t queue_drain_count;
+ 
+     uint32_t pw_presented, pw_pre, pw_back;
++    uint64_t pw_flushes, pw_quick;
+     uint64_t pw_submit_ns, pw_submit_value, pw_request_ns;
+     uint64_t last_submission_timeline_value;
+     UINT64 last_submission_time_ns;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1306,7 +1306,7 @@
+     {"no_nvx", VKD3D_CONFIG_FLAG_NO_NVX},
+ };
+ 
+-bool pw_deathloop, pw_stats;
++bool pw_deathloop, pw_stats, pw_load;
+ 
+ static void vkd3d_config_flags_init_once(void)
+ {
+@@ -1316,6 +1316,11 @@
+             !strcmp(config, "1") && vkd3d_get_program_name(config) && !ascii_strcasecmp(config, "Deathloop.exe");
+ 
+     pw_stats = pw_deathloop && vkd3d_get_env_var("PW_SYSCALL_STATS", config, sizeof(config)) && !strcmp(config, "1");
++    pw_load = pw_deathloop &&
++            vkd3d_get_env_var("PW_VK_DRIVER", config, sizeof(config)) && !strcmp(config, "deathloop") &&
++            vkd3d_get_env_var("PW_DEATHLOOP_LOAD", config, sizeof(config)) &&
++            (!strcmp(config, "1") || !strcmp(config, "stats")) &&
++            !vkd3d_get_env_var("PW_FPS_LIMIT", config, sizeof(config));
+ 
+     vkd3d_get_env_var("VKD3D_CONFIG", config, sizeof(config));
+     vkd3d_config_flags = vkd3d_parse_debug_options(config, vkd3d_config_options, ARRAY_SIZE(vkd3d_config_options));
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -70,6 +70,9 @@
+             " back_us=%"PRIu64" prep_us=%"PRIu64"\n", v[PW_LOCK]/1000, v[PW_HELD]/1000,
+             v[PW_SUBMIT]/1000, v[PW_PRESENT]/1000, v[PW_LATENCY]/1000, v[PW_PRE], v[PW_BACK],
+             v[PW_PRE_NS]/1000, v[PW_BACK_NS]/1000, v[PW_PREP]/1000);
++    if (pw_load)
++        INFO("PW_LOAD match=%"PRIu64" fast=%"PRIu64" drop=%"PRIu64" cap_us=%"PRIu64"\n",
++                v[PW_LOAD_MATCH], v[PW_LOAD_FAST], v[PW_LOAD_DROP], v[PW_LOAD_SLEEP]/1000);
+ }
+ 
+ static unsigned int pw_bucket(uint64_t ns)
+@@ -1497,7 +1500,18 @@
+                 {
+                     if (worker && __atomic_load_n(&worker->queue->pw_pre, __ATOMIC_RELAXED))
+                         pw_add(PW_DURING, 1);
+-                    pw_completed(fence);
++                    if (pw_load && worker && fence->pending_updates[i].virtual_value == 1 &&
++                            __atomic_load_n(&fence->pw_poll, __ATOMIC_RELAXED) == PW_POLL_ONE)
++                    {
++                        /* Only a first GPU publication with a matching Execute
++                         * on this queue. Unmatched or slow work breaks the run. */
++                        uint64_t now = vkd3d_get_current_time_ns();
++                        if (fence->pw_submit_ns && now - fence->pw_submit_ns < 1000000 &&
++                                now - fence->pw_request_ns < 1000000)
++                            __atomic_fetch_add(&worker->queue->pw_quick, 1, __ATOMIC_RELEASE);
++                    }
++                    if (pw_stats)
++                        pw_completed(fence);
+                 }
+                 fence->virtual_value = fence->pending_updates[i].virtual_value;
+                 __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
+@@ -22499,9 +22513,11 @@
+         if (value != 1 || !__atomic_compare_exchange_n(&fence->pw_poll, &expected,
+                 PW_POLL_ONE, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+             __atomic_store_n(&fence->pw_poll, PW_POLL_OFF, __ATOMIC_RELAXED);
+-        else if (pw_stats)
+-        {
+-            sub.signal.pw_request_ns = pw_now();
++        else if (pw_stats || pw_load)
++        {
++            sub.signal.pw_request_ns = vkd3d_get_current_time_ns();
++            if (pw_load)
++                __atomic_fetch_add(&command_queue->pw_flushes, 1, __ATOMIC_RELAXED);
+             pw_add(PW_FRESH, 1);
+             pw_add(command_queue->desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT ? PW_DIRECT :
+                     command_queue->desc.Type == D3D12_COMMAND_LIST_TYPE_COMPUTE ? PW_COMPUTE : PW_COPY, 1);
+@@ -23884,7 +23900,7 @@
+         assert(!is_last || command_queue->serializing_semaphore || !fallback);
+ 
+         proxy_fence = vkd3d_queue_get_signal_fence_proxy_locked(vkd3d_queue);
+-        command_queue->pw_submit_ns = pw_now();
++        command_queue->pw_submit_ns = pw_load ? vkd3d_get_current_time_ns() : pw_now();
+         command_queue->pw_submit_value = 0;
+ 
+         if (fallback)
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -129,6 +129,7 @@
+     bool low_latency_update_requested;
+     bool modifies_hdr_metadata;
+     VkResult pw_acquire;
++    bool pw_fast, pw_drop;
+ };
+ 
+ struct present_wait_entry
+@@ -137,6 +138,15 @@
+     uint64_t present_count;
+     uint64_t begin_frame_time_ns;
+     bool present_timing_enabled;
++    bool pw_fast;
++};
++
++/* Owned by the Present caller, never read through the live chain by
++ * either worker. Only the decision travels with the request. */
++struct pw_load_state
++{
++    uint64_t flushes, quick, last_ns, acquire_ns;
++    unsigned int streak, drops;
+ };
+ 
+ #if defined(_WIN32)
+@@ -310,6 +320,7 @@
+         DXGI_VK_HDR_METADATA dxgi_hdr_metadata;
+         bool modifies_hdr_metadata;
+         uint64_t begin_frame_time_ns;
++        struct pw_load_state load;
+     } user;
+ 
+     struct
+@@ -523,6 +534,7 @@
+     entry->present_count = present_count;
+     entry->begin_frame_time_ns = begin_frame_time_ns;
+     entry->present_timing_enabled = present_timing_enabled;
++    entry->pw_fast = present_count && chain->request.pw_fast;
+     pthread_cond_signal(&chain->wait_thread.cond);
+     pthread_mutex_unlock(&chain->wait_thread.lock);
+ }
+@@ -1053,7 +1065,7 @@
+ 
+ static void dxgi_vk_swap_chain_present_callback(void *chain);
+ static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
+-        const struct dxgi_vk_swap_chain_present_request *request, UINT flags);
++        struct dxgi_vk_swap_chain_present_request *request, UINT flags, bool plain);
+ 
+ static void dxgi_vk_swap_chain_wait_internal_handle(struct dxgi_vk_swap_chain *chain, bool low_latency_enable)
+ {
+@@ -1222,7 +1234,11 @@
+      * All interesting works happens in the callback. */
+     if (pw_stats)
+         __atomic_store_n(&chain->queue->pw_presented, 1, __ATOMIC_RELAXED);
+-    request->pw_acquire = pw_acquire_before_enqueue(chain, request, PresentFlags);
++    request->pw_fast = request->pw_drop = false;
++    request->pw_acquire = pw_acquire_before_enqueue(chain, request, PresentFlags,
++            !pPresentParameters && !low_latency_enable);
++    if (pw_load && !request->pw_drop && request->pw_acquire != VK_SUCCESS)
++        memset(&chain->user.load, 0, sizeof(chain->user.load));
+     chain->user.blit_count += 1;
+     d3d12_command_queue_enqueue_callback(chain->queue, dxgi_vk_swap_chain_present_callback, chain);
+ 
+@@ -2842,13 +2858,79 @@
+     return vr;
+ }
+ 
++static void dxgi_vk_swap_chain_platform_sleep_for_ns(struct platform_sleep_state *, uint64_t);
++
++/* Count completions between consecutive presents on this same D3D queue.
++ * Some intervals have a second flush. A short matched Execute-to-publication
++ * and a retired previous frame are conservative proxies, not GPU timestamps. */
++static bool pw_load_frame(struct dxgi_vk_swap_chain *chain,
++        const struct dxgi_vk_swap_chain_present_request *request, UINT flags, bool plain)
++{
++    const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
++    struct pw_load_state *load = &chain->user.load;
++    uint64_t quick = __atomic_load_n(&chain->queue->pw_quick, __ATOMIC_ACQUIRE);
++    uint64_t flushes = __atomic_load_n(&chain->queue->pw_flushes, __ATOMIC_RELAXED);
++    uint64_t count = flushes - load->flushes;
++    uint64_t now, target, completed, elapsed;
++    const uint64_t interval = 8333334; /* <=120/s, no catch-up */
++
++    load->flushes = flushes;
++    if (!plain || flags || request->swap_interval > 1 || request->modifies_hdr_metadata ||
++            request->swap_interval != chain->request.swap_interval ||
++            chain->queue->desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
++            chain->present.timing || chain->present.override_present_mode ||
++            chain->present.compatible_unlocked_present_mode || chain->frame_rate_limit.has_user_override ||
++            !count || count > 2 || quick - load->quick != count || load->drops >= 2)
++        goto normal;
++    pthread_mutex_lock(&chain->frame_rate_limit.lock);
++    target = chain->frame_rate_limit.target_interval_ns;
++    pthread_mutex_unlock(&chain->frame_rate_limit.lock);
++    if ((target && (target < 16500000 || target > 16800000)) ||
++            VK_CALL(vkGetSemaphoreCounterValue(chain->queue->device->vk_device,
++                    chain->present.vk_complete_semaphore, &completed)) != VK_SUCCESS ||
++            completed < chain->user.present_count - 1)
++        goto normal;
++
++    now = vkd3d_get_current_time_ns();
++    elapsed = now - load->last_ns;
++    if (!load->last_ns || elapsed > 12000000)
++        goto normal;
++    if (load->streak < 8)
++    {
++        /* Require actual FIFO backpressure on each warm-up frame. */
++        if (load->acquire_ns < 8000000 || load->acquire_ns > 24000000)
++            goto normal;
++        ++load->streak;
++    }
++    load->quick = quick;
++    pw_add(PW_LOAD_MATCH, 1);
++    if (load->streak < 8)
++        return false;
++    if (elapsed < interval)
++    {
++        uint64_t start = now;
++        dxgi_vk_swap_chain_platform_sleep_for_ns(&chain->frame_rate_limit.sleep_state, interval - elapsed + 100000);
++        now = vkd3d_get_current_time_ns();
++        pw_time(PW_LOAD_SLEEP, start, now);
++        if (now - load->last_ns < interval || now - load->last_ns > 12000000)
++            goto normal;
++    }
++    return true;
++
++normal:
++    load->quick = quick;
++    load->streak = 0;
++    load->drops = 0;
++    return false;
++}
++
+ /* Only the DXGI caller may enqueue another request for this chain. Acquire
+  * the FIFO image there, before inserting the callback into the D3D queue.
+  * Leave the blit, all queue operations and error recovery in the callback.
+  * A timeout always hands acquisition back to the worker. In particular,
+  * never drain an unsubmitted D3D wait from the application thread. */
+ static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
+-        const struct dxgi_vk_swap_chain_present_request *request, UINT flags)
++        struct dxgi_vk_swap_chain_present_request *request, UINT flags, bool plain)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
+     VkDevice device = chain->queue->device->vk_device;
+@@ -2898,14 +2980,38 @@
+         return vr;
+ 
+     pw_time(PW_PREP, start, pw_now());
++    if (pw_load)
++        request->pw_fast = pw_load_frame(chain, request, flags, plain);
+     if (pw_stats)
+         __atomic_fetch_add(&chain->queue->pw_pre, 1, __ATOMIC_RELAXED);
+-    start = pw_now();
+-    vr = VK_CALL(vkAcquireNextImageKHR(device, chain->present.vk_swapchain, 20000000ull,
++    start = pw_load ? vkd3d_get_current_time_ns() : pw_now();
++    vr = VK_CALL(vkAcquireNextImageKHR(device, chain->present.vk_swapchain, request->pw_fast ? 0 : 20000000ull,
+             chain->present.vk_acquire_semaphore[index], VK_NULL_HANDLE, &image));
+     pw_time(PW_PRE_NS, start, pw_now());
+     if (pw_stats)
+         __atomic_fetch_sub(&chain->queue->pw_pre, 1, __ATOMIC_RELAXED);
++    if (pw_load)
++    {
++        struct pw_load_state *load = &chain->user.load;
++        load->last_ns = vkd3d_get_current_time_ns();
++        load->acquire_ns = load->last_ns - start;
++        /* Zero timeout and no image: no ownership, no semaphore signal,
++         * no index advance. Never discard an acquired or queued image. */
++        if (request->pw_fast && vr == VK_NOT_READY)
++        {
++            request->pw_drop = true;
++            ++load->drops;
++            pw_add(PW_LOAD_DROP, 1);
++        }
++        else
++        {
++            load->drops = 0;
++            if (vr != VK_SUCCESS)
++                request->pw_fast = false;
++        }
++        if (request->pw_fast)
++            pw_add(PW_LOAD_FAST, 1);
++    }
+     if (vr == VK_TIMEOUT || vr == VK_NOT_READY)
+         return VK_NOT_READY;
+     if (vr == VK_SUCCESS || vr == VK_SUBOPTIMAL_KHR)
+@@ -3375,7 +3481,10 @@
+ 
+     /* A present iteration may or may not render to backbuffer. We'll apply best effort here.
+      * Forward progress must be ensured, so if we cannot get anything on-screen in a reasonable amount of retries, ignore it. */
+-    dxgi_vk_swap_chain_present_iteration(chain, next_present_count, 0);
++    /* Discard only the unacquired frame. Keep the queue signal and the
++     * id=0 wait below, including both latency tokens and teardown. */
++    if (!chain->request.pw_drop)
++        dxgi_vk_swap_chain_present_iteration(chain, next_present_count, 0);
+ 
+     /* When this is signalled, lets main thread know that it's safe to free user buffers.
+      * Signal this just once on the outside since we might have retries, which complicates command buffer recycling. */
+@@ -3821,7 +3930,7 @@
+ 
+         end_frame_time_ns = vkd3d_get_current_time_ns();
+ 
+-        if (chain->present.wait && !entry.present_timing_enabled)
++        if (chain->present.wait && !entry.present_timing_enabled && !entry.pw_fast)
+             dxgi_vk_swap_chain_delay_next_frame(chain, end_frame_time_ns);
+ 
+         /* If we're rendering with IMMEDIATE, we ignore present timing. */

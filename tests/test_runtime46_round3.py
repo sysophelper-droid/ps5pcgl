@@ -285,4 +285,6 @@ int main(void){
         self.assertCountEqual([p.name for p in KIT.glob('*.patch')],pins.PRIVATE_PATCHES)
         for file in pins.PRIVATE_PATCHES:
             script = 'core.sh' if file.startswith('vkd3d') else 'build.sh'
+            if file.startswith('vkd3d-0007'):
+                script = 'round4.sh'
             self.assertIn('/patches/deathloop/'+file,(pins.build.DOCKER_DIR/'deathloop'/script).read_text())

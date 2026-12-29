@@ -1297,10 +1297,11 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
     if comps.get("remedy"):
         notes.append("remedy/d3d12core.dll (VKD3D-Proton as above with remedy/vkd3d-0003 too) and libvulkan-remedy.prx (RADV as\n"
                      "libvulkan.prx with remedy/radv-0022 too), for CONTROL Resonant and Alan Wake 2 (remedy/build.sh);")
-    if comps.get("deathloop"):
-        notes.append("deathloop/d3d12core.dll (VKD3D-Proton with deathloop/vkd3d-0003 through 0006) and libvulkan-deathloop.prx "
+    if kit := comps.get("deathloop"):
+        last = max(p["file"].split("-")[1] for p in kit["patches"] if p["file"].startswith("deathloop/vkd3d-"))
+        notes.append(f"deathloop/d3d12core.dll (VKD3D-Proton with deathloop/vkd3d-0003 through {last}) and libvulkan-deathloop.prx "
                      "(RADV with deathloop/radv-0022 through 0025, sparse reclaim by Leonardo Lobato, Playden), "
-                     "for DEATHLOOP only (deathloop/build.sh);")
+                     f"for DEATHLOOP only ({kit['built_by']}, driver via deathloop/build.sh);")
     if (zink := comps.get("zink")) and zink.get("patches"):
         # 0.2.0-ps5steam.23: Zink is no longer the unmodified pin (its patches ship as files_in_repo, as DXVK's).
         notes.append(f"Mesa WGL/Zink ({zink['repository']} {zink['commit']}, {zink['license']}) with\n"
