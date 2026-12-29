@@ -167,6 +167,24 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse((self.common / '.pw-symlinks').exists())
         self.assertEqual(save.read_bytes(), b'player save')
 
+    def test_aow3_online_keeps_direct_start_without_offline_guest(self):
+        g = self.g
+        g.runtime(caps=CAPS)
+        g.install_aow3()
+        def prepare():
+            out = self.launch(appid=226840, exe='AoW3Launcher.exe', args='')
+            self.assertEqual((out['prepare']['rc'], out['profile']['executable']), (0, 'AoW3.exe'), out)
+            return g.profile_text(226840)
+        self.assertIn('arguments = -profile "GUEST" -offline\n', prepare())
+        self.options(app=226840)
+        text = prepare()
+        self.assertIn('/client/steam.exe', text)
+        self.assertNotIn('-offline', text)
+        self.assertNotIn('GUEST', text)
+        for args in ('-profile "Player"', '-profile "GUEST" -offline'):
+            self.assertEqual(g.h('override', appid=226840, arguments=args)['rc'], 0)
+            self.assertIn(f'arguments = {args}\n', prepare())
+
     def test_playing_blocked_still_stops_personal_steam_online(self):
         self.setup_game()
         out=self.launch('start',playing_blocked=1)

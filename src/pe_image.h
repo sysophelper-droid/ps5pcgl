@@ -166,6 +166,8 @@ typedef struct {
  * without a usable option falls back to installed .exe files (game role,
  * shallowest, largest). 0 chosen, 1 nothing usable, -1 invalid arguments. */
 int pe_select_launch(const SteamAppInstallInfo *info,const PeInstallFile *files,size_t count,int prefer_arch,PeLaunchChoice *out);
+/* Automatic picks only: the release program beside a debug build or an Age of Wonders III helper. Index, -1 none. */
+long pe_release_sibling(const PeInstallFile *files,size_t count,const char *chosen);
 /* The program to start instead of chosen (install-relative), from the installed files: a known starter's game (GTA IV's
  * PlayGTAIV.exe -> GTAIV.exe) or the Unity player behind a bootstrap (docs/GAME_PROFILES.md 1.2e). Its index, -1 none.
  * pe_select_launch applies it; Epic and GOG apply it to their manifest's program. */

@@ -449,6 +449,19 @@ static int find_directory(const PeInstallFile *files,size_t count,const char *di
 }
 static int role_rank(int role){return role==PE_ROLE_GAME?0:role==PE_ROLE_LAUNCHER?1:2;}
 static int blocked_role(int role){return role==PE_ROLE_THIRD_PARTY||role==PE_ROLE_ANTICHEAT||role==PE_ROLE_TOOL;}
+/* A debug build can be much larger than the game. Keep it when it is the only build.
+ * AoW3's Qt launcher cannot start the game, and its tools can win the size ranking too. */
+long pe_release_sibling(const PeInstallFile *files,size_t count,const char *chosen){
+ char path[PE_PATH_MAX];
+ if(!files||pe_normalize_path(chosen,path,sizeof(path)))return -1;
+ char *base=strrchr(path,'/');base=base?base+1:path;
+ size_t n=strlen(base),suffix=sizeof("_debug.exe")-1;
+ if(n>suffix&&ci_equal(base+n-suffix,"_debug.exe"))strcpy(base+n-suffix,".exe");
+ else if(ci_equal(base,"aow3launcher.exe")||ci_equal(base,"aow3_editor.exe")||ci_equal(base,"aow3_packagemanager.exe")||
+         ci_equal(base,"modcontented.exe")||ci_equal(base,"modresourceed.exe"))strcpy(base,"AoW3.exe");
+ else return -1;
+ return pe_classify_path(path)==PE_ROLE_GAME?find_file(files,count,path):-1;
+}
 /* The game behind a launcher/configurator option: prospero-win runs one process (no
  * CreateProcess), so the launcher's "Start" would only exit. Installed .exe files of the
  * game role: sharing the launcher's name stem ("trine1" of trine1_launcher.exe), then the
@@ -467,6 +480,7 @@ static int stem_matches(const char *path,const char *stem){
  if(k<m)return 0;char c=fold(b[k]);return !((c>='a'&&c<='z')||(c>='0'&&c<='9'))||ci_equal(b+k,".exe");
 }
 static long game_for_launcher(const PeInstallFile *files,size_t count,const char *launcher){
+ long release=pe_release_sibling(files,count,launcher);if(release>=0)return release;
  char stem[PE_PATH_MAX],dir[PE_PATH_MAX],norm[PE_PATH_MAX],cand[PE_PATH_MAX];name_stem(launcher,stem,sizeof(stem));directory_of(launcher,dir,sizeof(dir));
  long chosen=-1;int key[2]={0,0};uint64_t size=0;
  for(size_t i=0;i<count;++i){
@@ -476,7 +490,8 @@ static long game_for_launcher(const PeInstallFile *files,size_t count,const char
   int better=chosen<0||k[0]>key[0]||(k[0]==key[0]&&(files[i].size>size||(files[i].size==size&&(k[1]>key[1]||(k[1]==key[1]&&strcmp(p,files[chosen].path)<0)))));
   if(better){chosen=(long)i;key[0]=k[0];key[1]=k[1];size=files[i].size;}
  }
- return chosen;
+ if(chosen>=0)release=pe_release_sibling(files,count,files[chosen].path);
+ return release>=0?release:chosen;
 }
 /* "<stem>.exe" next to "<stem>_game.exe" is a bootstrapper (Trine 4: the EOS bootstrapper reads
  * <stem>.ini and starts <stem>_game.exe with CreateProcess, which prospero-win cannot do); next to
@@ -575,7 +590,7 @@ static long unity_player(const PeInstallFile *files,size_t count,const char *cho
 }
 long pe_launch_instead(const PeInstallFile *files,size_t count,const char *chosen){
  if(!files||!chosen)return -1;
- long f=known_starter(files,count,chosen);
+ long f=pe_release_sibling(files,count,chosen);if(f<0)f=known_starter(files,count,chosen);
  return f>=0?f:unity_player(files,count,chosen);
 }
 static void copy_arguments(char *out,size_t capacity,const char *in,size_t limit){
@@ -595,6 +610,8 @@ int pe_select_launch(const SteamAppInstallInfo *info,const PeInstallFile *files,
   if(pe_normalize_path(l->executable,exe,sizeof(exe))||!ends_exe(exe))continue;
   long f=find_file(files,count,exe);if(f<0)continue;
   int role=pe_classify_path(files[f].path);
+  /* If Steam lists both builds, keep the game's own option (including its arguments and working directory). */
+  if(role==PE_ROLE_GAME&&pe_release_sibling(files,count,exe)>=0)role=PE_ROLE_LAUNCHER;
   int arch=prefer_arch?(l->arch==prefer_arch?0:l->arch==STEAM_ARCH_ANY?1:2):0;
   int key[5]={blocked_role(role),role_rank(role),!l->is_default,arch,(int)i};   /* a game option beats a default launcher */
   int better=best<0;for(int k=0;!better&&k<5;++k){if(key[k]!=best_key[k]){better=key[k]<best_key[k];break;}}

@@ -550,6 +550,100 @@ class GameLaunchTests(unittest.TestCase):
                     if appid == EPIC_ID:
                         self.assertIn('-AUTH_TYPE=exchangecode', text)
 
+    def install_aow3(self):
+        self.game = self.game.with_name('steam-226840')
+        names = ('AoW3.exe', 'AoW3Launcher.exe', 'AoW3_Editor.exe', 'AoW3_PackageManager.exe',
+                 'ModContentEd.exe', 'ModResourceEd.exe', 'AoW3_Debug.exe')
+        image = self.exes[('d3d9_32', APPID)]
+        self.install(exe=False, dll=False, record=False, extra=[(n, image + bytes(i * 500)) for i, n in enumerate(names)])
+        self.assertEqual(self.h('record', self.game, *names, appid=226840)['rc'], 0)
+
+    def test_aow3_direct_offline_launch_and_player_choices(self):
+        self.runtime()
+        self.install_aow3()
+        guest = '-profile "GUEST" -offline'
+        for starter in ('AoW3Launcher.exe', 'AoW3_Debug.exe', '', 'AoW3.exe'):
+            r = self.run_launch(appid=226840, exe=starter, args='' if starter == 'AoW3.exe' else '-launcher')
+            self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertEqual((r['profile']['executable'], r['profile']['arch'], r['profile']['arguments']), ('AoW3.exe', 32, ''))
+            self.assertEqual(r['recipe'], [8])
+            self.assertIn(f'arguments = {guest}\n', self.profile_text(226840))
+        c = self.contract('profile', self.work / 'prospero/profiles/steam-226840.profile', self.work / 'prospero/input', fork=True)
+        self.assertEqual(c['status'], PW_OK, c)
+        # A first launch leaves profile creation to the game. Existing data is never rewritten.
+        folder = self.work / 'prospero/prefixes/steam-226840/drive_c/users/prospero/Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]'
+        self.assertFalse(folder.exists())
+        folder.mkdir(parents=True)
+        (folder / 'save').write_bytes(b'keep')
+        for args in (guest, '-PROFILE "Other"', '-online'):
+            r = self.run_launch(appid=226840, exe='AoW3.exe', args=args)
+            self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
+            self.assertEqual(r['recipe'], [])
+        for program in ('AoW3_Debug.exe', 'AoW3Launcher.exe', 'AoW3_Editor.exe'):
+            self.assertEqual(self.h('override', appid=226840, exe_override=program)['rc'], 0)
+            r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
+            self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['recipe']), (0, program, []), r)
+            self.assertNotIn('-offline', self.profile_text(226840))
+        for args in ('-windowed', '-profile "My Hero"', ''):
+            self.assertEqual(self.h('override', appid=226840, exe_override='AoW3.exe', arguments=args)['rc'], 0)
+            r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
+            self.assertEqual((r['prepare']['rc'], r['recipe']), (0, []), r)
+            self.assertNotIn('-offline', self.profile_text(226840))
+            if args:
+                self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
+        self.assertEqual((folder / 'save').read_bytes(), b'keep')
+
+    def test_aow3_handoff_back_to_qt_does_not_replace_the_start_file(self):
+        self.runtime()
+        self.install_aow3()
+        self.assertEqual(self.h('override', appid=226840, exe_override='AoW3_Debug.exe', arguments='-keep')['rc'], 0)
+        start = self.run_launch('start', appid=226840, exe='AoW3Launcher.exe', now=1700000000)['start']
+        self.assertEqual(start['rc'], 0, start)
+        prefix = self.work / 'prospero/prefixes/steam-226840'
+        (prefix / '.ps5steam-handoff-dir').write_text(str(self.game))
+        qt = 'Z:' + str(self.game / 'AoW3Launcher.exe').replace('/', '\\')
+        (prefix / '.ps5steam-handoff').write_text(f'{qt}\n"{qt}"\n\n')
+        self.logs(CLEAN_LOG, profile='steam-226840')
+        back = self.h('recover', 'from=prospero-win', f'session={start["session"]}', 'exit=0', appid=226840, now=1700000500)
+        self.assertEqual((back['rc'], back['handoff_stage'], back['changes']), (0, 2, 0), back)
+        self.assertEqual((back['profile']['executable'], back['profile']['arguments']), ('AoW3_Debug.exe', '-keep'))
+
+    def test_aow3_by_start_file_outside_steam(self):
+        self.runtime()
+        exe, launcher = 'Bin/aOw3.EXE', 'Bin/AoW3Launcher.exe'
+        image = self.exes[('d3d9_32', APPID)]
+        self.local_dir = self.local_game()
+        (self.local_dir / 'Bin').mkdir()
+        (self.local_dir / exe).write_bytes(image)
+        (self.local_dir / 'Bin/AoW3_Debug.exe').write_bytes(image)
+        r = self.local_launch('prepare', local_exe='Bin/AoW3_Debug.exe')
+        self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['recipe']), (0, exe, [8]), r)
+        guest = '-profile "GUEST" -offline'
+        self.assertIn(f'arguments = {guest}\n', (self.work / 'prospero/profiles/local-5.profile').read_text())
+        gog, game = (2 << 28) | 5, self.private / 'games/gog-5'
+        (game / 'Bin').mkdir(parents=True)
+        (game / launcher).write_bytes(image)
+        (game / exe).write_bytes(image)
+        for args, expected in (('', guest), ('-profile "Other"', '-profile "Other"'), (guest, guest)):
+            self.assertEqual(self.h('gogrecord', game, *sorted((exe, launcher)), appid=gog, gog_exe=launcher, gog_args=args)['rc'], 0)
+            r = self.h('prepare', appid=gog, game=game)
+            self.assertEqual((r['prepare']['rc'], r['profile']['executable']), (0, exe), r)
+            self.assertIn(f'arguments = {expected}\n', (self.work / 'prospero/profiles/gog-5.profile').read_text())
+        epic = self.private / 'games/epic-7'
+        (epic / 'Bin').mkdir(parents=True)
+        (epic / exe).write_bytes(image)
+        for command, expected in (('-windowed', '-windowed ' + guest), ('-online', '-online')):
+            self.assertEqual(self.h('epicrecord', epic, exe, appid=EPIC_ID, launch_exe=exe, command=command)['rc'], 0)
+            r = self.epic_launch('prepare')
+            self.assertEqual(r['prepare']['rc'], 0, r)
+            self.assertIn(f'arguments = {expected}\n', self.epic_profile().read_text())
+        # Neither an unrelated Steam ID nor a 64-bit namesake gets an offline account.
+        self.install(exe=False, dll=False, extra=((exe, image),))
+        self.assertEqual(self.run_launch(exe=exe)['recipe'], [])
+        (self.local_dir / exe).write_bytes(self.exes[('none', APPID)])
+        self.assertEqual(self.local_launch('prepare', local_exe=exe)['recipe'], [])
+
     def test_beamng_engine_arguments_across_libraries(self):
         self.runtime()
         exe, sibling = 'Bin64/BeamNG.drive.x64.exe', 'Bin64/CrashRpt.dll'
@@ -1727,6 +1821,47 @@ class GameLaunchTests(unittest.TestCase):
         self.fresh(); self.install(stub='watcom64', dll=False)
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertNotIn('cpu = ', self.profile_text()); self.assertNotIn(10, r['engine_rule'])
+
+    def test_renpy_stub_and_handed_player_choose_opengl(self):
+        """Steam 877360 loads opengl32 through pygame_sdl2. Both the stub and the player need the same detection."""
+        self.runtime(caps=('return', 'exit', 'vkd3d'))
+        stub, player = 'Story.exe', 'lib/windows-i686/Story.exe'
+        image = self.exes[('packed32', APPID)]
+        files = {stub: image, player: image, 'renpy/__init__.py': b'', 'lib/windows-i686/libGLESv2.dll': self.engine_d3d9}
+        self.install(exe=False, dll=False, record=False, extra=files.items())
+        self.assertEqual(self.h('record', self.game, *files, appid=877360)['rc'], 0)
+        for program, graphics in ((stub, 'opengl'), (player, 'opengl'), (player, 'dxvk')):
+            if graphics == 'dxvk':
+                self.assertEqual(self.h('override', appid=877360, graphics=1)['rc'], 0)
+            elif program == player:
+                self.assertEqual(self.h('override', appid=877360, exe_override=player)['rc'], 0)
+            r = self.run_launch(appid=877360, exe=stub)
+            self.assertEqual((r['prepare']['rc'], r['profile']['executable']), (0, program), r)
+            self.assertEqual((r['engine_rule'], r['profile']['detected_graphics']), ([12], 2))
+            self.assertIn(f'graphics = {graphics}\n', self.profile_text(877360))
+        c = self.contract('profile', self.work / 'prospero/profiles/steam-877360.profile', self.work / 'prospero/input', fork=True)
+        self.assertEqual(c['status'], PW_OK, c)
+
+    def test_renpy_requires_both_directories_in_the_same_game(self):
+        self.runtime(caps=('return', 'exit', 'vkd3d'))
+        for platform in ('windows-x86_64', 'py2-windows-i686', 'PY3-Windows-x86_64', 'py3.12-windows-x86_64'):
+            with self.subTest(platform=platform):
+                self.fresh()
+                player = f'bin/Lib/{platform}/Game.exe'
+                self.install(stub='d3d12_dyn', dll=False, extra=('bin/RenPy/common/data', (player, self.exes[('none', APPID)])))
+                for exe in ('bin/Game.exe', player):
+                    r = self.run_launch(exe=exe)
+                    self.assertEqual((r['prepare']['rc'], r['engine_rule']), (0, [12]), r)
+                    self.assertIn('graphics = opengl\n', self.profile_text())
+        marker, player = 'bin/renpy/common/data', 'bin/lib/windows-i686/Game.exe'
+        for files in ((marker,), (player,), ('bin/renpy', player), (marker, 'bin/lib/windows-i686'),
+                      (marker, 'bin/lib/py3-linux-x86_64/Game.exe'), (marker, 'bin/lib/windows-/Game.exe'),
+                      (marker, 'bin/lib/not-windows-i686/Game.exe'), ('renpy/common/data', player)):
+            with self.subTest(files=files):
+                self.fresh(); self.install(dll=False, extra=files)
+                r = self.run_launch()
+                self.assertEqual((r['prepare']['rc'], r['engine_rule']), (0, []), r)
+                self.assertIn('graphics = dxvk\n', self.profile_text())
 
     def test_opengl_only_program_draws_with_opengl_and_engine_rules_win(self):
         """Night 2026-11-16/17 (console, ARMA: Cold War Assault Remastered, GOG, Remastered\\PoseidonGame.exe, SDL + GL 3.3):
@@ -3920,10 +4055,10 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((prefixes / 'steam-220/drive_c/.ps5steam-template').read_text().strip(), VERSION)
 
     # ---- return from the runtime --------------------------------------------------------------
-    def logs(self, text, index=0):
+    def logs(self, text, index=0, profile='steam-220'):
         logs = self.work / 'prospero/logs'
         logs.mkdir(parents=True, exist_ok=True)
-        (logs / f'session-{index}.log').write_text(report_line('steam-220', 1700000010) + text)
+        (logs / f'session-{index}.log').write_text(report_line(profile, 1700000010) + text)
         (logs / 'next.txt').write_text(str(index + 1))
 
     def test_last_session_reason_is_kept_for_the_library(self):

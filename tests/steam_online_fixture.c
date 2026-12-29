@@ -68,7 +68,7 @@ int steam_cm_send(SteamCM *cm,unsigned kind,SteamSlice body,uint64_t id,const ch
 {(void)cm;(void)kind;(void)body;(void)id;(void)method;++sent;return 0;}
 uint64_t steam_cm_steamid(const SteamCM *cm){(void)cm;return 0;}
 int steam_native_ready(SteamNative *s){return s->status.state!=3;}
-int steam_native_owns_app(SteamNative *s,uint32_t app){(void)s;return app==220||app==493340;}
+int steam_native_owns_app(SteamNative *s,uint32_t app){(void)s;return app==220||app==493340||app==226840;}
 int steam_session_store_load(const char *dir,char *token){(void)dir;(void)token;return fixture_load;}
 int so_client_recover(const char *root){(void)root;return 0;}
 int so_client_check(const char *root,SoClient *c)

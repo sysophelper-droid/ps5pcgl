@@ -114,7 +114,7 @@ enum {DIAG_STAGE=800,DIAG_PREPARED=820,DIAG_STARTED=821,DIAG_DLC_LIST=822,DIAG_F
       DIAG_GRAPHICS_SIBLING=889 /* graphics API from the DLLs beside a packed start file (docs/GAME_PROFILES.md 2d): stage =
                                  * PE_IMPORT_* graphics bits found (0 none), + 1000 when the file limit was reached */,
       DIAG_ENGINE_RULE=890 /* night 2026-11-16 engine rules (docs/GAME_PROFILES.md 2e): stage = ENGINE_RULE_* (1 NW.js, 2 FNA without
-                            * FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 6 CEF, 10 Watcom) */,
+                            * FNA3D, 3 MonoGame DesktopGL, 4 SIL, 5 XNA, 6 CEF, 10 Watcom, 11 OpenGL only, 12 Ren'Py) */,
       DIAG_PROCESSORS=891 /* CentralProcessor keys in system.reg (A21): stage 0 written, 1 there; failed = errno */,
       DIAG_STEAM_ENV=892 /* SteamGameId/SteamAppId in HKCU\Environment of a Steam game (A21): stage 0 written, 1 there; failed = errno */,
       DIAG_UDK_EULA=893 /* UDK EULAAccepted (A22): stage 0 written, 1 there, 2 InstallInfo.xml without one install GUID; failed = errno */,
@@ -181,7 +181,7 @@ typedef struct {
     uint32_t shipped;             /* PE_IMPORT_* hints from DLLs shipped with the game (e.g. its own ddraw.dll) */
     uint8_t engine;               /* ENGINE_* of the start file's folder (engine_hints) */
     uint8_t watcom;               /* the start file is a 32-bit program linked by Watcom (engine_hints): x86 translator */
-    uint8_t gl_only;              /* the start file imports OPENGL32 and no Direct3D/DXGI/DirectDraw, no engine rule (engine_hints) */
+    uint8_t gl_only;              /* OpenGL-only imports or Ren'Py: ignore incidental d3d12.dll markers (engine_hints) */
     uint8_t beam_dxvk;            /* standalone BeamNG x64 engine with the default DXVK */
     uint8_t imports_dxgi;         /* DXGI import of the start file, before engine hints can replace graphics flags */
     char engine_args[192];        /* words build_spec added to the arguments (engine rules, recipes): an Epic line adds them too */
@@ -866,7 +866,8 @@ static void runtime19_spec(uint32_t appid,uint32_t caps,const GameProfile *p,int
     }
     base_lines(appid,caps,s);
 }
-enum {ENGINE_RULE_NWJS=1,ENGINE_RULE_FNA=2,ENGINE_RULE_MONOGAME=3,ENGINE_RULE_SIL=4,ENGINE_RULE_XNA=5,ENGINE_RULE_CEF=6,ENGINE_RULE_WATCOM=10,ENGINE_RULE_GL_ONLY=11};
+enum {ENGINE_RULE_NWJS=1,ENGINE_RULE_FNA=2,ENGINE_RULE_MONOGAME=3,ENGINE_RULE_SIL=4,ENGINE_RULE_XNA=5,ENGINE_RULE_CEF=6,
+      ENGINE_RULE_WATCOM=10,ENGINE_RULE_GL_ONLY=11,ENGINE_RULE_RENPY=12};
 /* DIAG_SWITCHES bits: what the launch wrote of runtime .23's switches (C36 small sections, C31 safe suspend, C39 helper processes). */
 enum {SWITCH_SMALL_SECTIONS=1,SWITCH_SAFE_SUSPEND=2,SWITCH_CHILDREN=4,SWITCH_CHILDREN_NO_RUNTIME=8,SWITCH_CHILDREN_NO_LINE=16,
       SWITCH_CHILDREN_PROCESSES=32,SWITCH_LEFT_OUT=64,SWITCH_HELPER=128,SWITCH_HELPER_LEFT_OUT=256,
@@ -940,7 +941,10 @@ typedef struct {
  * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */
 static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
 static const char beam_engine[]="BeamNG.drive.x64.exe";
+static const char aow3_engine[]="AoW3.exe";
 static const GameRecipe recipes[]={
+    /* Age of Wonders III: the offline command of its Qt launcher, as one unit (build_spec). */
+    {226840,aow3_engine,NULL,0,0,NULL,"-profile \"GUEST\" -offline",NULL,NULL,NULL,0,NULL,0,NULL,NULL},
     /* CONTROL Resonant (#14), Alan Wake 2 (#12): the engine only, from any library. Skipped as a whole (d3d12_recipe) on a runtime
      * without the two files, with game fixes off, and when the player chose other graphics than Direct3D 12. */
     {0,"CONTROLResonant.exe",NULL,RUNTIME_GFX_D3D12,0,NULL,NULL,NULL,NULL,NULL,0,NULL,0,CONTROL_ENV,NULL},
@@ -1032,7 +1036,10 @@ static const GameRecipe *recipe_for(uint32_t appid,const char *game,const char *
     int have_dir=!join(dir,sizeof(dir),game,rel[0]?rel:".");
     for(size_t i=0;i<RECIPE_COUNT;++i) {
         const GameRecipe *r=&recipes[i];
-        if(r->steam_appid&&game_id_steam_appid(appid)&&appid==r->steam_appid) return r;
+        /* AoW3 needs the game itself even on Steam: never give the editor or launcher its profile. */
+        if(r->program==aow3_engine&&game_id_steam_appid(appid)){
+            if(appid!=r->steam_appid)continue;
+        }else if(r->steam_appid&&game_id_steam_appid(appid)&&appid==r->steam_appid) return r;
         if(!r->program&&!r->beside) continue;
         if(r->program&&!ieq(leaf(exe),r->program)) continue;
         if(r->beside&&!(have_dir&&dir_has_ci(dir,r->beside))) continue;
@@ -1067,6 +1074,10 @@ static int args_have(const char *args,const char *word,size_t n)
 /* The store's own words of the start: an Epic manifest's, or the GOG primary FileTask's (the other is empty) - a word there
  * counts as given. */
 static const char *task_args(const Work *w){return w->epic.launch_args[0]?w->epic.launch_args:w->gog.arguments;}
+static int aow3_mode(const char *args)
+{
+    return ci_contains(args,"-profile")||ci_contains(args,"-online")||ci_contains(args,"-offline");
+}
 /* The words of add that the arguments lack go to their end and to w->engine_args (the Epic and GOG lines add them as well); a word
  * that does not fit is left out. Returns the words added. */
 static unsigned spec_add_words(Work *w,RuntimeLaunchSpec *s,const char *add)
@@ -1358,6 +1369,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     if(blackbox) s->graphics=RUNTIME_GFX_DXVK;
     /* Per-game recipe (A24): of the profile's start file (the player's or the detected one), every start. */
     const GameRecipe *recipe=recipe_for(appid,w->game,p->executable);unsigned took=0;
+    if(recipe&&recipe->program==aow3_engine&&(s->arch!=32||r->online))recipe=NULL;
     const D3d12Game *kit=recipe?d3d12_game(p->executable):NULL;
     if(kit) {   /* w->runtime is empty when Epic builds its line again */
         char buffer[PATH];if(!d3d12_recipe(kit,p,w->runtime[0]?w->runtime:runtime_dir(o,buffer,sizeof(buffer)),caps)) recipe=NULL;
@@ -1457,7 +1469,13 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* A launcher handoff also sets GAME_OVERRIDE_ARGUMENTS. Only the opposite word opts out.
      * spec_add_words already skips -nocrashreport in either argument source. */
     const int own_crash_args=beam&&(args_have(s->arguments,"-crashreport",12)||args_have(task_args(w),"-crashreport",12));
-    if(recipe&&recipe->arguments&&!own_crash_args&&
+    /* The guest profile belongs to offline play. With Steam Online still bypass the launcher, but let the game
+     * choose the account. Even an explicitly empty argument line opts out. Never append half a profile switch. */
+    if(recipe&&recipe->program==aow3_engine){
+        if(!(p->overrides&GAME_OVERRIDE_ARGUMENTS)&&!aow3_mode(s->arguments)&&
+           !aow3_mode(task_args(w))&&!aow3_mode(w->epic.launch_command)&&spec_add_row(w,s,recipe->arguments,strlen(recipe->arguments))>0)
+            took|=RECIPE_ARGUMENTS;
+    }else if(recipe&&recipe->arguments&&!own_crash_args&&
        !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
        spec_add_words(w,s,recipe->arguments))
         took|=RECIPE_ARGUMENTS;
@@ -2395,6 +2413,35 @@ static void sibling_graphics(Work *w,const char *exe){
     w->image.import_flags|=found;
     diag_emit(DIAG_RUNTIME_STAGE,DIAG_GRAPHICS_SIBLING,(int)(found+(full?1000u:0u)));
 }
+/* Ren'Py: the stub beside renpy/ hands off to lib/<platform>/<name>.exe. A later start can already point
+ * there. Only check those two levels within the installation; neither marker can be a file or a link. */
+static int renpy_windows(const char *name)
+{
+    if(!strncasecmp(name,"py",2)){
+        const char *dash=strchr(name+2,'-');
+        if(!dash||dash==name+2)return 0;
+        name=dash+1;
+    }
+    return !strncasecmp(name,"windows-",8)&&name[8];
+}
+static int renpy_layout(const char *game,const char *rel,const char *dir,int marker)
+{
+    char lib[PATH],path[PATH];struct stat st;
+    if(renpy_windows(leaf(rel))){
+        char parent[PATH],root[PATH];folder_of(rel,parent,sizeof(parent));
+        if(ieq(leaf(parent),"lib")&&!join(lib,sizeof(lib),game,parent)&&!lstat(lib,&st)&&S_ISDIR(st.st_mode)&&
+           !lstat(dir,&st)&&S_ISDIR(st.st_mode)){
+            folder_of(lib,root,sizeof(root));
+            if(subdir_ci(root,"renpy",path,sizeof(path)))return 1;
+        }
+    }
+    if(!marker||!subdir_ci(dir,"renpy",path,sizeof(path))||!subdir_ci(dir,"lib",lib,sizeof(lib)))return 0;
+    DIR *d=opendir(lib);if(!d)return 0;
+    struct dirent *e;int found=0;
+    for(unsigned i=0;i<256&&!found&&(e=readdir(d));++i)
+        if(renpy_windows(e->d_name)&&!join(path,sizeof(path),lib,e->d_name)&&!lstat(path,&st)&&S_ISDIR(st.st_mode))found=1;
+    closedir(d);return found;
+}
 /* Engines told by the files beside the start file (from Playden's game_probe.cpp, leolobato/playden-ps5, GPL-3.0: the rules,
  * written anew). Those that load their graphics library at run time get it as an import hint, so the detection picks the path
  * that draws them: LÖVE (love.dll), Java (a jre folder, or java/javaw.exe: LWJGL, libGDX - Slay the Spire) and XNA games on Wine
@@ -2422,7 +2469,7 @@ static void engine_hints(Work *w,const char *exe){
     char rel[PATH],dir[PATH],stem[PATH];folder_of(exe,rel,sizeof(rel));
     if(join(dir,sizeof(dir),w->game,rel[0]?rel:"."))return;
     copy_utf8(stem,sizeof(stem),leaf(exe));{char *dot=strrchr(stem,'.');if(dot)*dot=0;}
-    enum {UNITY=1,PCK=2,LOVE=4,HL=8,HL_DX=16,HL_SDL=32,GM=64,JRE=128,NWJS=256,FNA=512,FNA3D=1024,MONOGAME=2048,SDL2=4096,SHARPDX=8192};
+    enum {UNITY=1,PCK=2,LOVE=4,HL=8,HL_DX=16,HL_SDL=32,GM=64,JRE=128,NWJS=256,FNA=512,FNA3D=1024,MONOGAME=2048,SDL2=4096,SHARPDX=8192,RENPY=16384};
     unsigned seen=0;
     DIR *d=opendir(dir);
     if(d){struct dirent *e;
@@ -2431,6 +2478,7 @@ static void engine_hints(Work *w,const char *exe){
       if(ieq(n,"UnityPlayer.dll"))seen|=UNITY;else if(ieq(n,"love.dll"))seen|=LOVE;else if(ieq(n,"data.win"))seen|=GM;
       else if(ieq(n,"libhl.dll")||ieq(n,"hlboot.dat"))seen|=HL;else if(ieq(n,"directx.hdll"))seen|=HL_DX;else if(ieq(n,"sdl.hdll"))seen|=HL_SDL;
       else if(ieq(n,"jre"))seen|=JRE;
+      else if(ieq(n,"renpy"))seen|=RENPY;
       else if(ieq(n,"nw.dll")||ieq(n,"nw_elf.dll")||ieq(n,"nw.pak")||ieq(n,"package.nw"))seen|=NWJS;
       else if(ieq(n,"FNA.dll"))seen|=FNA;else if(ieq(n,"FNA3D.dll"))seen|=FNA3D;
       else if(ieq(n,"MonoGame.Framework.dll"))seen|=MONOGAME;else if(ieq(n,"SDL2.dll"))seen|=SDL2;
@@ -2447,6 +2495,9 @@ static void engine_hints(Work *w,const char *exe){
     else if(seen&LOVE){w->engine=ENGINE_OTHER;hint=PE_IMPORT_OPENGL;}
     else if(ieq(leaf(exe),"java.exe")||ieq(leaf(exe),"javaw.exe")||((seen&JRE)&&!(f&direct3d))){w->engine=ENGINE_OTHER;hint=PE_IMPORT_OPENGL;}
     else if(seen&NWJS){w->engine=ENGINE_NWJS;hint=PE_IMPORT_D3D11;rule=ENGINE_RULE_NWJS;}
+    /* pygame_sdl2 loads opengl32 at run time (Steam 877360), even with ANGLE libraries beside the player. */
+    else if(renpy_layout(w->game,rel,dir,seen&RENPY)){
+        w->engine=ENGINE_OTHER;hint=PE_IMPORT_OPENGL;force=1;rule=ENGINE_RULE_RENPY;w->gl_only=1;}
     else if((seen&FNA)&&!(seen&FNA3D)){w->engine=ENGINE_OTHER;hint=PE_IMPORT_OPENGL;rule=ENGINE_RULE_FNA;}
     else if((seen&(MONOGAME|SDL2))==(MONOGAME|SDL2)&&!(seen&SHARPDX)){w->engine=ENGINE_OTHER;hint=PE_IMPORT_OPENGL;rule=ENGINE_RULE_MONOGAME;}
     else if(w->image.is_dotnet&&!(f&GRAPHICS_IMPORTS)){
@@ -2467,7 +2518,8 @@ static void engine_hints(Work *w,const char *exe){
     if(force)w->image.import_flags=(f&~GRAPHICS_IMPORTS)|hint;
     else if(hint&&!(f&GRAPHICS_IMPORTS))w->image.import_flags|=hint;
     if(w->engine==ENGINE_NONE&&!rule&&!hint&&(f&PE_IMPORT_OPENGL)&&!(f&(direct3d|PE_IMPORT_DDRAW))){
-        w->gl_only=1;w->image.import_flags&=~(uint32_t)PE_HINT_D3D12;rule=ENGINE_RULE_GL_ONLY;}   /* content_hints adds none */
+        w->gl_only=1;rule=ENGINE_RULE_GL_ONLY;}
+    if(w->gl_only)w->image.import_flags&=~(uint32_t)PE_HINT_D3D12;   /* content_hints adds none */
     if(rule)diag_emit(DIAG_RUNTIME_STAGE,DIAG_ENGINE_RULE,rule);
     if(w->watcom)diag_emit(DIAG_RUNTIME_STAGE,DIAG_ENGINE_RULE,ENGINE_RULE_WATCOM);
     if(w->engine==ENGINE_NONE)sibling_graphics(w,exe);
@@ -3318,6 +3370,8 @@ static int prepare_local_locked(const GameLaunchOps *o,uint32_t appid,atomic_int
     stage(o,r,GAME_LAUNCH_STAGE_EXECUTABLE);
     unsigned files=0;int steam_api=0;
     if(collect_files(w,&files,&steam_api)) return fail(r,GAME_LAUNCH_E_NOT_INSTALLED,errno,I18N_MOD_LAUNCH_REASON_DRIVE);
+    long release=pe_release_sibling(w->files,files,scanned);
+    if(release>=0)copy_utf8(scanned,sizeof(scanned),w->files[release].path);
     memset(&w->choice,0,sizeof(w->choice));int chosen=0;
     if(scanned[0]&&!pe_normalize_path(scanned,w->choice.executable,sizeof(w->choice.executable))&&w->choice.executable[0]) {
         chosen=1;w->choice.launch_index=-1;w->choice.confidence=1;w->choice.role=(uint8_t)pe_classify_path(w->choice.executable);
@@ -3722,6 +3776,11 @@ static int handoff_read(uint32_t appid,Handoff *h)
     if(dos_to_rel(line[0],game,h->exe,sizeof(h->exe))||!start_file_present(game,h->exe)) goto done;
     {size_t n=strlen(h->exe);if(n<5||strcasecmp(h->exe+n-4,".exe")) goto done;}
     if(handoff_blocked(pe_classify_path(h->exe))){rc=2;goto done;}
+    /* A failed AoW3 start can send us back to Qt. Do not save that as the player's next start file. */
+    if(ieq(leaf(h->exe),"AoW3Launcher.exe")){
+        char rel[PATH];folder_of(h->exe,rel,sizeof(rel));
+        if(!join(path,sizeof(path),game,rel[0]?rel:".")&&dir_has_ci(path,aow3_engine)){rc=2;goto done;}
+    }
     /* the command line's words after the program's own (quoted or not) */
     const char *c=line[1];while(*c==' ')++c;
     if(*c=='"'){const char *q=strchr(c+1,'"');c=q?q+1:c+strlen(c);}else{while(*c&&*c!=' ')++c;}

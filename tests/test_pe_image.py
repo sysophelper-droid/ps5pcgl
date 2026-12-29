@@ -433,6 +433,27 @@ class PeImageTests(unittest.TestCase):
         r = self.select([], [("launcher.exe", 10), ("sub/game.exe", 1)])
         self.assertEqual(r["executable"], "sub/game.exe")
 
+    def test_debug_build_yields_only_to_its_release_sibling(self):
+        files = [("Bin/Foo_dEBug.EXE", 900), ("Bin/FOO.exe", 20), ("Bin/FooLauncher.exe", 30)]
+        for choice in ([], [{"exe": "Bin\\FooLauncher.exe"}], [{"exe": "Bin/Foo_Debug.exe", "args": "-debug", "arch": 32}]):
+            with self.subTest(choice=choice):
+                r = self.select(choice, files)
+                self.assertEqual((r["executable"], r["working_dir"], r["file_index"]), ("Bin/FOO.exe", "Bin", 1))
+                self.assertEqual((r["launch_index"], r["arguments"], r["arch_hint"]), (-1, "", 0))
+        r = self.select([{"exe": "Bin/Foo_Debug.exe"}, {"exe": "Bin/Foo.exe", "default": 0, "args": "-play", "wd": "."}], files)
+        self.assertEqual((r["executable"], r["launch_index"], r["arguments"], r["working_dir"]), ("Bin/FOO.exe", 1, "-play", ""))
+        for other in ([], ["Other/Foo.exe"], ["Bin/FooBar.exe"]):
+            r = self.select([{"exe": "Bin/Foo_Debug.exe", "args": "-keep"}], files[:1] + other)
+            self.assertEqual((r["executable"], r["arguments"]), ("Bin/Foo_dEBug.EXE", "-keep"))
+        self.assertEqual(self.select([], [("Debugger.exe", 900), "Debug.exe"])["executable"], "Debugger.exe")
+
+    def test_aow3_prefers_game_even_when_tools_are_larger(self):
+        files = [("AoW3.exe", 1), ("AoW3Launcher.exe", 2), ("AoW3_Debug.exe", 3), ("AoW3_Editor.exe", 4),
+                 ("AoW3_PackageManager.exe", 5), ("ModContentEd.exe", 6), ("ModResourceEd.exe", 7)]
+        for choice in ([], [{"exe": "AoW3Launcher.exe", "args": "-qt"}], [{"exe": "AoW3_Debug.exe"}]):
+            r = self.select(choice, files)
+            self.assertEqual((r["executable"], r["arguments"], r["launch_index"]), ("AoW3.exe", "", -1))
+
     def test_bootstrapper_option_runs_its_game_sibling(self):
         """Trine 4 (690640): the default option trine4.exe is the EOS bootstrapper that CreateProcess-es
         trine4_game.exe (unsupported on prospero-win); "<stem>_game.exe" beside it is chosen."""

@@ -82,6 +82,11 @@ paths from the manifest, separator `/`). Rules:
    `trine1_launcher.exe` → `trine1_game.exe`), then the largest, then one in the launcher's folder;
    `confidence = 1`, `launch_index = -1`, without the launcher's arguments, working directory = the game's folder.
    The player's file override takes precedence (`GAME_OVERRIDE_EXECUTABLE`).
+   When automatic selection picks `X_Debug.exe` and the same folder contains a game named `X.exe`, the app starts `X.exe`
+   regardless of size or letter case. A lone debug build stays available. This also applies to the game behind a launcher,
+   Epic and GOG manifests and the local scan's result at launch. In Age of Wonders III, `AoW3.exe` takes precedence over
+   `AoW3Launcher.exe`, the editors and the package manager in the same folder. The Qt launcher failed to create the game process.
+   If the game hands control back to this launcher, the app discards that handoff when saving the next session's start file.
 2a′. A file next to the chosen `<stem>.exe` in the same folder: `<stem>_game.exe` (EOS bootstrapper, Trine 4) or — since 1.0.8 —
    `<stem>Sub.exe` (the Qt launcher of Fahrenheit: Indigo Prophecy, 312840, whose libraries are in `Fahrenheit.exe.local/`,
    a folder Wine does not search) — that file is chosen, as in 2a.
@@ -146,6 +151,14 @@ paths from the manifest, separator `/`). Rules:
      + 100 Chromium 138+; `runtime.failed 898` = errno.
    - **FNA without FNA3D** (`FNA.dll` beside, no `FNA3D.dll`: FNA before 2020 draws only with OpenGL) and **MonoGame DesktopGL**
      (`MonoGame.Framework.dll` and `SDL2.dll`, no `SharpDX*` library — the DirectX build has one) → OpenGL.
+   - **Ren'Py** (`runtime.stage 890` = 12) → OpenGL (Zink). The program must have both `renpy/` and either `lib/windows-*` or
+     `lib/py*-windows-*` directories beside it. The rule also works after a handoff to the player in that `lib/` subfolder.
+     The check skips symbolic links and examines up to 256 entries in `lib/`. The player's graphics choice wins.
+     In Steam 877360, `pygame_sdl2` loads `opengl32` at run time. DXVK gave “No matching GL pixel format available” and
+     Zink worked. Versions 7.4+ and 8 with this layout get the same hint and still need a console trial. Check the engine
+     version and selected renderer in the game's `log.txt`. OpenGL fits `gl2`. For `angle2` using Direct3D, try DXVK.
+     The presence of `libEGL.dll` and `libGLESv2.dll` alone is inconclusive. Both runs of 877360 loaded them.
+     The `py*` folder prefix also gives no indication of the active renderer.
    - **SIL** (FTL: the `SIL_WINDOWS_USE_` settings' names in the program) → OpenGL even when the program imports Direct3D (on DXVK it
      quit right after setting up video); the program is read only when the imports leave the API open (no graphics import, or
      OpenGL beside Direct3D), up to 16 MiB.
@@ -170,6 +183,7 @@ paths from the manifest, separator `/`). Rules:
    size, version resource), a file beside it, or a Steam appid; at every start, the player's choices win.
    | Game | File / condition | Recipe |
    | --- | --- | --- |
+   | Age of Wonders III | 32-bit `AoW3.exe` (Steam 226840, by file name outside Steam) | Adds `-profile "GUEST" -offline` together at launch. Skips both with Steam Online enabled, with player arguments (even an empty override), or when the command already selects a profile or online/offline mode. Keeps the player's start file. |
    | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` beside it when missing (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` of the desktop `-refreshrate 60 -fullscreen`, one per line); `d3d9.weakRenderTargetFlushHint = True` |
    | GTA: San Andreas | `gta_sa.exe`, `gta-sa.exe` | `d3d9.asyncSmallReadback = True`, `d3d9.padVsOutputs = True`, `dxvk.numCompilerThreads = 4` |
    | Black Mesa | `bms.exe` or Steam 362890 | `-oldgameui` (the 2020 Qt menu is a shared Direct3D texture DXVK cannot create without `VK_KHR_external_memory_win32`) |
@@ -190,6 +204,13 @@ paths from the manifest, separator `/`). Rules:
    | [BeamNG.drive #8](RUNTIME_42.md) | `BeamNG.drive.x64.exe` next to `crashrpt.dll` | Adds a missing `-nocrashreport` unless `-crashreport` is set. With x64 CEF 150 and helpers, keeps high reservation relocation, leaves the Wine address width at its default and asks the browser to host GPU and network services. Experimental, risk of console restart. Since 1.4.8 by default: helper processes, `PW_CPU_CORES=6` and `-gfx vk`. `PW_CHILDREN=0` in the profile's variables turns them off (the “Child processes” switch does not for this game). `-gfx` in the arguments or graphics chosen by hand turns `-gfx vk` off. A core count of the player's own wins. `Bin64/BeamNG.drive.x64.exe` starts in place of `BeamNG.drive.exe` (2e). Before the first start the app writes the game's settings into the prefix: 1920×1080 (or the profile's smaller desktop), Low quality, online features and telemetry off. Settings files that exist are not changed. |
    | Death Stranding (since 1.4.3) | `DeathStranding.exe` (Epic build; not the generic `ds.exe`) | env line `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512) unless the profile names `PW_PS5_VIRTUAL_LIMIT` itself: the address space the game is told of ends where the title can map (Wine 1260 in runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); since 1.4.4 also the line `PW_PS5_HIGH_RESERVE_SHIFT=1` (each line on its own: a profile with `PW_PS5_HIGH_RESERVE_SHIFT=0` turns off only that one): fixed reservations beyond the title's address space are moved by one offset below its limit (Wine 1266 in runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); an older runtime ignores both variables |
    | Death Stranding from Steam and Director's Cut (since 1.4.5) | Steam 1190460 and 1850570 (any start file); outside Steam (Epic: Director's Cut) `ds.exe` only with the file's traits: 64-bit PE, 8–2048 MiB, its version resource's `ProductName` or `FileDescription` holds "DEATH STRANDING" (any case; `pe_version_string`) | the same two env lines as above (bit `RECIPE_ENV` 512, each yields to the profile); other `ds.exe` files (no version resource, another product name, smaller, 32-bit) do not match. The traits of the non-Epic builds are assumed from the engine (Decima) — not checked on a Steam/DC copy (host tests on synthetic PEs) |
+
+   **Age of Wonders III.** Offline play on Steam was confirmed on the console after opening the launcher once.
+   The `.46` template contains no `Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]`. The app leaves that profile untouched.
+   On a fresh prefix, check whether the game creates it and can load a save after a restart. GOG, other editions and
+   Steam Online need separate trials. With Steam Online the app still starts the game directly and leaves account selection
+   to the game. If an old profile saved a handoff to the launcher, restore automatic selection for the start file and arguments.
+   The app passes a manually entered `-offline` even with Steam Online enabled.
 
    A recipe's DXVK memory (2048–6144 MiB) replaces the 4096 MiB of `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; a recipe's `dxvk.conf`
    lines go with the budget into `<prefix>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — an env line's
