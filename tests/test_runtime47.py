@@ -132,8 +132,9 @@ class Runtime47(unittest.TestCase):
         self.addCleanup(game.tearDown)
         game.deathloop_kit()
         game.local_dir = game.local_game(exe='Deathloop.exe')
-        for row in ('PW_DEATHLOOP_HEAP=0', 'PW_DEATHLOOP_MEM=0', 'PW_DEATHLOOP_MEM=budget', 'PW_DEATHLOOP_MEM=dedicated',
-                    'PW_DEATHLOOP_LOAD=0', 'DXVK_CONFIG=dxgi.maxDeviceMemory=5120', 'PW_SHOW_PS5STEAM=1', 'PW_TS4_DMEM=0'):
+        for row in ('PW_DEATHLOOP_CS=0', 'PW_DEATHLOOP_HEAP=0', 'PW_DEATHLOOP_MEM=0', 'PW_DEATHLOOP_MEM=budget',
+                    'PW_DEATHLOOP_MEM=dedicated', 'PW_DEATHLOOP_LOAD=0', 'DXVK_CONFIG=dxgi.maxDeviceMemory=5120',
+                    'PW_SHOW_PS5STEAM=1', 'PW_TS4_DMEM=0'):
             self.assertEqual(game.h('override', appid=launch.LOCAL_ID, sud=1, env_a=row)['rc'], 0)
             self.assertCountEqual(game.remedy_prepare('Deathloop.exe')[1], [row, 'PW_SUD=1', 'PW_VK_DRIVER=deathloop',
                                                                           'VKD3D_DEATHLOOP_TIER2=1', 'PW_SUD_FAST=31'])
@@ -363,6 +364,7 @@ int main(int argc,char **argv){
 #define SIMPLE_MTX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
 #define p_atomic_add(v,i) (void)__atomic_add_fetch(v,i,__ATOMIC_ACQ_REL)
 #define p_atomic_read(v) __atomic_load_n(v,__ATOMIC_ACQUIRE)
+#define p_atomic_set(v,i) __atomic_store_n(v,i,__ATOMIC_RELEASE)
 #define p_atomic_cmpxchg(v,a,b) __sync_val_compare_and_swap(v,a,b)
 #define p_atomic_inc_return(v) __atomic_add_fetch(v,1,__ATOMIC_ACQ_REL)
 struct list_head {int x;};
@@ -392,7 +394,13 @@ static int fails,waits,disposals;
 #define radv_ps5_queue_poll(q) ((void)(q),mock_completed)
 #define radv_ps5_queue_wait_seq(q,n,t) ((void)(q),waits++,mock_completed=(n),true)
 uint64_t radv_ps5_now_ns(void){return now;}
-uint64_t radv_ps5_memory_available_bytes(void){return 123;}
+static uint64_t largest=1024ull<<20,ready,heap_ready;
+static unsigned drains,ages;
+uint64_t radv_ps5_memory_available_bytes(void){return largest;}
+uint64_t pw_dl_cs_trim(int all){
+    if(!all){ages++;return 0;}
+    drains++;uint64_t result=ready;ready=0;return result;
+}
 bool radv_ps5_memory_alloc(uint64_t n,uint64_t align,bool window,struct radv_ps5_memory *out){
     assert(align);if(fails){fails--;return false;}
     *out=(struct radv_ps5_memory){.cpu=malloc(n),.bytes=n,.chunk_count=window?0:3};return true;
@@ -408,7 +416,7 @@ bool radv_ps5_memory_alloc(uint64_t n,uint64_t align,bool window,struct radv_ps5
 #define radv_ps5_vrange_sweep() assert(0)
 #define radv_ps5_cpu_flush(c,n) ((void)0)
 #define radv_ps5_memory_unmap_at(a,n,r) assert(0)
-static char line[512],arena_line[512],live_line[512],host_line[512];
+static char line[512],arena_line[512],live_line[512],host_line[512],cs_line[512];
 static unsigned logs,samples,complete=1;
 static int expect_small=1,expect_trim=1;
 #define fprintf(f,...) do { \
@@ -416,11 +424,13 @@ static int expect_small=1,expect_trim=1;
     if(strstr(line,"PW_DL arena "))strcpy(arena_line,line); \
     if(strstr(line,"PW_DL live "))strcpy(live_line,line); \
     if(strstr(line,"PW_DL host "))strcpy(host_line,line); \
+    if(strstr(line,"PW_DL cs "))strcpy(cs_line,line); \
 } while(0)
 #define PW_DL_PLATFORM_HEAP 1
 struct ps5_heap_stats {size_t mapped_bytes,peak_bytes;unsigned arenas,segments;unsigned long long libc_fallbacks;};
-static void ps5_heap_stats(struct ps5_heap_stats *s){s->mapped_bytes=100663296;s->arenas=2;}
+static void ps5_heap_stats(struct ps5_heap_stats *s){s->mapped_bytes=100663296+pw_dl_get(DL_CS_MAPPED);s->arenas=2;}
 static unsigned pw_dl_heap_sample(int small,int trim,size_t *used,size_t *avail,size_t *returned){
+    if(trim==2){assert(small==-1);*returned=heap_ready;heap_ready=0;return 2;}
     assert(small==expect_small&&trim==expect_trim);
     samples++;*used=33554432;*avail=complete==2?10:67108864;*returned=0;
     return complete?2:1;
@@ -445,10 +455,11 @@ int main(void){
     assert(!radv_ps5_buffer_create(&ws,1ull<<35,16,1,2,0,0,&c));
     assert(dl_vram==1024&&dl_gtt==2048&&dl_window==2048&&dl_multi==1024&&radv_ps5_allocated_bytes==3072);
     assert(strstr(line,"vram=1024 gtt=0")&&strstr(line,"idle_va=2097152 bound_va=49152"));
-    assert(strstr(line,"platform_heap=100663296")&&logs==4&&samples==1);
+    assert(strstr(line,"platform_heap=100663296")&&logs==5&&samples==1&&ages==2);
     assert(strstr(arena_line,"small=1 mapped=100663296 used=33554432 free=67108864"));
     assert(strstr(live_line,"pipelines=3")&&strstr(live_line,"shader_bytes=700"));
     assert(strstr(host_line,"cs=2000"));
+    assert(strstr(cs_line,"streams=0 capacity=2000 recent=0"));
     expect_small=0;setenv("PW_DEATHLOOP_HEAP","0",1);
     complete=0;now+=5000000000ull;dl_report(0,false);
     assert(strstr(arena_line,"small=0")&&strstr(arena_line,"used=-1 free=-1"));
@@ -464,7 +475,26 @@ int main(void){
     assert(!radv_ps5_allocated_bytes&&!dl_pending&&!dl_window&&!dl_gtt&&disposals==3);
     fails=1;
     assert(radv_ps5_buffer_create(&ws,4096,16,1,0,0,0,&a)==VK_ERROR_OUT_OF_DEVICE_MEMORY);
-    assert(!a&&strstr(line,"refused=4096 map=0")&&waits==1);free(model);
+    assert(!a&&strstr(line,"refused=4096 map=0")&&waits==1);
+    assert(drains==2&&!pw_dl_get(DL_CS_RETRIES));
+    ready=1<<20;fails=1;
+    assert(!radv_ps5_buffer_create(&ws,4096,16,1,0,0,0,&a));
+    assert(drains==3&&waits==1&&pw_dl_get(DL_CS_RETRIES)==1);
+    radv_ps5_buffer_destroy(&ws,a);
+    heap_ready=4<<20;fails=3;
+    assert(radv_ps5_buffer_create(&ws,4096,16,1,0,0,0,&a)==VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    assert(!a&&fails==1&&drains==4&&pw_dl_get(DL_CS_RETRIES)==2&&dl_heap_returned==4<<20);
+    assert(radv_ps5_buffer_create(&ws,4096,16,1,0,0,42,&a)==VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS);
+    assert(drains==4&&!a&&!fails);
+    complete=1;largest=512ull<<20;
+    pw_dl_add(DL_CS_MAPPED,1<<20);pw_dl_add(DL_CS_BUSY,81920);
+    now+=5000000000ull;dl_report(0,false);
+    assert(drains==5&&strstr(arena_line,"mapped=101711872 used=33636352 free=68075520"));
+    unsetenv("PS5PCGL_DL_PROBE");largest=900ull<<20;
+    radv_ps5_allocated_bytes=600ull<<20;now+=5000000000ull;dl_report(0,false);
+    radv_ps5_allocated_bytes=0;now+=5000000000ull;dl_report(0,false);
+    assert(drains==6);
+    free(model);
 }
 ''')
 

@@ -4844,12 +4844,12 @@
         },
         {
           "file": "deathloop/radv-0026-physical-and-sparse-accounting.patch",
-          "sha256": "bf3d4adb9c3671b07ac66ce4411183c16e0b2c9029f2831f1139a3e03568d03d",
+          "sha256": "8d6c11f66e04fe73bc8f07612f9fc4f3bb26b582af0932cbc85375e33808f418",
           "origin": "sysophelper, MIT, uses the Playden PS5_Mesa e9b8b93 maps adapted in 0023 (Leonardo Lobato)"
         },
         {
           "file": "deathloop/heap-0001-mspace.patch",
-          "sha256": "0d2f008743490308c9693e3f604073de15f1be61f43e868c824737d053ff7b85",
+          "sha256": "db624b5331bd01bf1a021c89532140751f699992199bbadb750fcb1863729b1e",
           "origin": "sysophelper, Doug Lea dlmalloc 2.8.6 (MIT-0), private PS5_PayloadSDK mspace.o"
         }
       ],
@@ -4906,12 +4906,12 @@
         },
         {
           "path": "third_party/prospero-win/patches/deathloop/radv-0026-physical-and-sparse-accounting.patch",
-          "sha256": "bf3d4adb9c3671b07ac66ce4411183c16e0b2c9029f2831f1139a3e03568d03d",
+          "sha256": "8d6c11f66e04fe73bc8f07612f9fc4f3bb26b582af0932cbc85375e33808f418",
           "to": "ps5steam-source/deathloop/radv-0026-physical-and-sparse-accounting.patch"
         },
         {
           "path": "third_party/prospero-win/patches/deathloop/heap-0001-mspace.patch",
-          "sha256": "0d2f008743490308c9693e3f604073de15f1be61f43e868c824737d053ff7b85",
+          "sha256": "db624b5331bd01bf1a021c89532140751f699992199bbadb750fcb1863729b1e",
           "to": "ps5steam-source/deathloop/heap-0001-mspace.patch"
         },
         {
@@ -4936,7 +4936,7 @@
           "to": "deathloop/d3d12core.dll"
         },
         "libvulkan-deathloop.prx": {
-          "sha256": "d0d5d6ed38ed1d6e8b8378a66be00392c1366628dcbdbe0391fed1a23dd4e707",
+          "sha256": "f457b7659d91d0b0a904252c9161ff7cb622852aedf9933f2476423c8488f0b6",
           "to": "win/wine/lib/wine/x86_64-unix/libvulkan-deathloop.prx"
         }
       },

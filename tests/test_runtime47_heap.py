@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -39,6 +40,11 @@ class Heap47(unittest.TestCase):
         self.assertIn('sdk=/w/PS5_Vulkan/.deps/native/ps5-payload-sdk', code)
         self.assertIn('llvm-ar rcs "$lib" mspace.o', code)
         self.assertIn('pw_dl_heap_sample', code)
+        self.assertIn('llvm-nm -u -j original.o | sort -u > imports', code)
+        self.assertIn('llvm-nm -u -j mspace.o | sort -u | cmp imports - || exit 2', code)
+        patch = (HEAP / 'heap-0001-mspace.patch').read_text()
+        for line in ('+#define USE_SPIN_LOCKS 1', '+#define MMAP_CLEARS 1', '+static MLOCK_T dl_lock;'):
+            self.assertIn(line, patch)
         for line in code.splitlines():
             if 'docker run' in line:
                 self.assertIn('--pull=never --network none', line)
@@ -64,6 +70,84 @@ class Heap47(unittest.TestCase):
                        cwd=folder, check=True)
         self.assertIn(b'pw_dl_heap_sample', (folder / 'mspace.o').read_bytes())
         return folder
+
+    def test_runtime_allocator_imports(self):
+        # The host native archive below is 611893f. It uses pthreads.
+        # Compare with the 95c08f2 runtime import set here. build47.sh
+        # independently compares both actual objects in the runtime SDK.
+        search = os.pathsep.join(['/opt/homebrew/opt/llvm@18/bin', os.environ.get('PATH', '')])
+        nm = shutil.which('llvm-nm', path=search)
+        if not nm:
+            self.skipTest('needs llvm-nm')
+        folder = self.allocator()
+        stock = {'__error', 'abort', 'memcpy', 'memset', 'ps5p_heap_map', 'ps5p_heap_unmap',
+                 'sched_yield', 'time'}
+        imports = subprocess.check_output([nm, '-u', '-j', folder / 'mspace.o'], text=True).splitlines()
+        self.assertEqual(set(imports), stock)
+
+    def test_winsys_object_imports(self):
+        # The local Mesa cache has the driver tree but omits src/c11.
+        # Use the native Mesa export's two portability headers for both
+        # sides. The linked PRX check runs separately in release.Inputs.
+        search = os.pathsep.join(['/opt/homebrew/opt/llvm@18/bin', os.environ.get('PATH', '')])
+        nm, linker = (shutil.which(x, path=search) for x in ('llvm-nm', 'ld.lld'))
+        native = next(ARCHIVE.parent.glob('PS5_Mesa-1ba9874f4786*.tar.gz'), None)
+        platform = ARCHIVE.parents[1] / 'radv'
+        if not (nm and linker and native and (platform / 'lib/libps5platform.a').is_file()):
+            self.skipTest('needs native Mesa export and LLVM tools')
+        python = next((p for p in (sys.executable, '/usr/bin/python3', shutil.which('python3'))
+                       if p and Path(p).is_file() and not subprocess.run(
+                           [p, '-c', 'import yaml'], stderr=subprocess.DEVNULL).returncode), None)
+        if not python:
+            self.skipTest('Mesa format generator needs PyYAML')
+
+        folder = self.allocator()
+        series = private_series('radv')
+        self.assertTrue(series[-1].name.startswith('radv-0026-'))
+        replay(folder, ROOT / '.local/resonant/src/mesa', '8f9fca0c4874805db31bb8ef5daa1b04a0ea2c69',
+               ['include', 'src/amd', 'src/util', 'src/vulkan'], series[:-1])
+        src = folder / 'src'
+        (src / 'c11').mkdir()
+        with tarfile.open(native) as mesa:
+            for name in ('threads.h', 'time.h'):
+                member = native.name.removesuffix('.tar.gz') + '/src/c11/' + name
+                (src / 'c11' / name).write_bytes(mesa.extractfile(member).read())
+
+        def generate(directory, output, script, *args):
+            with (src / output).open('wb') as out:
+                subprocess.run([python, script, *args], cwd=src / directory, stdout=out, check=True, env=OFFLINE)
+
+        generate('util/format', 'util/format/u_format_gen.h', 'u_format_table.py', 'u_format.yaml', '--enums')
+        registers = 'gfx6 gfx7 gfx8 gfx81 gfx9 gfx940 gfx10 gfx103 gfx11 gfx115 gfx12 pkt3 ' \
+                    'gfx10-rsrc gfx11-rsrc gfx12-rsrc registers-manually-defined'
+        generate('amd/registers', 'amdgfxregs.h', 'makeregheader.py',
+                 *(reg + '.json' for reg in registers.split()), '--sort', 'address', '--guard', 'AMDGFXREGS_H')
+        for gen in ('gfx11', 'gfx12'):
+            generate('amd/packets', 'amd_cp_packets_' + gen + '.h', 'parse_cp_pm4_table_data_json.py',
+                     'cp_pm4_table_data_gfx11.json', 'pm4_it_opcodes_gfx11.h',
+                     'cp_pm4_table_data_gfx12.json', 'pm4_it_opcodes_gfx12.h', gen, 'packets_h')
+
+        def imports():
+            flags = ['clang', '-target', 'x86_64-sie-ps5', '-nostdlibinc', '-isystem', SDK + '/include/freebsd',
+                     '-Iinclude', '-Isrc', '-Isrc/vulkan/runtime', '-Isrc/amd/common', '-Isrc/amd',
+                     '-Isrc/amd/vulkan', '-I', platform / 'include', '-D__PROSPERO__', '-DRADV_PS5', '-DNDEBUG',
+                     '-DHAVE_PTHREAD=1', '-DHAVE_TIMESPEC_GET=1', '-DHAVE_STRUCT_TIMESPEC=1',
+                     '-DHAVE_FUNC_ATTRIBUTE_PACKED=1', '-fno-stack-protector', '-fPIC', '-O2', '-std=gnu11']
+            objects = []
+            for name in ('cs', 'bo', 'platform'):
+                obj = name + '.o'
+                subprocess.run([*flags, '-c', 'src/amd/vulkan/winsys/ps5/radv_ps5_' + name + '.c', '-o', obj],
+                               cwd=folder, check=True)
+                objects.append(obj)
+            subprocess.run([linker, '-r', *objects, 'mspace.o', platform / 'lib/libps5platform.a',
+                            '-o', 'winsys.rel'], cwd=folder, check=True)
+            return set(subprocess.check_output([nm, '-u', '-j', 'winsys.rel'], cwd=folder, text=True).splitlines())
+
+        before = imports()
+        apply(folder, series[-1].name)
+        # getenv was already used by the stock queue initialisation.
+        self.assertIn('getenv("PW_SYSCALL_STATS")', (src / 'amd/vulkan/winsys/ps5/radv_ps5_winsys.c').read_text())
+        self.assertFalse(imports() - before - {'getenv'})
 
     def test_private_platform_link(self):
         lib = ARCHIVE.parents[1] / 'radv/lib/libps5platform.a'
@@ -109,6 +193,10 @@ class Heap47(unittest.TestCase):
         src = self.mesa()
         vk = src / 'amd/vulkan'
         pipeline = (vk / 'radv_pipeline.c').read_text()
+        graphics = (vk / 'radv_pipeline_graphics.c').read_text()
+        self.assertIn('pw_dl_add(DL_GPL_MODULES, dl_stage_bytes(gfx_pipeline_lib));', graphics)
+        self.assertLess(graphics.index('pw_dl_add(DL_GPL_MODULES, -dl_stage_bytes(pipeline));'),
+                        graphics.index('ralloc_free(pipeline->mem_ctx);'))
         shader = (vk / 'radv_shader.c').read_text()
         cache = (vk / 'radv_pipeline_cache.c').read_text()
         build = function(shader, 'VkResult\nradv_shader_create_uncached(')
@@ -128,6 +216,11 @@ class Heap47(unittest.TestCase):
 #include <assert.h>
 #include <pthread.h>
 uint64_t pw_dl_live[DL_FIELDS];
+struct vk_shader_module {size_t size;};
+struct stage {struct vk_shader_module *module;};
+struct radv_graphics_lib_pipeline {unsigned stage_count;struct stage *stages;};
+#define vk_shader_module_from_handle(h) (h)
+''' + function(graphics, 'static int64_t\ndl_stage_bytes(') + r'''
 struct radv_shader {uint32_t code_size;size_t dl_bytes,dl_debug;};
 struct radv_shader_binary_legacy {int type,ir_size,disasm_size,stats_size,debug_info_size;};
 enum {RADV_BINARY_TYPE_RTLD=1};
@@ -155,6 +248,10 @@ static void *load(void *unused){
     return NULL;
 }
 int main(void){
+    struct vk_shader_module m={4096};
+    struct stage stages[]={{&m},{NULL},{&m}};
+    struct radv_graphics_lib_pipeline lib={3,stages};
+    assert(dl_stage_bytes(&lib)==2*(4096+sizeof(m)));
     struct radv_pipeline p,q;
     struct radv_shader s={.code_size=32768};
     destroy(&(struct radv_shader){0});
@@ -230,45 +327,28 @@ int main(){
         ws = src / 'amd/vulkan/winsys/ps5'
         h = (ws / 'radv_ps5_winsys.h').read_text()
         c = (ws / 'radv_ps5_cs.c').read_text()
-        ctest(f'#define __PROSPERO__ 1\n#include "{src}/util/pw_dl_live.h"\n' + r'''
-#include <stdlib.h>
-#include <stdbool.h>
-#include <assert.h>
-uint64_t pw_dl_live[DL_FIELDS];
-struct ac_cmdbuf {uint32_t *buf,max_dw,cdw,reserved_dw;};
-enum amd_ip_type {GFX};
-typedef enum {VK_SUCCESS,VK_ERROR_OUT_OF_HOST_MEMORY} VkResult;
-#define radeon_winsys radv_ps5_winsys
-#define radv_ps5_winsys(rws) (rws)
-#define MIN2(a,b) ((a)<(b)?(a):(b))
-#define MAX2(a,b) ((a)>(b)?(a):(b))
-''' + function(h, 'struct radv_ps5_cs_chunk {') + r''';
-struct util_dynarray {struct radv_ps5_cs_chunk v[16];unsigned n;};
-#define util_dynarray_init(a,ctx) ((a)->n=0)
-#define util_dynarray_grow(a,T,nr) (&(a)->v[(a)->n++])
-#define util_dynarray_foreach(a,T,p) for(T *p=(a)->v;p<(a)->v+(a)->n;p++)
-#define util_dynarray_clear(a) ((a)->n=0)
-#define util_dynarray_pop(a,T) ((a)->v[--(a)->n])
-#define util_dynarray_fini(a) assert(!(a)->n)
-static int fail;
-#define malloc(n) (fail?NULL:malloc(n))
-''' + h[h.index('struct radv_ps5_cs {'):h.index("/* RADV's queues per IP type")] +
-              c[c.index('#define RADV_PS5_CS_INITIAL_DW'):c.index('static enum radeon_bo_domain')] +
-              function(c, 'static void\nradv_ps5_cs_grow(') +
-              function(c, 'static void\nradv_ps5_cs_reset(') + r'''
-int main(void){
-    fail=1;
-    assert(!radv_ps5_cs_create(NULL,GFX,0)&&!pw_dl_get(DL_CS));
-    fail=0;
-    struct ac_cmdbuf *cs=radv_ps5_cs_create(NULL,GFX,0);
-    assert(cs&&pw_dl_get(DL_CS)==81920);
-    radv_ps5_cs_grow(cs,1);radv_ps5_cs_grow(cs,1);
-    assert(pw_dl_get(DL_CS)==7*81920);
-    fail=1;radv_ps5_cs_grow(cs,1);
-    assert(pw_dl_get(DL_CS)==7*81920&&radv_ps5_cs(cs)->status==VK_ERROR_OUT_OF_HOST_MEMORY);
-    radv_ps5_cs_reset(cs);radv_ps5_cs_reset(cs);
-    assert(pw_dl_get(DL_CS)==4*81920);
-    radv_ps5_cs_destroy(cs);
-    assert(!pw_dl_get(DL_CS));
-}
-''')
+        vk = src / 'amd/vulkan'
+        cmd = (vk / 'radv_cmd_buffer.c').read_text()
+        begin = function(cmd, 'radv_BeginCommandBuffer(')
+        self.assertLess(begin.index('vk_command_buffer_begin('), begin.index('radv_ps5_cs_begin('))
+        self.assertLess(begin.index('radv_ps5_cs_begin('), begin.index('radv_init_default_state('))
+        self.assertIn('return VK_ERROR_OUT_OF_HOST_MEMORY;', begin)
+        self.assertIn('true, &cmd_buffer->cs);', cmd)
+        self.assertIn('radv_ps5_cs_create_pooled(ws, ip_type, is_secondary)', (vk / 'radv_cs.c').read_text())
+        self.assertIn('radv_reset_cmd_stream(device, cs);', function(cmd, 'static void\nradv_reset_cmd_buffer('))
+        winsys = (ws / 'radv_ps5_winsys.c').read_text()
+        self.assertIn('pw_dl_cs_trim(1);', winsys)
+        self.assertIn('getenv("PW_DEATHLOOP_CS")', winsys)
+        self.assertIn('ws->pool_cs = !pool_cs || !strcmp(pool_cs, "1");', winsys)
+        pool = (src / 'vulkan/runtime/vk_command_pool.c').read_text()
+        self.assertIn('vk_command_pool_trim(pool, 0);', function(pool, 'vk_common_ResetCommandPool('))
+        real = (h[h.index('struct radv_ps5_cs {'):h.index("/* RADV's queues per IP type")] +
+                c[c.index('#define RADV_PS5_CS_INITIAL_DW'):c.index('static enum radeon_bo_domain')] +
+                c[c.index('static uint32_t\ndl_cs_class('):c.index('static void\nradv_ps5_cs_emit_nops(')] +
+                c[c.index('static uint64_t\ndl_cs_recent('):c.index('static bool\nradv_ps5_cs_chain(')] +
+                c[c.index('static uint32_t\nradv_ps5_cs_words('):c.index('static void\nradv_ps5_cs_execute_ib(')] +
+                function(pool, 'void\nvk_command_pool_trim('))
+        harness = (ROOT / 'tests/runtime47_cs.c').read_text()
+        ctest(f'#define __PROSPERO__ 1\n#include "{src}/util/pw_dl_live.h"\n' +
+              harness.replace('/* chunk */', function(h, 'struct radv_ps5_cs_chunk {') + ';')
+              .replace('/* implementation */', real))

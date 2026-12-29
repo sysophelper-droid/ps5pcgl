@@ -1,12 +1,18 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: sysophelper <sysophelper@gmail.com>
 Date: Tue, 29 Dec 2026 19:00:00 +0100
-Subject: [PATCH] radv/ps5: measure heap occupancy and live driver objects
+Subject: [PATCH] radv/ps5: share reset stream storage and measure live driver objects
 
 Private DEATHLOOP driver. Sample the occupancy maps from Leonardo
 Lobato's Playden PS5_Mesa e9b8b93 (adapted in 0023). Use the private
 mspace sampler on the same clock, without walking the heap. No change
 to the APU budget. MIT as Mesa.
+
+Pool only the CPU words of reset Vulkan command buffers. Reacquire on
+Begin, leave internal streams eager and never move pending packets.
+Use at most 24 independent platform mappings on the one PS5 queue.
+Reclaim cold mappings on the existing sample clock and retry a failed
+normal BO allocation once if the driver returned direct memory.
 ---
 diff --git a/src/amd/compiler/aco_util.h b/src/amd/compiler/aco_util.h
 index 82d754f..2c74d58 100644
@@ -103,7 +109,7 @@ index 82d754f..2c74d58 100644
     static constexpr size_t initial_size = 4096;
     static constexpr size_t minimum_size = 128;
 diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
-index 2699f43..ac46c27 100644
+index 2699f43..18807c8 100644
 --- a/src/amd/vulkan/radv_cmd_buffer.c
 +++ b/src/amd/vulkan/radv_cmd_buffer.c
 @@ -8,6 +8,7 @@
@@ -114,7 +120,17 @@ index 2699f43..ac46c27 100644
  #include "radv_cmd_buffer.h"
  #include "radv_gs_compute.h"
  #include "poly/geometry.h"
-@@ -1257,6 +1258,7 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+@@ -19,6 +20,9 @@
+ #include "ac_shader_util.h"
+ #include "radv_cp_dma.h"
+ #include "radv_cs.h"
++#ifdef RADV_PS5
++#include "winsys/ps5/radv_ps5_winsys_public.h"
++#endif
+ #include "radv_descriptor_update_template.h"
+ #include "radv_dgc.h"
+ #include "radv_event.h"
+@@ -1257,6 +1261,7 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
  
        for (unsigned i = 0; i < MAX_BIND_POINTS; i++) {
           struct radv_descriptor_set_header *set = &cmd_buffer->descriptors[i].push_set.set;
@@ -122,23 +138,50 @@ index 2699f43..ac46c27 100644
           free(set->mapped_ptr);
           if (set->layout)
              vk_descriptor_set_layout_unref(&device->vk, &set->layout->vk);
-@@ -1264,6 +1266,7 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+@@ -1264,6 +1269,8 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
        }
     }
  
 +   pw_dl_add(DL_CMDS, -(int64_t)sizeof(*cmd_buffer));
++   pw_dl_add(DL_CMD_COUNT, -1);
     vk_command_buffer_finish(&cmd_buffer->vk);
     vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
  }
-@@ -1286,6 +1289,7 @@ radv_create_cmd_buffer(struct vk_command_pool *pool, VkCommandBufferLevel level,
+@@ -1286,6 +1293,8 @@ radv_create_cmd_buffer(struct vk_command_pool *pool, VkCommandBufferLevel level,
        return result;
     }
  
 +   pw_dl_add(DL_CMDS, sizeof(*cmd_buffer));
++   pw_dl_add(DL_CMD_COUNT, 1);
     cmd_buffer->qf = vk_queue_to_radv(pdev, pool->queue_family_index);
  
     if (cmd_buffer->qf != RADV_QUEUE_SPARSE) {
-@@ -8484,6 +8488,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
+@@ -1293,8 +1302,8 @@ radv_create_cmd_buffer(struct vk_command_pool *pool, VkCommandBufferLevel level,
+       list_inithead(&cmd_buffer->upload.list);
+
+       radv_cmd_buffer_init_shader_part_cache(device, cmd_buffer);
+-      result =
+-         radv_create_cmd_stream(device, ip, cmd_buffer->vk.level == VK_COMMAND_BUFFER_LEVEL_SECONDARY, &cmd_buffer->cs);
++      result = radv_create_cmd_stream_internal(device, ip, level == VK_COMMAND_BUFFER_LEVEL_SECONDARY,
++                                               true, &cmd_buffer->cs);
+       if (result != VK_SUCCESS) {
+          radv_destroy_cmd_buffer(&cmd_buffer->vk);
+          return vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+@@ -7995,6 +8004,13 @@ radv_BeginCommandBuffer(VkCommandBuffer commandBuffer, const VkCommandBufferBegi
+    if (cmd_buffer->qf == RADV_QUEUE_SPARSE)
+       return result;
+
++#ifdef RADV_PS5
++   /* After any implicit reset, before the first packet or upload. */
++   if (!radv_ps5_cs_begin(cmd_buffer->cs->b)) {
++      vk_command_buffer_set_error(&cmd_buffer->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++   }
++#endif
+    cmd_buffer->usage_flags = pBeginInfo->flags;
+
+    radv_init_default_state(cmd_buffer);
+@@ -8484,6 +8500,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
        new_size = MAX2(new_size, 2 * descriptors_state->push_set.capacity);
        new_size = MIN2(new_size, 96 * MAX_PUSH_DESCRIPTORS);
  
@@ -146,7 +189,7 @@ index 2699f43..ac46c27 100644
        free(set->header.mapped_ptr);
        set->header.mapped_ptr = malloc(new_size);
  
-@@ -8493,6 +8498,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
+@@ -8493,6 +8510,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
           return false;
        }
  
@@ -154,6 +197,67 @@ index 2699f43..ac46c27 100644
        descriptors_state->push_set.capacity = new_size;
     }
  
+diff --git a/src/amd/vulkan/radv_cs.c b/src/amd/vulkan/radv_cs.c
+index bd0caae..53e59ab 100644
+--- a/src/amd/vulkan/radv_cs.c
++++ b/src/amd/vulkan/radv_cs.c
+@@ -9,6 +9,9 @@
+  */
+
+ #include "radv_cs.h"
++#ifdef RADV_PS5
++#include "winsys/ps5/radv_ps5_winsys_public.h"
++#endif
+ #include "tools/radv_debug.h"
+ #include "tools/radv_sqtt.h"
+ #include "radv_buffer.h"
+@@ -458,8 +461,8 @@ radv_init_cmd_stream(const struct radv_device *device, struct radv_cmd_stream *c
+ }
+
+ VkResult
+-radv_create_cmd_stream(const struct radv_device *device, const enum amd_ip_type ip_type, const bool is_secondary,
+-                       struct radv_cmd_stream **cs_out)
++radv_create_cmd_stream_internal(const struct radv_device *device, enum amd_ip_type ip_type, bool is_secondary,
++                                UNUSED bool pooled, struct radv_cmd_stream **cs_out)
+ {
+    struct radeon_winsys *ws = device->ws;
+    struct radv_cmd_stream *cs;
+@@ -470,7 +473,12 @@ radv_create_cmd_stream(const struct radv_device *device, const enum amd_ip_type
+
+    radv_init_cmd_stream(device, cs, ip_type);
+
+-   cs->b = ws->cs_create(ws, ip_type, is_secondary);
++#ifdef RADV_PS5
++   if (pooled)
++      cs->b = radv_ps5_cs_create_pooled(ws, ip_type, is_secondary);
++   else
++#endif
++      cs->b = ws->cs_create(ws, ip_type, is_secondary);
+    if (!cs->b) {
+       free(cs);
+       return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+diff --git a/src/amd/vulkan/radv_cs.h b/src/amd/vulkan/radv_cs.h
+index 06b0ea5..0ddcfce 100644
+--- a/src/amd/vulkan/radv_cs.h
++++ b/src/amd/vulkan/radv_cs.h
+@@ -222,8 +222,15 @@ void radv_cs_emit_cache_flush(struct radeon_winsys *ws, struct radv_cmd_stream *
+                               uint32_t *flush_cnt, uint64_t flush_va, enum radv_cmd_flush_bits flush_bits,
+                               enum rgp_flush_bits *sqtt_flush_bits, uint64_t gfx9_eop_bug_va);
+
+-VkResult radv_create_cmd_stream(const struct radv_device *device, const enum amd_ip_type ip_type,
+-                                const bool is_secondary, struct radv_cmd_stream **cs_out);
++VkResult radv_create_cmd_stream_internal(const struct radv_device *device, enum amd_ip_type ip_type,
++                                         bool is_secondary, bool pooled, struct radv_cmd_stream **cs_out);
++
++static inline VkResult
++radv_create_cmd_stream(const struct radv_device *device, enum amd_ip_type ip_type, bool is_secondary,
++                       struct radv_cmd_stream **cs_out)
++{
++   return radv_create_cmd_stream_internal(device, ip_type, is_secondary, false, cs_out);
++}
+
+ void radv_init_cmd_stream(const struct radv_device *device, struct radv_cmd_stream *cs, const enum amd_ip_type ip_type);
+
 diff --git a/src/amd/vulkan/radv_descriptor_pool.c b/src/amd/vulkan/radv_descriptor_pool.c
 index 4bc171a..dad855c 100644
 --- a/src/amd/vulkan/radv_descriptor_pool.c
@@ -321,7 +425,7 @@ index e3846c6..b1d5218 100644
     pipeline->base.is_internal = _cache == device->meta_state.cache;
  
 diff --git a/src/amd/vulkan/radv_pipeline_graphics.c b/src/amd/vulkan/radv_pipeline_graphics.c
-index 272c425..0aee2be 100644
+index 272c425..2fd7251 100644
 --- a/src/amd/vulkan/radv_pipeline_graphics.c
 +++ b/src/amd/vulkan/radv_pipeline_graphics.c
 @@ -8,6 +8,7 @@
@@ -332,7 +436,15 @@ index 272c425..0aee2be 100644
  #include "meta/radv_meta.h"
  #include "nir/nir.h"
  #include "nir/nir_serialize.h"
-@@ -2245,6 +2246,7 @@ radv_pipeline_retain_shaders(struct radv_retained_shaders *retained_shaders, str
+@@ -28,6 +29,7 @@
+ #include "radv_shader_args.h"
+ #include "shader_enums.h"
+ #include "vk_pipeline.h"
++#include "vk_shader_module.h"
+ #include "vk_util.h"
+
+ #include "ac_binary.h"
+@@ -2245,6 +2247,7 @@ radv_pipeline_retain_shaders(struct radv_retained_shaders *retained_shaders, str
        nir_serialize(&blob, stages[s].nir, true);
        blob_finish_get_buffer(&blob, &retained_shaders->stages[s].serialized_nir,
                               &retained_shaders->stages[s].serialized_nir_size);
@@ -340,7 +452,36 @@ index 272c425..0aee2be 100644
  
        memcpy(retained_shaders->stages[s].shader_blake3, stages[s].shader_blake3, sizeof(stages[s].shader_blake3));
        memcpy(&retained_shaders->stages[s].key, &stages[s].key, sizeof(stages[s].key));
-@@ -3429,7 +3431,7 @@ radv_graphics_pipeline_create(VkDevice _device, VkPipelineCache _cache, const Vk
+@@ -2253,6 +2256,20 @@ radv_pipeline_retain_shaders(struct radv_retained_shaders *retained_shaders, str
+    }
+ }
+
++/* Private ralloc copies for future links. These overlap ralloc4k,
++ * but are distinct from live application VkShaderModule handles. */
++static int64_t
++dl_stage_bytes(const struct radv_graphics_lib_pipeline *lib)
++{
++   int64_t bytes = 0;
++   for (unsigned i = 0; i < lib->stage_count; i++) {
++      const struct vk_shader_module *module = vk_shader_module_from_handle(lib->stages[i].module);
++      if (module)
++         bytes += sizeof(*module) + module->size;
++   }
++   return bytes;
++}
++
+ static void
+ radv_pipeline_import_retained_shaders(const struct radv_device *device, struct radv_graphics_lib_pipeline *lib,
+                                       struct radv_shader_stage *stages)
+@@ -3080,6 +3097,7 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
+             return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+          gfx_pipeline_lib->stage_count = pCreateInfo->stageCount;
++         pw_dl_add(DL_GPL_MODULES, dl_stage_bytes(gfx_pipeline_lib));
+
+          for (unsigned i = 0; i < pCreateInfo->stageCount; i++) {
+             mesa_shader_stage s = vk_to_mesa_shader_stage(pCreateInfo->pStages[i].stage);
+@@ -3429,7 +3447,7 @@ radv_graphics_pipeline_create(VkDevice _device, VkPipelineCache _cache, const Vk
     if (pipeline == NULL)
        return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
  
@@ -349,7 +490,7 @@ index 272c425..0aee2be 100644
     pipeline->base.create_flags = vk_graphics_pipeline_create_flags(pCreateInfo);
     pipeline->base.is_internal = _cache == device->meta_state.cache;
  
-@@ -3574,7 +3576,7 @@ radv_graphics_lib_pipeline_create(VkDevice _device, VkPipelineCache _cache,
+@@ -3574,7 +3592,7 @@ radv_graphics_lib_pipeline_create(VkDevice _device, VkPipelineCache _cache,
     if (pipeline == NULL)
        return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
  
@@ -358,7 +499,7 @@ index 272c425..0aee2be 100644
     pipeline->base.base.create_flags = vk_graphics_pipeline_create_flags(pCreateInfo);
  
     pipeline->mem_ctx = ralloc_context(NULL);
-@@ -3602,6 +3604,7 @@ radv_destroy_graphics_lib_pipeline(struct radv_device *device, struct radv_graph
+@@ -3602,9 +3620,11 @@ radv_destroy_graphics_lib_pipeline(struct radv_device *device, struct radv_graph
     vk_free(&device->vk.alloc, pipeline->state_data);
  
     for (unsigned i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
@@ -366,6 +507,10 @@ index 272c425..0aee2be 100644
        free(retained_shaders->stages[i].serialized_nir);
     }
  
++   pw_dl_add(DL_GPL_MODULES, -dl_stage_bytes(pipeline));
+    ralloc_free(pipeline->mem_ctx);
+
+    radv_destroy_graphics_pipeline(device, &pipeline->base);
 diff --git a/src/amd/vulkan/radv_pipeline_rt.c b/src/amd/vulkan/radv_pipeline_rt.c
 index 017bc3b..2e94570 100644
 --- a/src/amd/vulkan/radv_pipeline_rt.c
@@ -449,7 +594,7 @@ index 5e87f0c..cf899f9 100644
  
  struct radv_shader_part {
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
-index 1a5b1e5..b832edd 100644
+index 1a5b1e5..d94d7a2 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
 @@ -5,6 +5,7 @@
@@ -474,7 +619,7 @@ index 1a5b1e5..b832edd 100644
  #include "util/os_time.h"
  #include "util/u_atomic.h"
  
-@@ -22,6 +30,76 @@
+@@ -22,6 +30,129 @@
   * 2^47 (R86-R88). */
  
  uint64_t radv_ps5_allocated_bytes;
@@ -494,6 +639,23 @@ index 1a5b1e5..b832edd 100644
 +      p_atomic_add(&dl_multi, delta);
 +}
 +
++/* Independent of logging. Also runs before a device OOM can reach
++ * VKD3D 0008, whose scratch release and retry need no private ABI. */
++static uint64_t dl_heap_returned;
++
++static uint64_t
++dl_reclaim(void)
++{
++   uint64_t released = pw_dl_cs_trim(1);
++#ifdef PW_DL_PLATFORM_HEAP
++   size_t used, avail, trimmed;
++   pw_dl_heap_sample(-1, 2, &used, &avail, &trimmed);
++   p_atomic_add(&dl_heap_returned, trimmed);
++   released += trimmed;
++#endif
++   return released;
++}
++
 +static void
 +dl_report(uint64_t refused, bool map_refused)
 +{
@@ -504,6 +666,24 @@ index 1a5b1e5..b832edd 100644
 +   if (now < due || p_atomic_cmpxchg(slot, due, now + UINT64_C(5000000000)) != due)
 +      return;
 +
++   /* No explicit level notification. Detect a large BO drop between
++    * normal samples, and age out cold mappings even on gradual unload. */
++   const uint64_t largest = radv_ps5_memory_available_bytes();
++   const uint64_t trim_start = radv_ps5_now_ns();
++   bool pressure = false;
++   if (!refused) {
++      static uint64_t previous;
++      const uint64_t live = p_atomic_read(&radv_ps5_allocated_bytes);
++      pressure = (largest && largest <= (UINT64_C(512) << 20)) ||
++                 p_atomic_read(&previous) >= live + (UINT64_C(512) << 20);
++      p_atomic_set(&previous, live);
++      if (pressure)
++         dl_reclaim();
++      else
++         pw_dl_cs_trim(0);
++   }
++
++   const uint64_t trim_ns = radv_ps5_now_ns() - trim_start;
 +   const char *enabled = getenv("PS5PCGL_DL_PROBE");
 +   if (!enabled || strcmp(enabled, "1"))
 +      return;
@@ -516,11 +696,17 @@ index 1a5b1e5..b832edd 100644
 +   size_t used, avail, trimmed;
 +   struct ps5_heap_stats heap = {0};
 +   const uint64_t start = radv_ps5_now_ns();
-+   unsigned sampled = pw_dl_heap_sample(small, !refused, &used, &avail, &trimmed);
++   unsigned sampled = pw_dl_heap_sample(small, !refused && !pressure, &used, &avail, &trimmed);
++   /* Direct CS slabs are in the platform totals but outside mspaces.
++    * Charge only the checked-out slots to used. Reject torn totals. */
++   const uint64_t slabs = pw_dl_get(DL_CS_MAPPED), busy = pw_dl_get(DL_CS_BUSY);
++   used += busy;
++   if (busy <= slabs)
++      avail += slabs - busy;
 +   const uint64_t elapsed = radv_ps5_now_ns() - start;
 +   ps5_heap_stats(&heap);
 +   mapped = (int64_t)heap.mapped_bytes;
-+   const bool valid = sampled && sampled == heap.arenas && used + avail == heap.mapped_bytes;
++   const bool valid = busy <= slabs && sampled && sampled == heap.arenas && used + avail == heap.mapped_bytes;
 +   fprintf(stderr, "PW_DL arena small=%d mapped=%zu used=%" PRId64 " free=%" PRId64
 +                   " sampled=%u arenas=%u segments=%u peak=%zu fallbacks=%llu trimmed=%zu ns=%" PRIu64 "\n",
 +           small, heap.mapped_bytes, valid ? (int64_t)used : -1, valid ? (int64_t)avail : -1,
@@ -530,15 +716,27 @@ index 1a5b1e5..b832edd 100644
 +   fprintf(stderr, "PW_DL live pipelines=%" PRIu64 " pipeline_bytes=%" PRIu64
 +                   " shaders=%" PRIu64 " shader_bytes=%" PRIu64 " code=%" PRIu64
 +                   " parts=%" PRIu64 " part_bytes=%" PRIu64 " debug=%" PRIu64 " gpl_nir=%" PRIu64
-+                   " modules=%" PRIu64 " pipe_cache=%" PRIu64 " raw=%" PRIu64 " disk=%" PRIu64 "\n",
++                   " modules=%" PRIu64 " pipe_cache=%" PRIu64 " raw=%" PRIu64 " disk=%" PRIu64
++                   " gpl_modules=%" PRIu64 "\n",
 +           pw_dl_get(DL_PIPES), pw_dl_get(DL_PIPE_BYTES), pw_dl_get(DL_SHADERS), pw_dl_get(DL_SHADER_BYTES),
 +           pw_dl_get(DL_CODE), pw_dl_get(DL_PARTS), pw_dl_get(DL_PART_BYTES), pw_dl_get(DL_DEBUG),
 +           pw_dl_get(DL_GPL_NIR), pw_dl_get(DL_MODULES), pw_dl_get(DL_PIPE_CACHE),
-+           pw_dl_get(DL_RAW), pw_dl_get(DL_DISK));
++           pw_dl_get(DL_RAW), pw_dl_get(DL_DISK), pw_dl_get(DL_GPL_MODULES));
 +   fprintf(stderr, "PW_DL host cs=%" PRIu64 " cmd=%" PRIu64 " push=%" PRIu64
 +                   " descriptors=%" PRIu64 " ralloc4k=%" PRIu64 " aco=%" PRIu64 "\n",
 +           pw_dl_get(DL_CS), pw_dl_get(DL_CMDS), pw_dl_get(DL_PUSH), pw_dl_get(DL_DESCRIPTORS),
 +           pw_dl_get(DL_RALLOC), pw_dl_get(DL_ACO));
++   fprintf(stderr, "PW_DL cs cmds=%" PRIu64 " streams=%" PRIu64 " capacity=%" PRIu64 " recent=%" PRIu64
++                   " recorded=%" PRIu64 " resets=%" PRIu64 " shrinks=%" PRIu64 " mapped=%" PRIu64 " busy=%" PRIu64
++                   " hits=%" PRIu64 " maps=%" PRIu64 " misses=%" PRIu64 " returned=%" PRIu64
++                   " refused=%" PRIu64 " retries=%" PRIu64 " heap_returned=%" PRIu64
++                   " pressure=%d trim_ns=%" PRIu64 "\n",
++           pw_dl_get(DL_CMD_COUNT), pw_dl_get(DL_STREAMS), pw_dl_get(DL_CS), pw_dl_get(DL_RECENT),
++           pw_dl_get(DL_RECORDED), pw_dl_get(DL_RESETS), pw_dl_get(DL_SHRINKS),
++           pw_dl_get(DL_CS_MAPPED), pw_dl_get(DL_CS_BUSY),
++           pw_dl_get(DL_CS_HITS), pw_dl_get(DL_CS_MAPS), pw_dl_get(DL_CS_MISSES), pw_dl_get(DL_CS_RETURNED),
++           pw_dl_get(DL_CS_REFUSED), pw_dl_get(DL_CS_RETRIES), p_atomic_read(&dl_heap_returned),
++           pressure, trim_ns);
 +   uint64_t idle, bound;
 +   radv_ps5_sparse_usage(&idle, &bound);
 +   fprintf(stderr, "PW_DL bo vram=%" PRIu64 " gtt=%" PRIu64 " window=%" PRIu64 " multi=%" PRIu64
@@ -546,12 +744,12 @@ index 1a5b1e5..b832edd 100644
 +                   " largest=%" PRIu64 " refused=%" PRIu64 " map=%u platform_heap=%" PRId64 "\n",
 +           p_atomic_read(&dl_vram), p_atomic_read(&dl_gtt), p_atomic_read(&dl_window), p_atomic_read(&dl_multi),
 +           p_atomic_read(&dl_pending), p_atomic_read(&dl_returned), idle, bound,
-+           radv_ps5_memory_available_bytes(), refused, (unsigned)map_refused, mapped);
++           largest, refused, (unsigned)map_refused, mapped);
 +}
  
  /* A buffer freed while the GPU may still run submissions made before the free
   * keeps its memory and its range until they have run, as the amdgpu kernel
-@@ -61,6 +139,10 @@ radv_ps5_retired_free(struct radv_ps5_queue *queue, bool *gave)
+@@ -61,6 +192,10 @@ radv_ps5_retired_free(struct radv_ps5_queue *queue, bool *gave)
     unsigned kept = 0;
     util_dynarray_foreach (&radv_ps5_retired, struct radv_ps5_retired, entry) {
        if (entry->seq <= completed) {
@@ -562,7 +760,7 @@ index 1a5b1e5..b832edd 100644
           radv_ps5_memory_release(&entry->memory, entry->sparse);
           if (gave)
              *gave = true;
-@@ -84,6 +166,8 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
+@@ -84,6 +219,8 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
        simple_mtx_lock(&radv_ps5_retired_lock);
        const struct radv_ps5_retired entry = {.memory = *memory, .seq = seq, .sparse = sparse};
        util_dynarray_append(&radv_ps5_retired, entry);
@@ -571,7 +769,25 @@ index 1a5b1e5..b832edd 100644
        simple_mtx_unlock(&radv_ps5_retired_lock);
     }
     radv_ps5_retired_free(queue, NULL);
-@@ -198,6 +282,7 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+@@ -188,9 +325,16 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+    struct radv_ps5_bo *const bo = calloc(1, sizeof(*bo));
+    if (!bo)
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+-   bool allocated, swept = false;
++   bool allocated, swept = false, reclaimed = false;
+    do {
+       allocated = radv_ps5_buffer_alloc(size, alignment, window32, replayable, replay_address, &bo->memory);
++      if (!allocated && !reclaimed && !replayable) {
++         reclaimed = true;
++         if (dl_reclaim()) {
++            pw_dl_add(DL_CS_RETRIES, 1);
++            allocated = radv_ps5_buffer_alloc(size, alignment, window32, replayable, replay_address, &bo->memory);
++         }
++      }
+       if (!allocated && !swept && bo->memory.map_refused && radv_ps5_vrange_run_short()) {
+          swept = true;
+          radv_ps5_sparse_sweep(ws);
+@@ -198,6 +342,7 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
        }
     } while (!allocated && radv_ps5_retired_wait(ws->queue));
     if (!allocated) {
@@ -579,7 +795,7 @@ index 1a5b1e5..b832edd 100644
        free(bo);
        return replay_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
     }
-@@ -226,6 +311,8 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+@@ -226,6 +371,8 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
     }
  
     p_atomic_add(&radv_ps5_allocated_bytes, bo->memory.bytes);
@@ -588,7 +804,7 @@ index 1a5b1e5..b832edd 100644
     if (domain & RADEON_DOMAIN_VRAM)
        p_atomic_add(&ws->allocated_vram, bo->memory.bytes);
     else
-@@ -252,6 +339,7 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
+@@ -252,6 +399,7 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
        free(bo);
        return;
     }
@@ -597,7 +813,7 @@ index 1a5b1e5..b832edd 100644
     if (bo->base.initial_domain & RADEON_DOMAIN_VRAM)
        p_atomic_add(&ws->allocated_vram, -(int64_t)bo->memory.bytes);
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
-index faddaa3..e966154 100644
+index faddaa3..08b140b 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 +++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
 @@ -4,6 +4,7 @@
@@ -608,34 +824,349 @@ index faddaa3..e966154 100644
  #include "vulkan/runtime/pw_deathloop_stats.h"
  #include "radv_ps5_winsys.h"
  
-@@ -48,6 +49,7 @@ radv_ps5_cs_alloc(struct radv_ps5_cs *cs, uint32_t max_dw)
-    uint32_t *const words = malloc((size_t)max_dw * sizeof(uint32_t));
-    if (!words)
-       return false;
+@@ -42,12 +43,165 @@
+  * a split once it holds this many words past the last one. */
+ #define RADV_PS5_SPLIT_DUE_DW (512u * 1024)
+
++/* One physical queue across all devices and IPs. Only CPU packet storage
++ * is shared, never a stream, its packet boundaries, or submission state.
++ * Keep at most 24 independent mappings (30 MiB including internal slack).
++ * The 80/160/320/640 KiB classes tile 1.25 MiB, the last takes 1 MiB.
++ * This also bounds use of the platform's finite segment table. */
++#define DL_CS_SLAB_DW (16u * RADV_PS5_CS_INITIAL_DW)
++struct dl_cs_slab {
++   uint32_t *words;
++   uint32_t dw, used;
++   bool cold, pending;
++};
++
++static simple_mtx_t dl_cs_lock = SIMPLE_MTX_INITIALIZER;
++
++#ifdef __PROSPERO__
++static struct dl_cs_slab dl_slabs[24];
++/* Both already linked from heap.o by mspace.o. The platform serializes
++ * the range, charges heap stats and accepts whole mappings only. */
++extern void *ps5p_heap_map(size_t bytes);
++extern int ps5p_heap_unmap(void *address, size_t bytes);
++
++static size_t
++dl_cs_bytes(uint32_t dw)
++{
++   return (dw == RADV_PS5_CS_MAX_CHUNK_DW ? dw : DL_CS_SLAB_DW) * 4;
++}
++#endif
++
++/* Reserve a slot under the mutex. Never hold it across a platform call.
++ * The normal sample ages untouched slabs and attempts at most two returns.
++ * A failed return leaves an ordinary reusable mapping, still charged. */
++uint64_t
++pw_dl_cs_trim(int all)
++{
++   uint64_t returned = 0;
++#ifdef __PROSPERO__
++   unsigned attempts = 0;
++   simple_mtx_lock(&dl_cs_lock);
++   for (unsigned i = 0; i < ARRAY_SIZE(dl_slabs); i++) {
++      struct dl_cs_slab *s = &dl_slabs[i];
++      if (!s->words || s->used || s->pending)
++         continue;
++      if (!all && (!s->cold || attempts >= 2)) {
++         s->cold = true;
++         continue;
++      }
++      attempts++;
++      s->pending = true;
++      const size_t bytes = dl_cs_bytes(s->dw);
++      simple_mtx_unlock(&dl_cs_lock);
++      int result = ps5p_heap_unmap(s->words, bytes);
++      simple_mtx_lock(&dl_cs_lock);
++      s->pending = false;
++      if (!result) {
++         s->words = NULL;
++         pw_dl_add(DL_CS_MAPPED, -(int64_t)bytes);
++         pw_dl_add(DL_CS_RETURNED, bytes);
++         returned += bytes;
++      } else {
++         pw_dl_add(DL_CS_REFUSED, 1);
++      }
++   }
++   simple_mtx_unlock(&dl_cs_lock);
++#else
++   (void)all;
++#endif
++   return returned;
++}
++
++static uint32_t *
++dl_cs_take(uint32_t dw, struct dl_cs_slab **owner)
++{
++#ifdef __PROSPERO__
++   struct dl_cs_slab *empty = NULL;
++   if (dw > RADV_PS5_CS_MAX_CHUNK_DW)
++      return NULL;
++
++   const unsigned mask = (1u << (DL_CS_SLAB_DW / dw)) - 1;
++   simple_mtx_lock(&dl_cs_lock);
++   for (unsigned i = 0; i < ARRAY_SIZE(dl_slabs); i++) {
++      struct dl_cs_slab *s = &dl_slabs[i];
++      if (s->pending)
++         continue;
++      if (!s->words) {
++         if (!empty)
++            empty = s;
++      } else if (s->dw == dw && s->used != mask) {
++         unsigned slot = __builtin_ctz(mask & ~s->used);
++         s->used |= 1u << slot;
++         s->cold = false;
++         *owner = s;
++         simple_mtx_unlock(&dl_cs_lock);
++         pw_dl_add(DL_CS_HITS, 1);
++         return s->words + slot * dw;
++      }
++   }
++   if (empty)
++      empty->pending = true;
++   simple_mtx_unlock(&dl_cs_lock);
++   if (empty) {
++      const size_t bytes = dl_cs_bytes(dw);
++      void *p = ps5p_heap_map(bytes);
++      simple_mtx_lock(&dl_cs_lock);
++      empty->pending = false;
++      if (p && p != (void *)-1) {
++         *empty = (struct dl_cs_slab){.words = p, .dw = dw, .used = 1};
++         *owner = empty;
++         pw_dl_add(DL_CS_MAPPED, bytes);
++         pw_dl_add(DL_CS_MAPS, 1);
++         simple_mtx_unlock(&dl_cs_lock);
++         return p;
++      }
++      simple_mtx_unlock(&dl_cs_lock);
++   }
++#else
++   (void)dw;
++   (void)owner;
++#endif
++   return NULL;
++}
++
++static void
++dl_cs_put(struct dl_cs_slab *s, uint32_t *words, uint32_t dw)
++{
++   if (!words)
++      return;
++   pw_dl_add(DL_CS, -(int64_t)dw * 4);
++   if (!s) {
++      free(words);
++      return;
++   }
++
++   /* A checked-out slot pins its mapping until this exact return. */
++   unsigned slot = (unsigned)(words - s->words) / dw;
++   pw_dl_add(DL_CS_BUSY, -(int64_t)dw * 4);
++   simple_mtx_lock(&dl_cs_lock);
++   assert(s->dw == dw && (s->used & (1u << slot)));
++   s->used &= ~(1u << slot);
++   simple_mtx_unlock(&dl_cs_lock);
++}
++
+ static bool
+ radv_ps5_cs_alloc(struct radv_ps5_cs *cs, uint32_t max_dw)
+ {
+-   uint32_t *const words = malloc((size_t)max_dw * sizeof(uint32_t));
+-   if (!words)
+-      return false;
++   struct dl_cs_slab *slab = NULL;
++   uint32_t *words = cs->pooled ? dl_cs_take(max_dw, &slab) : NULL;
++   if (!words) {
++      /* Ordinary malloc for peaks beyond the pool, unusual large packets
++       * and internal streams. Never put these blocks on a cache list. */
++      if (cs->pooled)
++         pw_dl_add(DL_CS_MISSES, 1);
++      words = malloc((size_t)max_dw * sizeof(uint32_t));
++      if (!words)
++         return false;
++   } else {
++      pw_dl_add(DL_CS_BUSY, (int64_t)max_dw * 4);
++   }
 +   pw_dl_add(DL_CS, (int64_t)max_dw * 4);
++   cs->slab = slab;
     cs->base.buf = words;
     cs->base.max_dw = max_dw;
     cs->base.cdw = 0;
-@@ -76,8 +78,10 @@ radv_ps5_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_
+@@ -56,7 +210,7 @@ radv_ps5_cs_alloc(struct radv_ps5_cs *cs, uint32_t max_dw)
+ }
+
+ static struct ac_cmdbuf *
+-radv_ps5_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_secondary)
++dl_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_secondary, bool pooled)
+ {
+    struct radv_ps5_cs *const cs = calloc(1, sizeof(*cs));
+    if (!cs)
+@@ -65,19 +219,44 @@ radv_ps5_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_
+    cs->ip_type = ip_type;
+    cs->is_secondary = is_secondary;
+    cs->status = VK_SUCCESS;
++   cs->pooled = pooled;
++   cs->next_dw = RADV_PS5_CS_INITIAL_DW;
+    util_dynarray_init(&cs->chunks, NULL);
+-   if (!radv_ps5_cs_alloc(cs, RADV_PS5_CS_INITIAL_DW)) {
++   if (!pooled && !radv_ps5_cs_alloc(cs, cs->next_dw)) {
+       free(cs);
+       return NULL;
+    }
++   pw_dl_add(DL_STREAMS, 1);
+    return &cs->base;
+ }
+
++static struct ac_cmdbuf *
++radv_ps5_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_secondary)
++{
++   return dl_cs_create(rws, ip_type, is_secondary, false);
++}
++
++struct ac_cmdbuf *
++radv_ps5_cs_create_pooled(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_secondary)
++{
++   return dl_cs_create(rws, ip_type, is_secondary, radv_ps5_winsys(rws)->pool_cs);
++}
++
++bool
++radv_ps5_cs_begin(struct ac_cmdbuf *base)
++{
++   struct radv_ps5_cs *cs = radv_ps5_cs(base);
++   /* A preferred size is only a hint. Preserve the old minimum even
++    * when a larger request fails. No emission before a successful Begin. */
++   return base->buf || radv_ps5_cs_alloc(cs, cs->next_dw) ||
++          (cs->next_dw > RADV_PS5_CS_INITIAL_DW && radv_ps5_cs_alloc(cs, RADV_PS5_CS_INITIAL_DW));
++}
++
  static void
  radv_ps5_cs_free_chunks(struct radv_ps5_cs *cs)
  {
--   util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk)
-+   util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk) {
-+      pw_dl_add(DL_CS, -(int64_t)chunk->max_dw * 4);
-       free(chunk->words);
-+   }
+    util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk)
+-      free(chunk->words);
++      dl_cs_put(chunk->slab, chunk->words, chunk->max_dw);
     util_dynarray_clear(&cs->chunks);
     cs->words_in_chunks = 0;
  }
-@@ -88,6 +92,7 @@ radv_ps5_cs_destroy(struct ac_cmdbuf *base)
+@@ -88,7 +267,11 @@ radv_ps5_cs_destroy(struct ac_cmdbuf *base)
     struct radv_ps5_cs *const cs = radv_ps5_cs(base);
     radv_ps5_cs_free_chunks(cs);
     util_dynarray_fini(&cs->chunks);
-+   pw_dl_add(DL_CS, -(int64_t)cs->base.max_dw * 4);
-    free(cs->base.buf);
+-   free(cs->base.buf);
++   dl_cs_put(cs->slab, base->buf, base->max_dw);
++   pw_dl_add(DL_STREAMS, -1);
++   pw_dl_add(DL_RECENT, -(int64_t)cs->recent);
++   if (cs->recorded)
++      pw_dl_add(DL_RECORDED, -(int64_t)cs->recorded);
     free(cs);
  }
+
+@@ -99,6 +282,18 @@ radv_ps5_cs_domain(const struct radeon_winsys *rws)
+    return RADEON_DOMAIN_GTT;
+ }
+
++/* Round pooled requests only. A single packet can exceed the normal cap. */
++static uint32_t
++dl_cs_class(uint32_t dw)
++{
++   if (dw > RADV_PS5_CS_MAX_CHUNK_DW)
++      return dw;
++   uint32_t n = RADV_PS5_CS_INITIAL_DW;
++   while (n < dw)
++      n = MIN2(2 * n, RADV_PS5_CS_MAX_CHUNK_DW);
++   return n;
++}
++
+ static void
+ radv_ps5_cs_grow(struct ac_cmdbuf *base, size_t min_size)
+ {
+@@ -110,6 +305,7 @@ radv_ps5_cs_grow(struct ac_cmdbuf *base, size_t min_size)
+    /* The current chunk is finished as it stands: every packet RADV writes
+     * checks for its space first, so none straddles two chunks. */
+    const struct radv_ps5_cs_chunk done = {
++      .slab = cs->slab,
+       .words = cs->base.buf,
+       .cdw = cs->base.cdw,
+       .max_dw = cs->base.max_dw,
+@@ -120,7 +316,7 @@ radv_ps5_cs_grow(struct ac_cmdbuf *base, size_t min_size)
+    struct radv_ps5_cs_chunk *const slot = util_dynarray_grow(&cs->chunks, struct radv_ps5_cs_chunk, 1);
+    if (slot)
+       *slot = done;
+-   if (!slot || !radv_ps5_cs_alloc(cs, max_dw)) {
++   if (!slot || !radv_ps5_cs_alloc(cs, cs->pooled ? dl_cs_class(max_dw) : max_dw)) {
+       if (slot)
+          (void)util_dynarray_pop(&cs->chunks, struct radv_ps5_cs_chunk);
+       cs->base.buf = done.words;
+@@ -157,11 +353,30 @@ radv_ps5_cs_pad(struct ac_cmdbuf *base, unsigned leave_dw_space)
+       radv_ps5_cs_emit_nops(cs, mask + 1 - unaligned);
+ }
+
++/* Sum of each live stream's last successful recording, including earlier
++ * chunks. Also sample reset without finalize (abandoned recording). */
++static uint64_t
++dl_cs_recent(struct radv_ps5_cs *cs)
++{
++   const uint64_t dw = (uint64_t)cs->words_in_chunks + cs->base.cdw;
++   const uint64_t bytes = dw * 4;
++   if (bytes != cs->recent) {
++      pw_dl_add(DL_RECENT, (int64_t)bytes - (int64_t)cs->recent);
++      cs->recent = bytes;
++   }
++   return dw;
++}
++
+ static VkResult
+ radv_ps5_cs_finalize(struct ac_cmdbuf *base)
+ {
+    struct radv_ps5_cs *const cs = radv_ps5_cs(base);
+    assert(cs->base.cdw <= cs->base.reserved_dw || cs->status != VK_SUCCESS);
++   if (cs->status == VK_SUCCESS) {
++      dl_cs_recent(cs);
++      pw_dl_add(DL_RECORDED, (int64_t)cs->recent - (int64_t)cs->recorded);
++      cs->recorded = cs->recent;
++   }
+    return cs->status;
+ }
+
+@@ -169,7 +384,37 @@ static void
+ radv_ps5_cs_reset(struct ac_cmdbuf *base)
+ {
+    struct radv_ps5_cs *const cs = radv_ps5_cs(base);
++   if (cs->recorded) {
++      pw_dl_add(DL_RECORDED, -(int64_t)cs->recorded);
++      cs->recorded = 0;
++   }
++   if (base->buf && cs->status == VK_SUCCESS) {
++      const uint64_t dw = dl_cs_recent(cs);
++      pw_dl_add(DL_RESETS, 1);
++      if (cs->pooled) {
++         /* Grow immediately. After eight consecutive light recordings
++          * keep twice their maximum. Do not count individual chunks,
++          * failed grows, or a second reset of an already parked handle. */
++         cs->next_dw = MIN2(base->max_dw, RADV_PS5_CS_MAX_CHUNK_DW);
++         if (cs->next_dw > RADV_PS5_CS_INITIAL_DW && dw <= cs->next_dw / 4) {
++            cs->quiet_peak = MAX2(cs->quiet_peak, (uint32_t)dw);
++            if (++cs->quiet == 8) {
++               cs->next_dw = dl_cs_class(2 * cs->quiet_peak);
++               cs->quiet = cs->quiet_peak = 0;
++               pw_dl_add(DL_SHRINKS, 1);
++            }
++         } else {
++            cs->quiet = cs->quiet_peak = 0;
++         }
++      }
++   }
+    radv_ps5_cs_free_chunks(cs);
++   if (cs->pooled) {
++      dl_cs_put(cs->slab, base->buf, base->max_dw);
++      cs->slab = NULL;
++      base->buf = NULL;
++      base->max_dw = 0;
++   }
+    cs->base.cdw = 0;
+    cs->base.reserved_dw = 0;
+    cs->buf_starts_submission = false;
 diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
 index 15f6433..551c8dd 100644
 --- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
@@ -682,6 +1213,83 @@ index 398706f..69877d8 100644
  void radv_ps5_vrange_sweep(void);
  /* The GPU stopped before a sweep could run: nothing waits for it again. */
  void radv_ps5_vrange_sweep_cancel(void);
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+index ad73cdc..9e7f4e2 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.c
+@@ -7,6 +7,7 @@
+
+ #include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "radv_ps5_winsys.h"
++#include "util/pw_dl_live.h"
+
+ #include <assert.h>
+ #include <stdio.h>
+@@ -564,6 +565,7 @@ radv_ps5_ctx_set_pstate(struct radeon_winsys_ctx *rctx, uint32_t pstate)
+ static void
+ radv_ps5_winsys_destroy(struct radeon_winsys *rws)
+ {
++   pw_dl_cs_trim(1);
+    free(rws);
+ }
+
+@@ -608,6 +610,10 @@ radv_ps5_winsys_create(const struct radeon_info *info, uint64_t debug_flags, uin
+    ws->debug_flags = debug_flags;
+    ws->perftest_flags = perftest_flags;
+    ws->queue = queue;
++#ifdef __PROSPERO__
++   const char *pool_cs = getenv("PW_DEATHLOOP_CS");
++   ws->pool_cs = !pool_cs || !strcmp(pool_cs, "1");
++#endif
+
+    ws->base.destroy = radv_ps5_winsys_destroy;
+    ws->base.query_value = radv_ps5_winsys_query_value;
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+index dfcae69..015ade1 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys.h
+@@ -94,6 +94,7 @@ struct radv_ps5_winsys {
+
+    uint64_t allocated_vram;
+    uint64_t allocated_gtt;
++   bool pool_cs;
+ };
+
+ static inline struct radv_ps5_winsys *
+@@ -129,6 +130,7 @@ radv_ps5_bo(struct radeon_winsys_bo *base)
+  * copies them into the ring anyway, and a chunk never moves once written so
+  * nothing RADV keeps an index or a pointer to changes. */
+ struct radv_ps5_cs_chunk {
++   struct dl_cs_slab *slab; /* NULL for an ordinary malloc chunk */
+    uint32_t *words;
+    uint32_t cdw;
+    uint32_t max_dw;
+@@ -146,6 +148,10 @@ struct radv_ps5_cs {
+    /* Finished chunks, oldest first; the current one is base.buf. */
+    struct util_dynarray chunks;
+    uint32_t words_in_chunks;
++   struct dl_cs_slab *slab;
++   bool pooled;
++   uint32_t next_dw, quiet, quiet_peak;
++   uint64_t recent, recorded;
+    /* The current chunk starts at a split, and where in the stream the last
+     * split (or the start) is. */
+    bool buf_starts_submission;
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
+index 7dd8f69..497e576 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_winsys_public.h
+@@ -28,6 +28,10 @@ VkResult radv_ps5_winsys_query_info(uint64_t debug_flags, struct radeon_winsys_i
+ VkResult radv_ps5_winsys_create(const struct radeon_info *info, uint64_t debug_flags, uint64_t perftest_flags,
+                                 struct radeon_winsys **winsys);
+
++/* Only command buffers have a Begin to reacquire storage after reset. */
++struct ac_cmdbuf *radv_ps5_cs_create_pooled(struct radeon_winsys *ws, enum amd_ip_type ip_type, bool is_secondary);
++bool radv_ps5_cs_begin(struct ac_cmdbuf *base);
++
+ /* The direct-memory pool, what it has left, and what this driver holds of it,
+  * for VK_EXT_memory_budget. */
+ void radv_ps5_winsys_heap_usage(uint64_t *pool_bytes, uint64_t *available_bytes, uint64_t *driver_bytes);
 diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
 index 1f43388..d88c411 100644
 --- a/src/util/disk_cache.c
@@ -713,10 +1321,10 @@ index 1f43388..d88c411 100644
     }
 diff --git a/src/util/pw_dl_live.h b/src/util/pw_dl_live.h
 new file mode 100644
-index 0000000..36e9329
+index 0000000..0fb2d81
 --- /dev/null
 +++ b/src/util/pw_dl_live.h
-@@ -0,0 +1,40 @@
+@@ -0,0 +1,43 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef PW_DL_LIVE_H
 +#define PW_DL_LIVE_H
@@ -727,15 +1335,18 @@ index 0000000..36e9329
 + * references to it. Only the private PS5 build links the counters. */
 +enum pw_dl_field {
 +   DL_PIPES, DL_PIPE_BYTES, DL_SHADERS, DL_SHADER_BYTES, DL_CODE,
-+   DL_PARTS, DL_PART_BYTES, DL_GPL_NIR, DL_MODULES, DL_PIPE_CACHE,
++   DL_PARTS, DL_PART_BYTES, DL_GPL_NIR, DL_GPL_MODULES, DL_MODULES, DL_PIPE_CACHE,
 +   DL_RAW, DL_DISK, DL_CS, DL_CMDS, DL_PUSH, DL_DESCRIPTORS,
-+   DL_RALLOC, DL_ACO, DL_DEBUG, DL_FIELDS
++   DL_RALLOC, DL_ACO, DL_DEBUG, DL_CMD_COUNT, DL_STREAMS, DL_RECENT, DL_RECORDED,
++   DL_SHRINKS, DL_RESETS, DL_CS_MAPPED, DL_CS_BUSY, DL_CS_RETURNED,
++   DL_CS_MISSES, DL_CS_HITS, DL_CS_MAPS, DL_CS_REFUSED, DL_CS_RETRIES, DL_FIELDS
 +};
 +
 +#ifdef __cplusplus
 +extern "C" {
 +#endif
 +extern uint64_t pw_dl_live[DL_FIELDS];
++uint64_t pw_dl_cs_trim(int all);
 +
 +static inline void
 +pw_dl_add(enum pw_dl_field field, int64_t delta)
@@ -810,6 +1421,39 @@ index 5736dd6..c2730aa 100644
     free(info);
  }
  
+diff --git a/src/vulkan/runtime/vk_command_pool.c b/src/vulkan/runtime/vk_command_pool.c
+index 3eea789..4f137e2 100644
+--- a/src/vulkan/runtime/vk_command_pool.c
++++ b/src/vulkan/runtime/vk_command_pool.c
+@@ -23,6 +23,7 @@
+  */
+
+ #include "vk_command_pool.h"
++#include "util/pw_dl_live.h"
+
+ #include "vk_alloc.h"
+ #include "vk_command_buffer.h"
+@@ -164,6 +165,10 @@ vk_common_ResetCommandPool(VkDevice device,
+          return result;
+    }
+
++#ifdef __PROSPERO__
++   if (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT)
++      vk_command_pool_trim(pool, 0);
++#endif
+    return VK_SUCCESS;
+ }
+
+@@ -261,6 +266,9 @@ vk_command_pool_trim(struct vk_command_pool *pool,
+                      VkCommandPoolTrimFlags flags)
+ {
+    destroy_free_command_buffers(pool);
++#ifdef __PROSPERO__
++   pw_dl_cs_trim(1);
++#endif
+ }
+
+ VKAPI_ATTR void VKAPI_CALL
 diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
 index 97f184c..1676b47 100644
 --- a/src/vulkan/runtime/vk_pipeline_cache.c

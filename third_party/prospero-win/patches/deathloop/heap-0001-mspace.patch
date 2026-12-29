@@ -7,9 +7,11 @@ PS5_PayloadSDK 611893fc25ef3e138f5bc2c90d829d8b58174cd2, platform/src/dlmalloc.
 Doug Lea's dlmalloc 2.8.6 (MIT-0), Mihawk's mspace.c (GPL-3.0-or-later).
 Account bins under the arena lock, keep refills independently releasable
 and bound the extra work at a normal BO sample to one arena and mapping.
+Under pressure try one free 4 MiB mapping per unlocked arena. Preserve
+the runtime SDK spin locks, clearing policy and undefined symbols.
 ---
 diff --git a/malloc.c b/malloc.c
-index 35003d1..45a47f6 100644
+index 35003d1..405e430 100644
 --- a/malloc.c
 +++ b/malloc.c
 @@ -2594,6 +2594,11 @@ struct malloc_state {
@@ -166,7 +168,7 @@ index 35003d1..45a47f6 100644
  static int sys_trim(mstate m, size_t pad) {
    size_t released = 0;
    ensure_initialization();
-@@ -5425,6 +5460,48 @@ static mstate init_user_mstate(char* tbase, size_t tsize) {
+@@ -5425,6 +5460,52 @@ static mstate init_user_mstate(char* tbase, size_t tsize) {
    return m;
  }
  
@@ -181,23 +183,27 @@ index 35003d1..45a47f6 100644
 +/* Sum complete arenas only. The caller also checks against the platform
 +   mapping total. Never wait for a compiler, never walk individual chunks.
 +   A normal, successful BO sample can try ONE arena after a quiet interval.
-+   A successful extra release is exactly one 4 MiB mapping. */
++   On pressure (trim == 2), try one 4 MiB mapping per available arena
++   without waiting for a quiet sample. enable == -1 preserves the mode. */
 +unsigned pw_dl_heap_sample(int enable, int trim, size_t* used, size_t* avail,
 +                           size_t* returned) {
 +  unsigned n = 0;
 +  *used = *avail = *returned = 0;
-+  __atomic_store_n(&dl_small, enable, __ATOMIC_RELAXED);
++  if (enable < 0)
++    enable = __atomic_load_n(&dl_small, __ATOMIC_RELAXED);
++  else
++    __atomic_store_n(&dl_small, enable, __ATOMIC_RELAXED);
 +  if (!TRY_LOCK(&dl_lock)) return 0;
 +  unsigned first = dl_next;
 +  for (unsigned j = 0; j < DL_SPACES; ++j) {
 +    unsigned i = (first + j) % DL_SPACES;
 +    mstate m = dl_spaces[i];
 +    if (m == 0 || !TRY_LOCK(&m->mutex)) continue;
-+    if (trim && enable && m->dl_grows == m->dl_seen &&
-+        m->dl_bins >= DL_UNIT - TOP_FOOT_SIZE) {
-+      *returned = dl_release_unused(m, 1);
++    if (trim && enable && (trim == 2 || m->dl_grows == m->dl_seen) &&
++        m->dl_bins + m->dvsize >= DL_UNIT - TOP_FOOT_SIZE) {
++      *returned += dl_release_unused(m, 1);
 +      dl_next = (i + 1) % DL_SPACES;
-+      trim = 0;
++      if (trim != 2) trim = 0;
 +    }
 +    m->dl_seen = m->dl_grows;
 +    size_t f = m->dl_bins + m->dvsize + m->topsize + TOP_FOOT_SIZE;
@@ -215,7 +221,7 @@ index 35003d1..45a47f6 100644
  mspace create_mspace(size_t capacity, int locked) {
    mstate m = 0;
    size_t msize;
-@@ -5441,6 +5518,16 @@ mspace create_mspace(size_t capacity, int locked) {
+@@ -5441,6 +5522,16 @@ mspace create_mspace(size_t capacity, int locked) {
        set_lock(m, locked);
      }
    }
@@ -232,7 +238,7 @@ index 35003d1..45a47f6 100644
    return (mspace)m;
  }
  
-@@ -5480,6 +5567,10 @@ size_t destroy_mspace(mspace msp) {
+@@ -5480,6 +5571,10 @@ size_t destroy_mspace(mspace msp) {
    mstate ms = (mstate)msp;
    if (ok_magic(ms)) {
      msegmentptr sp = &ms->seg;

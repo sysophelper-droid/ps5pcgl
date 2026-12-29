@@ -99,6 +99,35 @@ static size_t burst(int on) {
     assert(!mapped && !pw_dl_heap_sample(0, 0, &used, &avail, &ret));
     return after;
 }
+static void pressure(void) {
+    mstate s[2];
+    void *hold[2], *tail[2];
+    for (unsigned i = 0; i < 2; i++) {
+        s[i] = create_mspace(0, 1);
+        assert(pw_dl_heap_sample(1, 0, &used, &avail, &ret) == i + 1);
+        hold[i] = mspace_malloc(s[i], 15 * M);
+        void *a = mspace_malloc(s[i], 3 * M);
+        void *b = mspace_malloc(s[i], 3 * M);
+        tail[i] = mspace_malloc(s[i], 3 * M);
+        assert(hold[i] && a && b && tail[i]);
+        mspace_free(s[i], a);
+        mspace_free(s[i], b);
+    }
+    assert(mapped == 56 * M);
+    (void)ACQUIRE_LOCK(&s[0]->mutex);
+    assert(pw_dl_heap_sample(-1, 2, &used, &avail, &ret) == 1 && ret == 4 * M);
+    RELEASE_LOCK(&s[0]->mutex);
+    assert(pw_dl_heap_sample(-1, 2, &used, &avail, &ret) == 2 && ret == 8 * M);
+    assert(used + avail == mapped && mapped == 44 * M);
+    assert(pw_dl_heap_sample(0, 0, &used, &avail, &ret) == 2);
+    assert(pw_dl_heap_sample(-1, 2, &used, &avail, &ret) == 2 && !ret);
+    for (unsigned i = 0; i < 2; i++) {
+        mspace_free(s[i], tail[i]);
+        mspace_free(s[i], hold[i]);
+        destroy_mspace(s[i]);
+    }
+    assert(!mapped);
+}
 static void stress(int on) {
     mstate s = create_mspace(0, 1);
     check(s, on, 0);
@@ -181,6 +210,7 @@ int main(void) {
     assert(!posix_memalign((void **)&base, 65536, 128 * M));
     size_t control = burst(0);
     assert(burst(1) < control);
+    pressure();
     stress(0);
     stress(1);
     shared();

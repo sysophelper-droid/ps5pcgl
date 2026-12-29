@@ -3,6 +3,7 @@
 import copy
 import json
 from pathlib import Path
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -24,7 +25,76 @@ def component(name):
     return spec.get('previous', {}).get(V, spec)
 
 
+def prx_imports(data):
+    """Read the actual undefined dynamic symbols, including weak ones, from a plaintext PS5 SELF."""
+    if data[:4] != b'\x54\x14\xf5\xee':
+        raise ValueError('expected PS5 SELF')
+    count, = struct.unpack_from('<H', data, 24)
+    elf = 32 + 32 * count
+    if data[elf:elf + 6] != b'\x7fELF\x02\x01':
+        raise ValueError('expected little-endian ELF64')
+    phoff, = struct.unpack_from('<Q', data, elf + 32)
+    stride, n = struct.unpack_from('<HH', data, elf + 54)
+    headers = [struct.unpack_from('<II6Q', data, elf + phoff + i * stride) for i in range(n)]
+    loads = []
+    for flags, offset, size, mem in struct.iter_unpack('<4Q', data[32:elf]):
+        if flags & 0x800:
+            segment = headers[(flags >> 20) & 0xfff]
+            if flags & 0xa or size != mem or offset + size > len(data):
+                raise ValueError('invalid, encrypted or compressed segment')
+            loads.append((segment[3], size, offset))
+
+    def read(address, length):
+        for start, size, offset in loads:
+            if start <= address and address + length <= start + size:
+                pos = offset + address - start
+                return data[pos:pos + length]
+        raise ValueError('dynamic data outside file-backed segment')
+
+    dynamic, = [h for h in headers if h[0] == 2]
+    entries = list(struct.iter_unpack('<QQ', read(dynamic[3], dynamic[5])))
+    tags = dict(entries)
+    strings = read(tags[5], tags[10])  # DT_STRTAB, DT_STRSZ
+    symbols = read(tags[6], tags[0x6100003f])  # DT_SYMTAB, DT_SCE_SYMTABSZ
+    if tags[11] != 24:
+        raise ValueError('unexpected DT_SYMENT')
+
+    def string(pos):
+        return strings[pos:strings.index(0, pos)].decode('ascii')
+
+    names = {string(name) for name, info, other, section, value, size in struct.iter_unpack('<IBBHQQ', symbols)
+             if name and section == 0}
+    providers = {(tag, value >> 32, string(value & 0xffffffff))
+                 for tag, value in entries if tag in (1, 0x61000045, 0x61000049)}
+    if not names or not providers:
+        raise ValueError('empty import table')
+    return names, providers
+
+
 class Inputs(unittest.TestCase):
+    def test_driver_imports(self):
+        # The RC script runs Inputs both before the build and after the
+        # new driver is linked. Check the actual PRX even when stripped.
+        kit = component('deathloop')
+        candidate = rc.pe.OUT / kit['from'] / rc.DRIVER
+        stock = b.OUT / 'wine-ps5/patched/prx/libvulkan.prx'
+        if not candidate.is_file() or not stock.is_file():
+            self.skipTest('needs local stock and DEATHLOOP PRXs')
+        stock_hash = LOCK['wine_ps5']['modules_sha256']['x86_64-unix/libvulkan.prx']
+        if LOCK['fork']['runtime_version'] == V:
+            self.assertEqual(rr.sha256_file(stock), stock_hash)
+        symbols, providers = prx_imports(stock.read_bytes())
+        data = candidate.read_bytes()
+        if kit['files'][rc.DRIVER]['sha256']:
+            self.assertEqual(rr.sha256_bytes(data), kit['files'][rc.DRIVER]['sha256'])
+        imports, dependencies = prx_imports(data)
+        self.assertFalse(imports - symbols, sorted(imports - symbols))
+        self.assertFalse(dependencies - providers, sorted(dependencies - providers))
+        # Verify that a single changed NID in a real table is detected.
+        old = min(imports).encode()
+        changed = data.replace(old + b'\0', b'X' * len(old) + b'\0')
+        self.assertTrue(prx_imports(changed)[0] - symbols)
+
     def test_lock_and_history(self):
         fork, w = LOCK['fork'], LOCK['wine_ps5']
         self.assertIn(V, [fork['runtime_version'], *fork['previous']])
@@ -114,6 +184,7 @@ class Inputs(unittest.TestCase):
             text = (ROOT / lang / 'RUNTIME_47.md').read_text()
             for word in (V, '1.5.2', '0181', '0182', '0183', '1321', '1322', '322', rc.SERIES, '0026',
                          'PW_TS4_DMEM=0', 'PW_SHOW_PS5STEAM=1', 'PW_DEATHLOOP_HEAP=0', 'RUNTIME_46.md',
+                         'PW_DEATHLOOP_CS=0', 'PW_DL cs', 'vkTrimCommandPool', 'USE_SPIN_LOCKS=1', 'MMAP_CLEARS=1',
                          'runtime47.py prepare', 'runtime47.py record', 'SHA-256', 'pw.bin', 'MIT-0'):
                 self.assertIn(word, text)
             self.assertNotIn('runtime47_trial', text)
