@@ -83,6 +83,7 @@ typedef struct {
      * launch wrote and this map lacks are removed; a file of that name the layer did not write (the player's own) is kept
      * and its set skipped. A set named GamepadSetting replaces the Quantic Dream map above. */
     const SteamInputMap *input;
+    const char *lobby_override;           /* PW_STEAM_LOBBY value (1/on, 0/off); NULL or unknown = per-AppID default */
 } SteamworksIdentity;
 
 typedef struct {

@@ -411,6 +411,9 @@ Input”). Domyślnie wyłączona (wbudowana lista: No Man's Sky → `auto`); ru
 Druga taka linia (poz. 33b, gry lokalne): `PW_LOCAL_STEAM=1|0` (też `on|off`) — `1` daje posiadanej kopii gry Steam warstwę gbe
 (zapis w folderze kopii), `0` przywraca warstwę zapisaną wcześniej; bez linii kopia nie jest ruszana ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md)
 „Lokalne kopie gier Steam”).
+Od 1.5.2 aplikacja odczytuje `PW_STEAM_LOBBY=1|0` (także `on|off`) i pomija ten wiersz w profilu przekazywanym do runtime’u.
+Wartość `1` pozwala na lokalne lobby bez sieci gbe, `0` przywraca odmowę. Bez wiersza lobby jest włączone tylko dla
+Ale & Tale Tavern (2683150). Zobacz [lokalne lobby w trybie offline](STEAMWORKS_LAYER.md).
 Linie czytane przez aplikację i pomijane przez runtime także: `PW_CEF_PROXY=0` (bez pośrednika `libcef.dll`, 2e) i `PW_GAME_FIXES=0`
 (bez wierszy tabeli poprawek, 2h).
 

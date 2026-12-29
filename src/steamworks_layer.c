@@ -376,6 +376,14 @@ static int input_write(const char *settings,const SteamInputMap *in,const InputL
  int rc=list.error?fail_errno(ENOMEM):join(path,sizeof(path),settings,INPUT_LIST)?-1:n?write_file(path,list.p,list.n):remove_file(path);
  {int e=errno;text_free(&list);errno=e;}if(!rc)*written=n;return rc;
 }
+/* Ale & Tale Tavern hosts even a solo game. In gbe release-2026_09_27 the local matchmaking callbacks work
+ * independently of the transport. Keep other games' offline fallback unless the player opts in. */
+static int local_lobby(const SteamworksIdentity *id){
+ const char *v=id->lobby_override;
+ if(v&&(!strcmp(v,"1")||ieq(v,"on")))return 1;
+ if(v&&(!strcmp(v,"0")||ieq(v,"off")))return 0;
+ return id->appid==2683150u;
+}
 static int write_settings(const char *settings,const SteamworksIdentity *id,const char *original,unsigned *interfaces,unsigned *inputs){
  char path[STEAMWORKS_PATH_MAX];Text t={0};uint32_t *ids=NULL;size_t n=0;int rc=-1;char *list=NULL;
 #define FILE_OUT(name) do{if(t.error){errno=ENOMEM;goto done;}if(join(path,sizeof(path),settings,name)||write_file(path,t.p,t.n))goto done;text_free(&t);}while(0)
@@ -408,7 +416,9 @@ static int write_settings(const char *settings,const SteamworksIdentity *id,cons
  {Text dirs={0};unsigned k=0;for(size_t i=0;i<id->cloud_count&&id->cloud;++i)k+=(unsigned)cloud_dir(&id->cloud[i],&dirs,k+1);
   puts_(&t,"\n[app::cloud_save::general]\ncreate_default_dir=0\ncreate_specific_dirs=");puts_(&t,k?"1\n":"0\n");if(k){puts_(&t,"\n[app::cloud_save::win]\n");if(dirs.error)t.error=1;else put(&t,dirs.p,dirs.n);}text_free(&dirs);}
  FILE_OUT("configs.app.ini");
- puts_(&t,"[main::connectivity]\ndisable_lan_only=0\ndisable_networking=1\noffline=1\ndisable_lobby_creation=1\ndisable_source_query=1\nshare_leaderboards_over_network=0\n");FILE_OUT("configs.main.ini");
+ puts_(&t,"[main::connectivity]\ndisable_lan_only=0\ndisable_networking=1\noffline=1\n");
+ puts_(&t,local_lobby(id)?"disable_lobby_creation=0\n":"disable_lobby_creation=1\n");
+ puts_(&t,"disable_source_query=1\nshare_leaderboards_over_network=0\n");FILE_OUT("configs.main.ini");
  if(original){
   list=memory_alloc(STEAMWORKS_INTERFACES_MAX*(STEAMWORKS_INTERFACE_LEN+1)+1);if(!list){errno=ENOMEM;goto done;}unsigned count=0;
   if(steamworks_interfaces_file(original,list,STEAMWORKS_INTERFACES_MAX*(STEAMWORKS_INTERFACE_LEN+1)+1,&count))goto done;*interfaces=count;

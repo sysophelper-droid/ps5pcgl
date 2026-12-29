@@ -519,8 +519,8 @@ static uint32_t steam_languages(const GameLaunchOps *o,uint32_t appid,const char
     if(source)*source=src;
     return mask;
 }
-/* Items 33a/33b: value of the profile's [debug] env line NAME=VALUE (the app reads PW_STEAM_INPUT and PW_LOCAL_STEAM itself),
- * NULL none. */
+#define STEAM_LOBBY_SWITCH "PW_STEAM_LOBBY"   /* app only: gbe's configs.main.ini, never a runtime or Steam Online option */
+/* Value of the profile's [debug] env line NAME=VALUE, NULL if absent. */
 static const char *profile_env_value(const GameProfile *p,const char *name)
 {
     size_t n=strlen(name);
@@ -1523,7 +1523,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * and has no helper processes for the second). */
     /* CEG owns all five rows. Leave the saved profile intact for other starts. */
     for(unsigned i=0;!r->online_ceg&&i<ro->env_count&&i<GAME_PROFILE_ENV&&i<RUNTIME_ENV_MAX;++i)
-        if((r->online||strncmp(ro->env[i],"PW_DEBUG_REGS=",14))&&!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
+        if(!prospero_env_same_name(ro->env[i],STEAM_LOBBY_SWITCH "=")&&
+           (r->online||strncmp(ro->env[i],"PW_DEBUG_REGS=",14))&&!prospero_env_pad_switch(ro->env[i])&&((caps&RUNTIME_CAP_VKD3D_ENV)||strncmp(ro->env[i],"VKD3D_",6))&&((caps&RUNTIME_CAP_GAME_LOCALE)||strncmp(ro->env[i],"LC_ALL=",7))&&
            (d3d_config||strncmp(ro->env[i],"WINE_D3D_CONFIG=",16))&&((caps&RUNTIME_CAP_CHILD_PROCESSES)||strncmp(ro->env[i],"PW_CHILDREN=",12)))
             copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,ro->env[i]);
 #if PS5PCGL_STEAM_ONLINE
@@ -2175,6 +2176,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         uint32_t sdk[STEAMWORKS_SOURCE_SDK_APPS];   /* Source SDK Base apps the account owns (Black Mesa: 215), item 23a */
         id.owned_apps=sdk;id.owned_app_count=steamworks_source_sdk_owned(o->owns,o->context,appid,sdk,STEAMWORKS_SOURCE_SDK_APPS);
         id.appid=appid;id.steamid=steamid;id.language=language;id.languages=languages;id.owned_dlc=w->dlc;id.owned_dlc_count=dlc;
+        id.lobby_override=profile_env_value(p,STEAM_LOBBY_SWITCH);
         id.depots=w->depots;id.depot_count=depots;
         id.cloud=w->info.cloud;id.cloud_count=w->info.cloud_count<STEAM_APPINFO_CLOUD?w->info.cloud_count:STEAM_APPINFO_CLOUD;
         id.qd_gamepad=have_image&&(w->image.import_flags&(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD))==(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD);
@@ -3272,6 +3274,7 @@ static int local_steamworks(const GameLaunchOps *o,Work *w,const GameProfile *p,
     if(o->owned_dlc&&!o->owned_dlc(o->context,steam_appid,w->dlc,STEAMWORKS_DLC_MAX,&count,cancel)) dlc=count<STEAMWORKS_DLC_MAX?count:STEAMWORKS_DLC_MAX;
     SteamworksIdentity id;memset(&id,0,sizeof(id));
     id.appid=steam_appid;id.steamid=steamid;id.language=r->language[0]?r->language:NULL;id.owned_dlc=w->dlc;id.owned_dlc_count=dlc;
+    id.lobby_override=profile_env_value(p,STEAM_LOBBY_SWITCH);
     id.qd_gamepad=(w->image.import_flags&(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD))==(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD);
     SteamInputMap *input=steam_input_map(steam_appid,p,w->game);id.input=input;
     SteamworksLicense licence={steam_appid,steamid,1};

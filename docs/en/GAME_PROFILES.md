@@ -416,6 +416,9 @@ map"). Off by default (built-in list: No Man's Sky → `auto`); the runtime gets
 A second such line (item 33b, local games): `PW_LOCAL_STEAM=1|0` (also `on|off`) — `1` gives an owned copy of a Steam game the
 gbe layer (written into the copy's folder), `0` puts back a layer written earlier; without the line the copy is not touched
 ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) "Local copies of Steam games").
+As of 1.5.2 the app reads `PW_STEAM_LOBBY=1|0` (also `on|off`) and omits the line from the profile sent to the runtime.
+The value `1` allows a local lobby with gbe networking disabled, and `0` restores the refusal. With no line, only
+Ale & Tale Tavern (2683150) gets lobbies. See [local lobbies in offline mode](STEAMWORKS_LAYER.md).
 Lines read by the app and skipped by the runtime as well: `PW_CEF_PROXY=0` (no `libcef.dll` proxy, 2e) and `PW_GAME_FIXES=0`
 (no rows of the fixes table, 2h).
 

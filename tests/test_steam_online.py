@@ -167,6 +167,24 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse((self.common / '.pw-symlinks').exists())
         self.assertEqual(save.read_bytes(), b'player save')
 
+    def test_offline_lobby_switch_stays_out_of_steam_online(self):
+        self.setup_game()
+        g = self.g
+        self.assertEqual(g.h('override', env_a='PW_STEAM_LOBBY=1')['rc'], 0)
+        ini = g.game / 'bin/steam_settings/configs.main.ini'
+        for mode in (0, 1, 0):
+            self.options(mode)
+            out = self.launch()['prepare']
+            self.assertEqual(out['rc'], 0, out)
+            self.assertNotIn('PW_STEAM_LOBBY=', g.profile_text())
+            if mode:
+                self.assertIn('/client/steam.exe', g.profile_text())
+                self.assertFalse(ini.exists())
+                self.assertEqual((g.game / 'bin/steam_api64.dll').read_bytes(), g.orig64)
+            else:
+                self.assertIn('disable_lobby_creation=0\n', ini.read_text())
+                self.assertIn('disable_networking=1\n', ini.read_text())
+
     def test_aow3_online_keeps_direct_start_without_offline_guest(self):
         g = self.g
         g.runtime(caps=CAPS)

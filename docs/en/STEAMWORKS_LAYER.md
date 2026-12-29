@@ -38,9 +38,8 @@ on behalf of that owner:
 - `configs.user.ini`: account name (local, sanitised), SteamID64, API language,
   optionally country and `ticket=` (encrypted app ticket, base64),
   `local_save_path=C:\Program Files (x86)\Steam\userdata\<Steam3AccountID>`;
-- `configs.main.ini`: `offline=1`, `disable_networking=1`, `disable_lan_only=0`,
-  `disable_lobby_creation=1`, `disable_source_query=1`, `share_leaderboards_over_network=0`
-  (no network and no LAN listening);
+- `configs.main.ini` always sets `offline=1`, `disable_networking=1`, `disable_lan_only=0`,
+  `disable_source_query=1` and `share_leaderboards_over_network=0`. Only `disable_lobby_creation` depends on the game and profile.
 - `supported_languages.txt` (Steam API codes; unknown language → `english`),
   `steam_appid.txt`, `steam_interfaces.txt` (from the original, when something was found);
 - optionally `app_ownership_ticket.bin` — the ownership ticket (EMsg 858) for the
@@ -49,6 +48,37 @@ on behalf of that owner:
 - `[app::cloud_save::win] dirN={::WinMyDocuments::}/...` from the `ufs` rules (only Windows roots
   known to gbe, paths without `..`, `:`, `%`, unknown `{}`; rules for other
   platforms and `gameinstall` are skipped), `create_specific_dirs=1` when there is at least one.
+
+## Local lobbies in offline mode (1.5.2)
+
+**Ale & Tale Tavern** (Steam 2683150) creates a lobby even for one player. This is the only game that gets
+`disable_lobby_creation=0` by default. Other games keep `1`. Games that fall back to solo play when lobby creation fails
+may show online options or wait for players who cannot join if creation succeeds.
+
+To change this for one game, go to **Game profile → Runtime options → Environment variable**.
+
+- `PW_STEAM_LOBBY=1` (or `on`) allows the game to create a lobby inside its own process.
+- `PW_STEAM_LOBBY=0` (or `off`) restores the previous refusal to create a lobby.
+- Removing the line or setting an unknown value restores the default for that AppID.
+
+The change takes effect on the next offline launch, including for installed games. The app rewrites
+`steam_settings/configs.main.ini` beside each gbe library or in `.ps5steam-steamclient/steam_settings/` even when the DLL is current.
+This overwrites manual INI edits. A local copy still requires `PW_LOCAL_STEAM=1` and a confirmed licence.
+Only the app reads the lobby switch. Steam Online is unchanged.
+
+**Emulation limits.** The findings for gbe `release-2026_09_27` come from `release/steam_settings.EXAMPLE/configs.main.EXAMPLE.ini`,
+DLL strings and disassembly. There was no local copy of the fork's source. The example warns that lobbies can fail without
+networking. In this build the `disable_lobby_creation` check is independent of the transport.
+
+- With the flag at `0`, gbe keeps the lobby in the game's memory. The player is the owner and first member. The game can
+  write and read lobby data. When it pumps callbacks, it receives the call result and the `LobbyCreated_t`, `LobbyEnter_t`
+  and `LobbyDataUpdate_t` events.
+- `disable_networking=1` skips UDP and TCP socket creation and stops sends before self-delivery.
+  `disable_source_query=1` blocks the separate server query listener. A `CreateListenSocketP2P` handle alone cannot establish
+  a connection. Games that need `ConnectP2P` or `SendP2PPacket` to their own SteamID may still stall at startup.
+- `offline=1` changes the login state (`BLoggedOn()` returns false). `disable_lan_only=0` keeps the default LAN restriction
+  in experimental steamclient mode on Windows. The regular library ignores that key. Games can make their own network
+  calls outside gbe.
 
 ## Game language (wave 4)
 

@@ -2794,6 +2794,39 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(r['prepare']['rc'], 0)
         self.assertTrue(self.contract('profile', self.work / 'prospero/profiles/steam-220.profile', self.work / 'prospero/input')['executable'].startswith('Z:'))
 
+    def test_offline_lobby_profile_override_and_reset(self):
+        self.runtime()
+        for appid, default_disabled in ((2683150, 0), (APPID, 1)):
+            self.game = self.game.with_name(f'steam-{appid}')
+            self.install(record=False)
+            self.assertEqual(self.h('record', self.game, 'bin/Game.exe', 'bin/steam_api64.dll', 'data/level.pak', appid=appid)['rc'], 0)
+            for value, disabled in ((None, default_disabled), ('0', 1), ('1', 0), ('off', 1), ('on', 0),
+                                    ('unknown', default_disabled), ('', default_disabled)):
+                with self.subTest(appid=appid, value=value):
+                    if value is not None:
+                        line = 'PW_STEAM_LOBBY=' + value if value else ''
+                        self.assertEqual(self.h('edit', appid=appid, game=self.game, release=0, controls=0, env=line)['rc'], 0)
+                    r = self.run_launch(appid=appid)
+                    self.assertEqual(r['prepare']['rc'], 0, r)
+                    main = (self.game / 'bin/steam_settings/configs.main.ini').read_text().splitlines()
+                    self.assertIn(f'disable_lobby_creation={disabled}', main)
+                    self.assertIn('disable_networking=1', main)
+                    self.assertIn('offline=1', main)
+                    self.assertNotIn('PW_STEAM_LOBBY=', self.profile_text(appid))
+
+    def test_offline_lobby_does_not_enable_the_local_steam_layer(self):
+        self.runtime()
+        self.local_dir = self.local_steam_copy(switch=None)
+        opts = dict(steamid=STEAMID, local_steam=4000, stub_appid=4000, owns_stub=1)
+        self.assertEqual(self.h('override', appid=LOCAL_ID, env_a='PW_STEAM_LOBBY=1')['rc'], 0)
+        self.assertEqual(self.local_launch('prepare', **opts)['prepare']['steamworks'], 0)
+        self.assertFalse((self.local_dir / 'steam_settings').exists())
+        self.assertEqual(self.h('override', appid=LOCAL_ID, env_b='PW_LOCAL_STEAM=1')['rc'], 0)
+        self.assertEqual(self.local_launch('prepare', **opts)['prepare']['steamworks'], 1)
+        main = (self.local_dir / 'steam_settings/configs.main.ini').read_text().splitlines()
+        self.assertIn('disable_lobby_creation=0', main)
+        self.assertIn('disable_networking=1', main)
+
     def test_signature_checking_game_runs_with_the_steamclient_and_its_own_steam_api(self):
         """DiRT Rally checks Valve's signature of steam_api.dll and quits after the logo with gbe's library: the
         layer keeps the game's library, puts gbe's steamclient beside the game and names it in the prefix registry."""

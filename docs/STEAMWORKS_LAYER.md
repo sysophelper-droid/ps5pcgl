@@ -38,9 +38,8 @@ w imieniu tego właściciela:
 - `configs.user.ini`: nazwa konta (lokalna, oczyszczona), SteamID64, język API,
   opcjonalnie kraj i `ticket=` (zaszyfrowany bilet aplikacji, base64),
   `local_save_path=C:\Program Files (x86)\Steam\userdata\<Steam3AccountID>`;
-- `configs.main.ini`: `offline=1`, `disable_networking=1`, `disable_lan_only=0`,
-  `disable_lobby_creation=1`, `disable_source_query=1`, `share_leaderboards_over_network=0`
-  (bez sieci i bez nasłuchu LAN);
+- W `configs.main.ini` zawsze obowiązują `offline=1`, `disable_networking=1`, `disable_lan_only=0`,
+  `disable_source_query=1` i `share_leaderboards_over_network=0`. Tylko `disable_lobby_creation` zależy od gry i profilu.
 - `supported_languages.txt` (kody API Steam; nieznany język → `english`),
   `steam_appid.txt`, `steam_interfaces.txt` (z oryginału, gdy coś znaleziono);
 - opcjonalnie `app_ownership_ticket.bin` — bilet własności (EMsg 858) dla
@@ -49,6 +48,37 @@ w imieniu tego właściciela:
 - `[app::cloud_save::win] dirN={::WinMyDocuments::}/...` z reguł `ufs` (tylko korzenie
   Windows znane gbe, ścieżki bez `..`, `:`, `%`, nieznanych `{}`; reguły innych
   platform i `gameinstall` pomijane), `create_specific_dirs=1` gdy jest choć jedna.
+
+## Lokalne lobby w trybie offline (1.5.2)
+
+**Ale & Tale Tavern** (Steam 2683150) tworzy lobby także dla jednego gracza. Tylko dla tej gry aplikacja domyślnie
+zapisuje `disable_lobby_creation=0`. Pozostałe gry nadal dostają `1`. Gry, które po odmowie przechodzą do trybu solo,
+po udanym utworzeniu lobby mogą pokazać opcje gry online albo czekać na graczy, którzy nie mogą dołączyć.
+
+W **Profil gry → Opcje runtime → Zmienna środowiska** można zmienić to dla jednej gry.
+
+- `PW_STEAM_LOBBY=1` (lub `on`) pozwala utworzyć lobby w procesie gry.
+- `PW_STEAM_LOBBY=0` (lub `off`) przywraca odmowę tworzenia lobby z poprzedniej wersji.
+- Usunięcie wiersza lub nieznana wartość przywraca ustawienie domyślne dla danego AppID.
+
+Zmiana działa od następnego uruchomienia offline, również w już zainstalowanej grze. Aplikacja za każdym razem zapisuje
+`steam_settings/configs.main.ini` obok biblioteki gbe lub w `.ps5steam-steamclient/steam_settings/`, nawet gdy DLL jest aktualna.
+Ręczne zmiany w INI zostaną nadpisane. Kopia lokalna wymaga jak dotąd włączenia `PW_LOCAL_STEAM=1` i potwierdzonej licencji.
+Wiersz dotyczący lobby czyta tylko aplikacja. Steam Online działa jak dotąd.
+
+**Granice emulacji.** Wnioski dla gbe `release-2026_09_27` pochodzą z `release/steam_settings.EXAMPLE/configs.main.EXAMPLE.ini`,
+napisów i analizy kodu maszynowego DLL. Lokalnie nie było źródeł forka. Przykład ostrzega, że bez sieci lobby może nie działać.
+W tej wersji warunek `disable_lobby_creation` jest niezależny od transportu.
+
+- Przy wartości `0` gbe trzyma lobby w pamięci gry. Gracz jest właścicielem i pierwszym członkiem. Można zapisywać
+  i odczytywać dane lobby. Gra dostaje wynik wywołania oraz zdarzenia `LobbyCreated_t`, `LobbyEnter_t` i `LobbyDataUpdate_t`
+  przy obsłudze wywołań zwrotnych.
+- `disable_networking=1` pomija tworzenie gniazd UDP i TCP oraz zatrzymuje wysyłkę przed dostarczeniem pakietów do siebie.
+  `disable_source_query=1` blokuje osobny nasłuch zapytań serwera. Sam uchwyt `CreateListenSocketP2P` nie zapewnia połączenia.
+  Gry wymagające `ConnectP2P` lub `SendP2PPacket` do własnego SteamID mogą nadal utknąć przy starcie.
+- `offline=1` zmienia stan logowania (`BLoggedOn()` zwraca fałsz). `disable_lan_only=0` zachowuje domyślne ograniczenie
+  do LAN w eksperymentalnym trybie steamclient w Windows. Zwykła biblioteka pomija ten klucz. Gra może korzystać
+  z własnych funkcji sieciowych poza gbe.
 
 ## Język gry (fala 4)
 

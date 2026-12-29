@@ -17,6 +17,8 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = ROOT / 'tests/fixtures/steamworks_layer'
 APPID, STEAMID = 4000, 76561198000000001
+OFFLINE_INI = ('[main::connectivity]\ndisable_lan_only=0\ndisable_networking=1\noffline=1\n'
+               'disable_lobby_creation=1\ndisable_source_query=1\nshare_leaderboards_over_network=0\n')
 ACCOUNT = STEAMID & 0xffffffff
 OK, E_ARGUMENT, E_LICENSE, E_EMULATOR, E_READ, E_BACKUP, E_ORIGINAL, E_WRITE, E_SETTINGS, E_LIMIT, E_UNSAFE = range(11)
 PATTERNS = [r'STEAMAPPS_INTERFACE_VERSION\d+', r'SteamApps\d+', r'STEAMAPPLIST_INTERFACE_VERSION\d+', r'STEAMAPPTICKET_INTERFACE_VERSION\d+',
@@ -111,9 +113,11 @@ class SteamworksLayerTests(unittest.TestCase):
             self.assertEqual(out[-1]['memory'], 0)
         return out
 
-    def apply(self, owned='1', lic_appid=APPID, lic_steamid=STEAMID, dlcs='', depots='', language='polish', name='Gracz',
-              country='PL', ticket='', enc='', root=None, emu=None):
-        return '\t'.join(map(str, ['apply', root or self.game, emu or self.emu, APPID, STEAMID, owned, lic_appid, lic_steamid,
+    def apply(self, owned='1', lic_appid=None, lic_steamid=STEAMID, dlcs='', depots='', language='polish', name='Gracz',
+              country='PL', ticket='', enc='', root=None, emu=None, appid=APPID):
+        if lic_appid is None:
+            lic_appid = appid
+        return '\t'.join(map(str, ['apply', root or self.game, emu or self.emu, appid, STEAMID, owned, lic_appid, lic_steamid,
                                    dlcs, depots, language, name, country, ticket, enc]))
 
     def client(self, arch=64, folder='bin/x64', **kw):
@@ -244,9 +248,7 @@ class SteamworksLayerTests(unittest.TestCase):
         self.assertIn(f'account_steamid={STEAMID}\n', user)
         self.assertIn('language=polish\nip_country=PL\nticket=aGVsbG8=\n', user)
         self.assertIn(f'local_save_path=C:\\Program Files (x86)\\Steam\\userdata\\{ACCOUNT}\n', user)
-        main = (s / 'configs.main.ini').read_text()
-        for key in ['offline=1', 'disable_networking=1', 'disable_lan_only=0', 'disable_lobby_creation=1', 'share_leaderboards_over_network=0']:
-            self.assertIn(key + '\n', main)
+        self.assertEqual((s / 'configs.main.ini').read_text(), OFFLINE_INI)
         self.assertIn('polish', (s / 'supported_languages.txt').read_text().split())
         self.assertEqual((s / 'steam_interfaces.txt').read_text().split(), EXPECTED)
         self.assertEqual((s / 'app_ownership_ticket.bin').read_bytes(), b'\x0a\x0b\x0c')
@@ -255,6 +257,23 @@ class SteamworksLayerTests(unittest.TestCase):
         self.assertFalse(list(self.game.rglob('*.ps5steam-tmp')))
         diag = out[-1]['diag']
         self.assertTrue(diag and all(5100 <= res <= 5199 for _, res, _ in diag))
+
+    def test_tavern_rewrites_only_the_lobby_flag_even_with_current_dlls(self):
+        self.layout()
+        self.client_bundle()
+        expected = OFFLINE_INI.replace('disable_lobby_creation=1', 'disable_lobby_creation=0')
+        for command, folders in [(self.apply(appid=2683150), ('bin/x64', 'bin/x86')),
+                                 (self.client(appid=2683150), ('.ps5steam-steamclient',))]:
+            with self.subTest(folders=folders):
+                self.assertEqual(self.run_h(command)[0]['rc'], OK)
+                files = [self.settings(folder) / 'configs.main.ini' for folder in folders]
+                for path in files:
+                    self.assertEqual(path.read_text(), expected)
+                    path.write_text(OFFLINE_INI)  # previous launcher, same game and runtime
+                again = self.run_h(command)[0]
+                self.assertEqual((again['rc'], again['swapped']), (OK, 0))
+                for path in files:
+                    self.assertEqual(path.read_text(), expected)
 
     def test_apply_is_idempotent_and_follows_runtime_and_game_updates(self):
         self.layout()
