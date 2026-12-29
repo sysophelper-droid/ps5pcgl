@@ -217,6 +217,19 @@ into the PS5 package.
 - **Windows helpers** — the launcher embeds its own GPL-3.0-or-later Steam2 and CEF helper DLLs.
   Source and build details are in [pe_helpers/README.en.md](pe_helpers/README.en.md).
 
+### Runtime 0.2.0-ps5pcgl.47
+
+See the [release notes](docs/en/RUNTIME_47.md) and [bundled notice](docker/runtime/deathloop/NOTICE.txt).
+Fork 0181 adapts Leonardo Lobato’s Playden scheduling default (prospero-win b4f240364, LGPL-2.1-or-later).
+0182 adds Wine 1321 under the same licence. 0183 and Wine 1322 adapt PC5 0270 / Wine 1129
+(bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b`, GPL-3.0).
+DXVK 2.6.2-prospero3-ps5pcgl.3 includes 0008 under Zlib on both architectures.
+
+The DEATHLOOP core (VKD3D-Proton 0003–0008, LGPL-2.1-or-later) draws on observations from Playden PS5_Mesa.
+The private driver (GPL-3.0-or-later) includes Mesa 0022–0026 (MIT) and the Playden occupancy maps credited in 0023.
+Its replacement `mspace.o` uses Doug Lea’s dlmalloc 2.8.6 (MIT-0) with heap 0001 and Mihawk’s wrapper
+(GPL-3.0-or-later) from PS5_PayloadSDK `611893fc25ef3e138f5bc2c90d829d8b58174cd2`.
+
 ### Game runtime 0.2.0-ps5steam.36 (in-title)
 
 The [runtime lock](third_party/prospero-win/UPSTREAM.json) records the inputs and patch hashes. See the release

@@ -14,7 +14,7 @@
     "title_id": "PPSA99995"
   },
   "fork": {
-    "runtime_version": "0.2.0-ps5pcgl.46",
+    "runtime_version": "0.2.0-ps5pcgl.47",
     "upstream_runtime_version": "0.2.0",
     "capabilities": [
       "return",
@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "930c6f13fef93d933f3b47985a2a324b8a032c8bc1e250227ef1761e6da56375",
-    "eboot_build_id": "e3b4b1ee47b3ba12dd902d113f5c2eb9b7ed75b4",
+    "eboot_sha256": "e765687ee4f46d832e83caae28765e937267786a0418ebd8907493d73a38ea6b",
+    "eboot_build_id": "e9b46439a96c85fa4e6ec0c5511ec8c6f19dafd8",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1201,6 +1201,24 @@
         "sha256": "bf8521855e6872a9a3e79b563884f9b2c0fba4526eb710e54324e921e4713553",
         "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: default DEATHLOOP to a 6 GiB DXGI budget and faster loading",
         "capabilities": []
+      },
+      {
+        "file": "0181-deathloop-direct-headroom.patch",
+        "sha256": "bd7b58e47abb2b2f98c89ae1dbbf41c8ef311bf66b6db0e9dc6c69e4366093b5",
+        "origin": "PS5 PC Game Launcher (sysophelper), scheduling adapted from Leonardo Lobato, Playden leolobato/prospero-win b4f240364 (LGPL-2.1-or-later)",
+        "capabilities": []
+      },
+      {
+        "file": "0182-wine-hide-ps5steam-from-directory-listings.patch",
+        "sha256": "b9f9701806188a7b97adbec516aac6dae5965000826cad5df3622df6784dfaa2",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: wine: hide .ps5steam from PS5 directory queries",
+        "capabilities": []
+      },
+      {
+        "file": "0183-wine-top-spin-4-shared-arena.patch",
+        "sha256": "3608a737774a080a33882adaf835e7c0576e88066a1d5fab263fd73b1ddf8ed0",
+        "origin": "PC5, bornaradusin/PC5 ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b, 0270 / Wine 1129 (GPL-3.0), adapted as Wine 1322",
+        "capabilities": []
       }
     ],
     "not_carried": {
@@ -1263,7 +1281,8 @@
       "0.2.0-ps5pcgl.42",
       "0.2.0-ps5pcgl.43",
       "0.2.0-ps5pcgl.44",
-      "0.2.0-ps5pcgl.45"
+      "0.2.0-ps5pcgl.45",
+      "0.2.0-ps5pcgl.46"
     ],
     "previous": {
       "0.2.0-ps5steam.2": {
@@ -1464,6 +1483,11 @@
         "eboot_sha256": "72a9d0006090318f5264e79b509f39d395aaf496a3f2f1e08351a8f4c4974fb7",
         "eboot_build_id": "1030d32a4e9ec6b0a8d594e76b2b5a9b69eadd02",
         "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd"
+      },
+      "0.2.0-ps5pcgl.46": {
+        "eboot_sha256": "930c6f13fef93d933f3b47985a2a324b8a032c8bc1e250227ef1761e6da56375",
+        "eboot_build_id": "e3b4b1ee47b3ba12dd902d113f5c2eb9b7ed75b4",
+        "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd"
       }
     }
   },
@@ -1528,7 +1552,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f",
+      "zip_sha256": "22afcc3ba355d5408dd9f8021f209c761fe162cc80ab92cfa4fca32498154cf3",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1573,7 +1597,8 @@
         "0.2.0-ps5pcgl.42": "9a97b70c17ca3b1dd94fa8b727c691c914b850389b222ec09ddba06a9be891d5",
         "0.2.0-ps5pcgl.43": "4c9b29c84c0ac2cdc2da751cfe05e7d39567e57e064bd85d10bd2179dbf29225",
         "0.2.0-ps5pcgl.44": "ced54eefdb8edda5508132c686d520fe4a8eae9aaa0b87f977864d627957a801",
-        "0.2.0-ps5pcgl.45": "6724ab25391a78a625b4e8e7b333792a89471c0c9ac153867ae7ee7849bbca47"
+        "0.2.0-ps5pcgl.45": "6724ab25391a78a625b4e8e7b333792a89471c0c9ac153867ae7ee7849bbca47",
+        "0.2.0-ps5pcgl.46": "3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f"
       },
       "previous_retag_reason": "0.2.0-ps5steam.3 changes the title, ntdll.prx, xinput1_3.prx and the PE modules ntdll, xinput1_3 (i386, x86_64) and wow64win (x86_64): everything a host Wine with the new Wine patches 0474-0476 would write differently into the prefix is a builtin PE placeholder (system32/syswow64 ntdll.dll, xinput1_3.dll, wow64win.dll), which Wine's loader replaces with the runtime's own module from win/wine/lib/wine (unix/loader.c load_builtin); wineboot runs none of the changed code (PW_DUALSENSE unset, xinput has no registration, no hardware input from 32-bit code), so the registry and every other file stay; the template files of 0.2.0-ps5steam.1 are kept byte for byte under the new version (D13)",
       "registries": [
@@ -1663,7 +1688,9 @@
       "derivation_0.2.0-ps5pcgl.45": "template-overlay: the files of .44 under the new version; nothing in the prefix template changed",
       "files_0.2.0-ps5pcgl.45": 1934,
       "derivation_0.2.0-ps5pcgl.46": "Same overlay as .45 under .46, private graphics pair outside template",
-      "files_0.2.0-ps5pcgl.46": 1934
+      "files_0.2.0-ps5pcgl.46": 1934,
+      "derivation_0.2.0-ps5pcgl.47": "Base .1 with .47 overlay including DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template",
+      "files_0.2.0-ps5pcgl.47": 1934
     }
   },
   "files_sha256": {
@@ -1724,8 +1751,8 @@
       }
     ],
     "wine_series": {
-      "patches": 320,
-      "sha256": "82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562",
+      "patches": 322,
+      "sha256": "f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97",
       "added": [
         "0603 (upstream #688)",
         "0474, 0475, 0476 (PC5 0004)",
@@ -1790,7 +1817,8 @@
         "1307 (the fork's 0164: Dr0-Dr7 for games with Steam CEG, only with PW_DEBUG_REGS=1; ported from leolobato/prospero-win 1034 and 1059)",
         "1308-1312 (fork 0167-0169: SUD trials, syscall statistics and Steam helper gate)",
         "1313-1317 (fork 0171-0175: open_process, NT QPC, write watch and native statistics)",
-        "1318-1320 (fork 0176, 0177, 0179: bounded NT QPC sampling, untimed shared-word spins, refused system calls)"
+        "1318-1320 (fork 0176, 0177, 0179: bounded NT QPC sampling, untimed shared-word spins, refused system calls)",
+        "1321-1322 (fork 0182-0183: PS5 directory listings and Top Spin 4 shared arena)"
       ],
       "previous": {
         "0.2.0-ps5steam.2": {
@@ -1953,6 +1981,10 @@
         "0.2.0-ps5pcgl.45": {
           "patches": 307,
           "sha256": "d1823696de8ac5038047a38c5901a8e20d1599dc2868fed7891c88dcb897fecc"
+        },
+        "0.2.0-ps5pcgl.46": {
+          "patches": 320,
+          "sha256": "82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562"
         }
       },
       "control_patches": 88,
@@ -2134,7 +2166,7 @@
       "i386-windows/resampledmo.dll"
     ],
     "modules_sha256": {
-      "x86_64-unix/ntdll.prx": "13eaba9f68a37618da73e7e1cb24e64c82ac385fb2005850255dab05d3701f3c",
+      "x86_64-unix/ntdll.prx": "5e7005a5d552d7731744f58e3317a9931fb6e3fbfcb9c2d39b042ae68c14bafa",
       "x86_64-unix/xinput1_3.prx": "35010027815139bb48ad39e88a0e3e02219e3a86aea69dc858eac8d05eade62f",
       "x86_64-windows/ntdll.dll": "3494d78e0f55989924e7a8c13d26a2695f7cde3562615f7dc2445845c8112d16",
       "x86_64-windows/xinput1_3.dll": "0ade7e67a2fe5905bcf5de8b89fbd1e2547188ab3234b0614fbc589abed624ef",
@@ -2170,7 +2202,7 @@
       "i386-windows/xaudio2_9.dll": "0af9205d21860250e89b15005b915b36603454b43d9b7e3ceb28fbbad954d0bc",
       "x86_64-windows/mciavi32.dll": "ea6ad534579bbe4eb4366e9d8af948e1ee15a6eb2538322610e9d464502a76d8",
       "i386-windows/mciavi32.dll": "0fc45cc3283c34acc617e76aae13268874ff179a048853c97efeb866a959a702",
-      "x86_64-unix/wineserver.prx": "272828e997a5737b8622d8cc057e01d42da59ebfda137836b0d3d175d79d868b",
+      "x86_64-unix/wineserver.prx": "61eb01b0432477fc7cf038fd058bd179c3dbe3326aa22337ce601e55d0749fee",
       "x86_64-windows/kernelbase.dll": "4f0768c3684e3171a662ac28587b325955c56ef3c3a4d925864464eb09548649",
       "i386-windows/kernelbase.dll": "57a4dd8d71cba85e7ccce82b04f7fe073d91797f489b2095ea4336a2acff2312",
       "x86_64-windows/d3d9.dll": "f957d5e00c9d7e4c40a2c79e4b5c23eb260074703f2847cee95429b08cc6e467",
@@ -2291,12 +2323,12 @@
       "x86_64-windows/amstream.dll": "caeda452d0d5f6449558d4b454c7206315c5725fd095c62f34e4ac1056d204cd",
       "x86_64-windows/qasf.dll": "0dea2c0efeaaca1fcc31eecaa1b7d238657b705e61302ad41a2427a924ed6762",
       "x86_64-windows/mfmediaengine.dll": "3189679d1f3ea63d5a7ea2d9605087ac2113852d03f8bcd85096ea1a57070621",
-      "x86_64-unix/ntdll.prx.elf": "ea6e9adc280cef66dfa3c6ed9d66257dd40a23f1e00ba2389e05efe6f756154f",
+      "x86_64-unix/ntdll.prx.elf": "07ed39e41261cdf90b5dfc6a0394fe5d959cea502c0935ec6b04c1d85fc362d8",
       "x86_64-windows/resampledmo.dll": "ca3e454ceea05736eb3427fb890088761893367b20504a698678b7b3c5b5ef76",
       "i386-windows/resampledmo.dll": "bcbbe2a513e894087cb3cf698c600692e98373b764c2562ce90471aa0d2a7628"
     },
     "modules_size": {
-      "x86_64-unix/ntdll.prx": 961138,
+      "x86_64-unix/ntdll.prx": 972066,
       "x86_64-unix/xinput1_3.prx": 11430,
       "x86_64-windows/ntdll.dll": 4804552,
       "x86_64-windows/xinput1_3.dll": 655570,
@@ -2332,7 +2364,7 @@
       "i386-windows/xaudio2_9.dll": 1585813,
       "x86_64-windows/mciavi32.dll": 413627,
       "i386-windows/mciavi32.dll": 352689,
-      "x86_64-unix/wineserver.prx": 807691,
+      "x86_64-unix/wineserver.prx": 808763,
       "x86_64-windows/kernelbase.dll": 6088408,
       "i386-windows/kernelbase.dll": 4958448,
       "x86_64-windows/d3d9.dll": 2085847,
@@ -2453,7 +2485,7 @@
       "x86_64-windows/amstream.dll": 1386019,
       "x86_64-windows/qasf.dll": 1390699,
       "x86_64-windows/mfmediaengine.dll": 1314895,
-      "x86_64-unix/ntdll.prx.elf": 1070684,
+      "x86_64-unix/ntdll.prx.elf": 1087788,
       "x86_64-windows/resampledmo.dll": 2672013,
       "i386-windows/resampledmo.dll": 2230314
     },
@@ -2734,6 +2766,11 @@
         "date": "2026-12-29",
         "changed_vs_0.2.0-ps5pcgl.45": "0167-0180, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025",
         "wine_series": "320 patches, 82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562"
+      },
+      "runtime_0.2.0-ps5pcgl.47": {
+        "date": "2026-12-29",
+        "changed_vs_0.2.0-ps5pcgl.46": "0181-0183, Wine 1321-1322, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001",
+        "wine_series": "322 patches, f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97"
       }
     },
     "previous_modules_sha256": {
@@ -3692,6 +3729,11 @@
         "x86_64-unix/ntdll.prx": "10c2b5ebc4146f8e4daba235e829ec084509105586dce509523f4277e1a35d4a",
         "x86_64-unix/ntdll.prx.elf": "1a18c11a97a4509bd696a1eee37fd0d91fa9cd6cbca3828546a3ab1eb0bc6f98",
         "x86_64-unix/wineserver.prx": "eb74c9b62f744f88ee965b30c2a34158f72bc2b9905c6b813853b603d4472ccc"
+      },
+      "0.2.0-ps5pcgl.46": {
+        "x86_64-unix/ntdll.prx": "13eaba9f68a37618da73e7e1cb24e64c82ac385fb2005850255dab05d3701f3c",
+        "x86_64-unix/ntdll.prx.elf": "ea6e9adc280cef66dfa3c6ed9d66257dd40a23f1e00ba2389e05efe6f756154f",
+        "x86_64-unix/wineserver.prx": "272828e997a5737b8622d8cc057e01d42da59ebfda137836b0d3d175d79d868b"
       }
     },
     "not_shipped_changed": {
@@ -3863,6 +3905,13 @@
           "patches": 16
         }
       }
+    },
+    "previous_modules_size": {
+      "0.2.0-ps5pcgl.46": {
+        "x86_64-unix/ntdll.prx": 961138,
+        "x86_64-unix/ntdll.prx.elf": 1070684,
+        "x86_64-unix/wineserver.prx": 807691
+      }
     }
   },
   "components": {
@@ -4033,7 +4082,7 @@
     },
     "dxvk": {
       "version": "2.6.2-prospero3",
-      "build": "2.6.2-prospero3-ps5steam.2",
+      "build": "2.6.2-prospero3-ps5pcgl.3",
       "repository": "https://github.com/mpereiraesaa/dxvk.git",
       "commit": "4228f2e06b410df7ea3f552f07c2fd7c9d368df6",
       "license": "Zlib",
@@ -4072,21 +4121,26 @@
           "file": "dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch",
           "sha256": "a379849363a96785c09b1eeeec6299370552e98c26bc0475664d3b37487c46ea",
           "origin": "leolobato/dxvk 7337645df57b4d0543459a52a146c922c1a53e7b (v2.6.2-fence-fix.1; doitsujin/dxvk#6028), adapted (Zlib)"
+        },
+        {
+          "file": "dxvk/0008-deathloop-dxgi-samples.patch",
+          "sha256": "ae52c8278b9cbb9eae587fc0c8f190ed13b158d9f28f57d2b95a4d00c878ad92",
+          "origin": "PS5 PC Game Launcher (sysophelper), Zlib"
         }
       ],
-      "built_by": "scripts/runtime04_pe.py dxvk-build: MinGW GCC 13.2 posix, meson 1.3.2, glslang 15.1.0; two builds byte for byte the same; source v2.6.2-prospero3-7-ge4aa89ba (0001-0007)",
-      "from": "dlls/dxvk-2.6.2-prospero3-ps5steam.2",
+      "built_by": "scripts/runtime04_pe.py dxvk-build --jobs 3 (0001-0008, x64 and x86)",
+      "from": "dlls/dxvk-2.6.2-prospero3-ps5pcgl.3",
       "dlls": {
         "x64/d3d10core.dll": "7e0d9a9e433a81974f134a753fb8e51ee1e055d536239665635281309abd0eca",
-        "x64/d3d11.dll": "a73f41365c34efe20d41153f109618cbfee2fc701221dfd4e91f297d8458622e",
+        "x64/d3d11.dll": "8d03315d13ccffabe54ade74bd2eba78da9cd8aa1bcadf6d426e85ab3c767552",
         "x64/d3d8.dll": "47099ada7e15c27c35c4d15747026f13733854b64afd4cdc5488922f06be8b75",
-        "x64/d3d9.dll": "35532b2e81a16fb0c3e272d8ca546d60b52a897d93eb9ec71eb45bc198623bad",
-        "x64/dxgi.dll": "af8838ef41d7dc1dc1c9d9dab38d88af527eb9855cf5dfc28f89a76f5b918c43",
+        "x64/d3d9.dll": "ccefe648b6c86ea791067979b840dbad61978bfd32f21f694b0da973e57812dd",
+        "x64/dxgi.dll": "12689101c0b30fdcedacfde1177bd199edeffde9bbcb312c3f6d3499aed2faa6",
         "x86/d3d10core.dll": "4093d8d2bce3c5ce0d1600bbaa7e2082a35d2b8527038e30af1657fd0a9b73c3",
-        "x86/d3d11.dll": "6009a92ef33a0bc7b192f793a6961019514f08495fff0e50f8eb25b50c7bc2db",
+        "x86/d3d11.dll": "97a6aa9cf5974cbaae8eccf3b1248f004ae8e81b30b2e3f112b23eb8f0db1d46",
         "x86/d3d8.dll": "ae082f1d137be4e668d2dd7c3cb5c64ffad76354fdc62fc1eef2a4a7516fdcfc",
-        "x86/d3d9.dll": "1e5fe37912dbe7dfe4a7a3fade3f7e5431545226c6c9d2b3d2b9602434832ba5",
-        "x86/dxgi.dll": "90e81fac42ffee700470a2d6248f1468e1df2c4187d1bb4d06226f2f339cd2ff"
+        "x86/d3d9.dll": "b77208dd8edc363769c4b88af54168bbfc4ce77908fafa39850c02fa6f196206",
+        "x86/dxgi.dll": "5faa6bbfced16afbb647d6d3b183f11f04e760bac28a049877555be97abfb655"
       },
       "licenses": {
         "dxvk-LICENSE": "a5cb1a6ded7d2d7e92d550ba28edd21be2d1d4044662b399887351023e30ce64"
@@ -4095,7 +4149,7 @@
         "x64": "drive_c/windows/system32",
         "x86": "drive_c/windows/syswow64"
       },
-      "note": "replaces the template's DXVK 2.6.2-prospero2 (build.dxvk, installed by the template build) file for file; d3d9/d3d11/dxgi shared textures, video memory budget (dxgi.maxDeviceMemory), window message filter (PC5 0001-0006); 2.6.2-prospero3-ps5steam.2 (0.2.0-ps5steam.21): + 0007 (leolobato/dxvk, doitsujin/dxvk#6028): a shared ID3D11Fence whose semaphore cannot be exported (no VK_KHR_external_semaphore_win32) drops its shared type, CreateSharedHandle returns E_INVALIDARG and OpenSharedFence gives a plain fence instead of calling the NULL Win32 semaphore entry points (Metro 2033 Redux, Metro: Last Light Redux); d3d9/d3d11/dxgi rebuilt, d3d8/d3d10core unchanged",
+      "note": "replaces the template's DXVK 2.6.2-prospero2 (build.dxvk, installed by the template build) file for file; d3d9/d3d11/dxgi shared textures, video memory budget (dxgi.maxDeviceMemory), window message filter (PC5 0001-0006); 2.6.2-prospero3-ps5steam.2 (0.2.0-ps5steam.21): + 0007 (leolobato/dxvk, doitsujin/dxvk#6028): a shared ID3D11Fence whose semaphore cannot be exported (no VK_KHR_external_semaphore_win32) drops its shared type, CreateSharedHandle returns E_INVALIDARG and OpenSharedFence gives a plain fence instead of calling the NULL Win32 semaphore entry points (Metro 2033 Redux, Metro: Last Light Redux); d3d9/d3d11/dxgi rebuilt, d3d8/d3d10core unchanged. 0008 gates DEATHLOOP sampling and the two optional local limits on driver and executable.",
       "files_in_repo": [
         {
           "path": "third_party/prospero-win/patches/dxvk/0001-d3d9-d3d11-Share-textures-within-the-process-without.patch",
@@ -4131,9 +4185,120 @@
           "path": "third_party/prospero-win/patches/dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch",
           "sha256": "a379849363a96785c09b1eeeec6299370552e98c26bc0475664d3b37487c46ea",
           "to": "ps5steam-source/dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch"
+        },
+        {
+          "path": "third_party/prospero-win/patches/dxvk/0008-deathloop-dxgi-samples.patch",
+          "sha256": "ae52c8278b9cbb9eae587fc0c8f190ed13b158d9f28f57d2b95a4d00c878ad92",
+          "to": "ps5steam-source/dxvk/0008-deathloop-dxgi-samples.patch"
         }
       ],
-      "capabilities": []
+      "capabilities": [],
+      "previous": {
+        "0.2.0-ps5pcgl.46": {
+          "version": "2.6.2-prospero3",
+          "build": "2.6.2-prospero3-ps5steam.2",
+          "repository": "https://github.com/mpereiraesaa/dxvk.git",
+          "commit": "4228f2e06b410df7ea3f552f07c2fd7c9d368df6",
+          "license": "Zlib",
+          "patches": [
+            {
+              "file": "dxvk/0001-d3d9-d3d11-Share-textures-within-the-process-without.patch",
+              "sha256": "4d20958112ac2cc0c03351269744da626eda9d7b410ef21a610d44b0818aca0f",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0002-d3d11-Log-the-textures-shared-within-the-process.patch",
+              "sha256": "e2bd8096241672a000bc476aaae63135a8b7005cc152c1e1ca208ca6ad0c8a00",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0003-d3d9-A-shared-render-target-surface-can-be-sampled.patch",
+              "sha256": "a7f128faa98702d067eb9e136812dd39ac5d3fa67441fc34651b7e4d8eb5a423",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0004-d3d9-A-window-message-filter-skips-a-window-that-was.patch",
+              "sha256": "6a95debfa3b944503800b0c7f3e594ee69aa501fe70b561a099fcbe2aee85aa1",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0005-dxgi-The-video-memory-budget-follows-dxgi.maxDeviceM.patch",
+              "sha256": "215fb257159a9e0b1e2d10e03e4a35e237ca88216e44580042b4578d1e8450a1",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0006-d3d11-A-video-device-s-shared-textures-within-the-pr.patch",
+              "sha256": "440f04140edf77d4968a2095cab2d491f0f4938b74f93b30caeb5862abb4c901",
+              "origin": "bornaradusin/PC5 patches/dxvk (Zlib)"
+            },
+            {
+              "file": "dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch",
+              "sha256": "a379849363a96785c09b1eeeec6299370552e98c26bc0475664d3b37487c46ea",
+              "origin": "leolobato/dxvk 7337645df57b4d0543459a52a146c922c1a53e7b (v2.6.2-fence-fix.1; doitsujin/dxvk#6028), adapted (Zlib)"
+            }
+          ],
+          "built_by": "scripts/runtime04_pe.py dxvk-build: MinGW GCC 13.2 posix, meson 1.3.2, glslang 15.1.0; two builds byte for byte the same; source v2.6.2-prospero3-7-ge4aa89ba (0001-0007)",
+          "from": "dlls/dxvk-2.6.2-prospero3-ps5steam.2",
+          "dlls": {
+            "x64/d3d10core.dll": "7e0d9a9e433a81974f134a753fb8e51ee1e055d536239665635281309abd0eca",
+            "x64/d3d11.dll": "a73f41365c34efe20d41153f109618cbfee2fc701221dfd4e91f297d8458622e",
+            "x64/d3d8.dll": "47099ada7e15c27c35c4d15747026f13733854b64afd4cdc5488922f06be8b75",
+            "x64/d3d9.dll": "35532b2e81a16fb0c3e272d8ca546d60b52a897d93eb9ec71eb45bc198623bad",
+            "x64/dxgi.dll": "af8838ef41d7dc1dc1c9d9dab38d88af527eb9855cf5dfc28f89a76f5b918c43",
+            "x86/d3d10core.dll": "4093d8d2bce3c5ce0d1600bbaa7e2082a35d2b8527038e30af1657fd0a9b73c3",
+            "x86/d3d11.dll": "6009a92ef33a0bc7b192f793a6961019514f08495fff0e50f8eb25b50c7bc2db",
+            "x86/d3d8.dll": "ae082f1d137be4e668d2dd7c3cb5c64ffad76354fdc62fc1eef2a4a7516fdcfc",
+            "x86/d3d9.dll": "1e5fe37912dbe7dfe4a7a3fade3f7e5431545226c6c9d2b3d2b9602434832ba5",
+            "x86/dxgi.dll": "90e81fac42ffee700470a2d6248f1468e1df2c4187d1bb4d06226f2f339cd2ff"
+          },
+          "licenses": {
+            "dxvk-LICENSE": "a5cb1a6ded7d2d7e92d550ba28edd21be2d1d4044662b399887351023e30ce64"
+          },
+          "template": {
+            "x64": "drive_c/windows/system32",
+            "x86": "drive_c/windows/syswow64"
+          },
+          "note": "replaces the template's DXVK 2.6.2-prospero2 (build.dxvk, installed by the template build) file for file; d3d9/d3d11/dxgi shared textures, video memory budget (dxgi.maxDeviceMemory), window message filter (PC5 0001-0006); 2.6.2-prospero3-ps5steam.2 (0.2.0-ps5steam.21): + 0007 (leolobato/dxvk, doitsujin/dxvk#6028): a shared ID3D11Fence whose semaphore cannot be exported (no VK_KHR_external_semaphore_win32) drops its shared type, CreateSharedHandle returns E_INVALIDARG and OpenSharedFence gives a plain fence instead of calling the NULL Win32 semaphore entry points (Metro 2033 Redux, Metro: Last Light Redux); d3d9/d3d11/dxgi rebuilt, d3d8/d3d10core unchanged",
+          "files_in_repo": [
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0001-d3d9-d3d11-Share-textures-within-the-process-without.patch",
+              "sha256": "4d20958112ac2cc0c03351269744da626eda9d7b410ef21a610d44b0818aca0f",
+              "to": "ps5steam-source/dxvk/0001-d3d9-d3d11-Share-textures-within-the-process-without.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0002-d3d11-Log-the-textures-shared-within-the-process.patch",
+              "sha256": "e2bd8096241672a000bc476aaae63135a8b7005cc152c1e1ca208ca6ad0c8a00",
+              "to": "ps5steam-source/dxvk/0002-d3d11-Log-the-textures-shared-within-the-process.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0003-d3d9-A-shared-render-target-surface-can-be-sampled.patch",
+              "sha256": "a7f128faa98702d067eb9e136812dd39ac5d3fa67441fc34651b7e4d8eb5a423",
+              "to": "ps5steam-source/dxvk/0003-d3d9-A-shared-render-target-surface-can-be-sampled.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0004-d3d9-A-window-message-filter-skips-a-window-that-was.patch",
+              "sha256": "6a95debfa3b944503800b0c7f3e594ee69aa501fe70b561a099fcbe2aee85aa1",
+              "to": "ps5steam-source/dxvk/0004-d3d9-A-window-message-filter-skips-a-window-that-was.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0005-dxgi-The-video-memory-budget-follows-dxgi.maxDeviceM.patch",
+              "sha256": "215fb257159a9e0b1e2d10e03e4a35e237ca88216e44580042b4578d1e8450a1",
+              "to": "ps5steam-source/dxvk/0005-dxgi-The-video-memory-budget-follows-dxgi.maxDeviceM.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0006-d3d11-A-video-device-s-shared-textures-within-the-pr.patch",
+              "sha256": "440f04140edf77d4968a2095cab2d491f0f4938b74f93b30caeb5862abb4c901",
+              "to": "ps5steam-source/dxvk/0006-d3d11-A-video-device-s-shared-textures-within-the-pr.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch",
+              "sha256": "a379849363a96785c09b1eeeec6299370552e98c26bc0475664d3b37487c46ea",
+              "to": "ps5steam-source/dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch"
+            }
+          ],
+          "capabilities": []
+        }
+      }
     },
     "dxvk3": {
       "version": "3.1.1",
@@ -4622,10 +4787,10 @@
     },
     "deathloop": {
       "version": "VKD3D-Proton 3.0.1, RADV of wine_ps5.radv",
-      "build": "ps5pcgl.4",
-      "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT)",
-      "built_by": "docker/runtime/deathloop/round4.sh",
-      "from": "dlls/deathloop-round4",
+      "build": "ps5pcgl.5",
+      "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT), dlmalloc 2.8.6 (MIT-0)",
+      "built_by": "docker/runtime/deathloop/build47.sh",
+      "from": "dlls/deathloop-47",
       "patches": [
         {
           "file": "deathloop/vkd3d-0003-deathloop-tier2.patch",
@@ -4671,6 +4836,21 @@
           "file": "deathloop/radv-0025-queue-stats.patch",
           "sha256": "62379f2a676a383312665922242b99f86b283b499ab989fb8694321b02da9497",
           "origin": "PS5 PC Game Launcher (sysophelper)"
+        },
+        {
+          "file": "deathloop/vkd3d-0008-trim-idle-scratch.patch",
+          "sha256": "3c010784f02757d00e2ee945db4287ee9e9a7433d2c54b87537ef9310c466767",
+          "origin": "sysophelper, LGPL-2.1-or-later, after observations by Leonardo Lobato, Playden PS5_Mesa b691dcd3d and ee4ab404 (MIT)"
+        },
+        {
+          "file": "deathloop/radv-0026-physical-and-sparse-accounting.patch",
+          "sha256": "bf3d4adb9c3671b07ac66ce4411183c16e0b2c9029f2831f1139a3e03568d03d",
+          "origin": "sysophelper, MIT, uses the Playden PS5_Mesa e9b8b93 maps adapted in 0023 (Leonardo Lobato)"
+        },
+        {
+          "file": "deathloop/heap-0001-mspace.patch",
+          "sha256": "0d2f008743490308c9693e3f604073de15f1be61f43e868c824737d053ff7b85",
+          "origin": "sysophelper, Doug Lea dlmalloc 2.8.6 (MIT-0), private PS5_PayloadSDK mspace.o"
         }
       ],
       "files_in_repo": [
@@ -4720,30 +4900,180 @@
           "to": "ps5steam-source/deathloop/radv-0025-queue-stats.patch"
         },
         {
-          "path": "docker/runtime/deathloop/build.sh",
-          "sha256": "29d8d0018f98a8491e8fe9204207ed5156e941d5304709a08f71b6103e2e0621",
-          "to": "ps5steam-source/deathloop/build.sh"
+          "path": "third_party/prospero-win/patches/deathloop/vkd3d-0008-trim-idle-scratch.patch",
+          "sha256": "3c010784f02757d00e2ee945db4287ee9e9a7433d2c54b87537ef9310c466767",
+          "to": "ps5steam-source/deathloop/vkd3d-0008-trim-idle-scratch.patch"
         },
         {
-          "path": "docker/runtime/deathloop/core.sh",
-          "sha256": "1ebf43babe5e92ca58392cd88d11e46ab5f6f628da7525b07e0025a130fe3144",
-          "to": "ps5steam-source/deathloop/core.sh"
+          "path": "third_party/prospero-win/patches/deathloop/radv-0026-physical-and-sparse-accounting.patch",
+          "sha256": "bf3d4adb9c3671b07ac66ce4411183c16e0b2c9029f2831f1139a3e03568d03d",
+          "to": "ps5steam-source/deathloop/radv-0026-physical-and-sparse-accounting.patch"
         },
         {
-          "path": "docker/runtime/deathloop/round4.sh",
-          "sha256": "efc98a224df4cf424bd0a86d86461e20f2b5fc54d242a35db58983c1a253ed8a",
-          "to": "ps5steam-source/deathloop/round4.sh"
+          "path": "third_party/prospero-win/patches/deathloop/heap-0001-mspace.patch",
+          "sha256": "0d2f008743490308c9693e3f604073de15f1be61f43e868c824737d053ff7b85",
+          "to": "ps5steam-source/deathloop/heap-0001-mspace.patch"
+        },
+        {
+          "path": "docker/runtime/deathloop/build47.sh",
+          "sha256": "3d119294f18a10c574826ab1d509a4311c4ec40f3b14b92a52008cbb62cd447a",
+          "to": "ps5steam-source/deathloop/build47.sh"
+        },
+        {
+          "path": "docker/runtime/deathloop/core47.sh",
+          "sha256": "ea88ca3f624a8a5cf8209570f42fc7ee01b2bb3288bcdc4d8ab1b2f30c3f8d58",
+          "to": "ps5steam-source/deathloop/core47.sh"
+        },
+        {
+          "path": "docker/runtime/deathloop/NOTICE.txt",
+          "sha256": "62418bb5ddf987bb6d05562339c79ba0304e7dc45616eafdb4a9cc050abd1b9f",
+          "to": "ps5steam-source/deathloop/NOTICE.txt"
         }
       ],
       "files": {
         "d3d12core.dll": {
-          "sha256": "5a9da13f9a4f4beb3a8f55f049364d884d3c90b7ba0a2fc2f329f9a6b99b1846",
+          "sha256": "b4db603bdb4b05fdb9e2249c20cded40e34e50dc0a357753713cf8b997aa5953",
           "to": "deathloop/d3d12core.dll"
         },
         "libvulkan-deathloop.prx": {
-          "sha256": "c717e1cd599a12fd58e77bf7195c960f89c6bba46531320fce581cf276850248",
+          "sha256": "d0d5d6ed38ed1d6e8b8378a66be00392c1366628dcbdbe0391fed1a23dd4e707",
           "to": "win/wine/lib/wine/x86_64-unix/libvulkan-deathloop.prx"
         }
+      },
+      "previous": {
+        "0.2.0-ps5pcgl.46": {
+          "version": "VKD3D-Proton 3.0.1, RADV of wine_ps5.radv",
+          "build": "ps5pcgl.4",
+          "license": "LGPL-2.1-or-later (d3d12core.dll), GPL-3.0-or-later (driver, Mesa itself MIT)",
+          "built_by": "docker/runtime/deathloop/round4.sh",
+          "from": "dlls/deathloop-round4",
+          "patches": [
+            {
+              "file": "deathloop/vkd3d-0003-deathloop-tier2.patch",
+              "sha256": "3f0d46bfd66e3ebcff312b39443610db2aff969d76d0b2da8ec7087af96f40fc",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/vkd3d-0004-caller-acquire.patch",
+              "sha256": "3070ba8d5592f438e06dd01b177058e99f194732cb39f1ed843474ea417163d3",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/vkd3d-0005-poll-fresh-fences.patch",
+              "sha256": "d28cf7195912be787de1106e00964a5ba2762d5344f7f7c0f70f3e10a1de0522",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/vkd3d-0006-fence-stats.patch",
+              "sha256": "22fb52a2973977c5158bbd454329ef8714060bd3535b55d236afc60b1c838a5f",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/vkd3d-0007-loading-present.patch",
+              "sha256": "a3dd70fc0c2d31196bca9b0e7d29d453aa54b2e0866cf689a3fcfded18c74795",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/radv-0022-count-visible-once.patch",
+              "sha256": "84df37f3a1f2474dfda7ede66560f196f26d4b21122b5ab1b3bf7ba49112501d",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/radv-0023-reclaim-idle-sparse-pieces.patch",
+              "sha256": "cb4050996ebdf32395c4f20192a432aa07553d6a45795cc69bb42a222a50920b",
+              "origin": "leolobato/PS5_Mesa e9b8b93203c171494853d0f98063f09f04ac5e50 (Leonardo Lobato, Playden), Remedy base43 adaptation with counters and neutral diagnostics (MIT)"
+            },
+            {
+              "file": "deathloop/radv-0024-completion-snapshot.patch",
+              "sha256": "f359761d17b95ba9caf08131f37268eb7483301be3afbb2c8d31542621a8a178",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            },
+            {
+              "file": "deathloop/radv-0025-queue-stats.patch",
+              "sha256": "62379f2a676a383312665922242b99f86b283b499ab989fb8694321b02da9497",
+              "origin": "PS5 PC Game Launcher (sysophelper)"
+            }
+          ],
+          "files_in_repo": [
+            {
+              "path": "third_party/prospero-win/patches/deathloop/vkd3d-0003-deathloop-tier2.patch",
+              "sha256": "3f0d46bfd66e3ebcff312b39443610db2aff969d76d0b2da8ec7087af96f40fc",
+              "to": "ps5steam-source/deathloop/vkd3d-0003-deathloop-tier2.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/vkd3d-0004-caller-acquire.patch",
+              "sha256": "3070ba8d5592f438e06dd01b177058e99f194732cb39f1ed843474ea417163d3",
+              "to": "ps5steam-source/deathloop/vkd3d-0004-caller-acquire.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/vkd3d-0005-poll-fresh-fences.patch",
+              "sha256": "d28cf7195912be787de1106e00964a5ba2762d5344f7f7c0f70f3e10a1de0522",
+              "to": "ps5steam-source/deathloop/vkd3d-0005-poll-fresh-fences.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/vkd3d-0006-fence-stats.patch",
+              "sha256": "22fb52a2973977c5158bbd454329ef8714060bd3535b55d236afc60b1c838a5f",
+              "to": "ps5steam-source/deathloop/vkd3d-0006-fence-stats.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/vkd3d-0007-loading-present.patch",
+              "sha256": "a3dd70fc0c2d31196bca9b0e7d29d453aa54b2e0866cf689a3fcfded18c74795",
+              "to": "ps5steam-source/deathloop/vkd3d-0007-loading-present.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/radv-0022-count-visible-once.patch",
+              "sha256": "84df37f3a1f2474dfda7ede66560f196f26d4b21122b5ab1b3bf7ba49112501d",
+              "to": "ps5steam-source/deathloop/radv-0022-count-visible-once.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/radv-0023-reclaim-idle-sparse-pieces.patch",
+              "sha256": "cb4050996ebdf32395c4f20192a432aa07553d6a45795cc69bb42a222a50920b",
+              "to": "ps5steam-source/deathloop/radv-0023-reclaim-idle-sparse-pieces.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/radv-0024-completion-snapshot.patch",
+              "sha256": "f359761d17b95ba9caf08131f37268eb7483301be3afbb2c8d31542621a8a178",
+              "to": "ps5steam-source/deathloop/radv-0024-completion-snapshot.patch"
+            },
+            {
+              "path": "third_party/prospero-win/patches/deathloop/radv-0025-queue-stats.patch",
+              "sha256": "62379f2a676a383312665922242b99f86b283b499ab989fb8694321b02da9497",
+              "to": "ps5steam-source/deathloop/radv-0025-queue-stats.patch"
+            },
+            {
+              "path": "docker/runtime/deathloop/build.sh",
+              "sha256": "29d8d0018f98a8491e8fe9204207ed5156e941d5304709a08f71b6103e2e0621",
+              "to": "ps5steam-source/deathloop/build.sh"
+            },
+            {
+              "path": "docker/runtime/deathloop/core.sh",
+              "sha256": "1ebf43babe5e92ca58392cd88d11e46ab5f6f628da7525b07e0025a130fe3144",
+              "to": "ps5steam-source/deathloop/core.sh"
+            },
+            {
+              "path": "docker/runtime/deathloop/round4.sh",
+              "sha256": "efc98a224df4cf424bd0a86d86461e20f2b5fc54d242a35db58983c1a253ed8a",
+              "to": "ps5steam-source/deathloop/round4.sh"
+            }
+          ],
+          "files": {
+            "d3d12core.dll": {
+              "sha256": "5a9da13f9a4f4beb3a8f55f049364d884d3c90b7ba0a2fc2f329f9a6b99b1846",
+              "to": "deathloop/d3d12core.dll"
+            },
+            "libvulkan-deathloop.prx": {
+              "sha256": "c717e1cd599a12fd58e77bf7195c960f89c6bba46531320fce581cf276850248",
+              "to": "win/wine/lib/wine/x86_64-unix/libvulkan-deathloop.prx"
+            }
+          }
+        }
+      },
+      "heap_source": {
+        "repository": "https://github.com/mihawk-99/PS5_PayloadSDK",
+        "revision": "611893fc25ef3e138f5bc2c90d829d8b58174cd2",
+        "archive": ".toolchain/radv/1ba9874f4786/sources/PS5_PayloadSDK-611893fc25ef3e138f5bc2c90d829d8b58174cd2.tar.gz",
+        "sha256": "3b9dc1eade09e07180c7ae87cf2f5b6480f38fbd15e0196ba0bdc485154adaad",
+        "license": "Doug Lea dlmalloc 2.8.6 (MIT-0), Mihawk mspace.c (GPL-3.0-or-later)"
       }
     }
   }

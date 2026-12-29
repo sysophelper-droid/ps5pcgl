@@ -87,6 +87,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -253,6 +254,10 @@ def verify_tree(downloads: Path = DOWNLOADS, *, need_downloads: bool = True) -> 
         if not rm.version_ok(version):
             problems.append(f"runtime version {version!r} is not a console version string")
     if need_downloads:
+        if sdk := components.get("deathloop", {}).get("heap_source"):
+            archive = ROOT / sdk["archive"]
+            if archive.is_symlink() or not archive.is_file() or rm.sha256_file(archive) != sdk["sha256"]:
+                problems.append(f"{archive}: missing or changed SDK sources (scripts/radv_build.py build)")
         for name, _url, digest in downloads_list(pw, gbe):
             path = downloads / name
             if not path.is_file():
@@ -355,13 +360,21 @@ def title_env(pw: dict) -> list[str]:
     return [part for key, value in env.items() for part in ("-e", f"{key}={value}")]
 
 
+def build_image(recipe: str, image: str) -> list[str]:
+    """Air-gapped rebuilds require the existing images and populated source volumes."""
+    if os.environ.get("PS5PCGL_RUNTIME_OFFLINE") == "1":
+        return ["--pull=never", "--network=none", "-e", "GIT_ALLOW_PROTOCOL=file"]
+    docker("build", "--platform", native_platform(), "-f", str(DOCKER_DIR / recipe), "-t", image,
+           str(DOCKER_DIR), check=True)
+    return []
+
+
 def run_title_container(mode: str, pw: dict) -> None:
     platform = native_platform()
-    docker("build", "--platform", platform, "-f", str(DOCKER_DIR / "Dockerfile.title"), "-t", TITLE_IMAGE,
-           str(DOCKER_DIR), check=True)
+    options = build_image("Dockerfile.title", TITLE_IMAGE)
     out = OUT / "title-build"
     out.mkdir(parents=True, exist_ok=True)
-    docker("run", "--rm", "--platform", platform, "-v", f"{TITLE_VOLUME}:/work",
+    docker("run", "--rm", *options, "--platform", platform, "-v", f"{TITLE_VOLUME}:/work",
            "-v", f"{DOCKER_DIR}:/scripts:ro", "-v", f"{DOWNLOADS}:/downloads:ro",
            "-v", f"{PATCH_DIR}:/patches:ro", "-v", f"{out}:/out", *title_env(pw),
            TITLE_IMAGE, "bash", "/scripts/build-title.sh", mode, check=True)
@@ -495,8 +508,7 @@ def clang_rt_builtins() -> Path:
 
 def run_wine_ps5_container(variant: str, pw: dict, jobs: int) -> None:
     platform = native_platform()
-    docker("build", "--platform", platform, "-f", str(DOCKER_DIR / "Dockerfile.wineps5"), "-t", WINEPS5_IMAGE,
-           str(DOCKER_DIR), check=True)
+    options = build_image("Dockerfile.wineps5", WINEPS5_IMAGE)
     out = OUT / "wine-ps5"
     out.mkdir(parents=True, exist_ok=True)
     name = wine_ps5_container(variant)
@@ -512,7 +524,7 @@ def run_wine_ps5_container(variant: str, pw: dict, jobs: int) -> None:
     radv = pw["wine_ps5"].get("radv") if variant == "patched" else None
     radv_args = ["-v", f"{radv['volume']}:/radv:ro", "-e", "PROSPERO_RADV=/radv/PS5_Vulkan",
                  "-v", f"{clang_rt_builtins()}:/usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.builtins-x86_64.a:ro"] if radv else []
-    docker("run", "--name", name, "--platform", platform, "-v", f"{WINEPS5_DEPS_VOLUME}:/work", *radv_args,
+    docker("run", "--name", name, *options, "--platform", platform, "-v", f"{WINEPS5_DEPS_VOLUME}:/work", *radv_args,
            "-v", f"{name}:{parent}", "-v", f"{DOCKER_DIR}:/scripts:ro", "-v", f"{DOWNLOADS}:/downloads:ro",
            "-v", f"{UPSTREAM_PATCH_DIR}:/upstream-patches:ro", "-v", f"{PATCH_DIR}:/patches:ro",
            "-v", f"{out}:/out", *wine_ps5_env(pw, jobs),
@@ -1292,21 +1304,33 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
         notes.append(f"DXVK {dxvk3['version']} ({dxvk3['repository']} {dxvk3['commit']}, {dxvk3['license']}) with\n"
                      f"dxvk3/0001-{len(dxvk3['patches']):04d}: {dxvk3['to']}/, for the games whose profile asks for it;")
     if (beam := comps.get("beamng_dxvk")):
-        notes.append(f"DXVK {beam['version']} as above with dxvk/0008-0009 of this folder too: {beam['to']}/x64/d3d11.dll, for\n"
+        notes.append(f"DXVK {beam['version']} with dxvk/0001-0007 and the two BeamNG patches 0008-0009: {beam['to']}/x64/d3d11.dll, for\n"
                      f"BeamNG.drive's own prefix (the fork's tools/build_beamng_dxvk.sh);")
     if comps.get("remedy"):
         notes.append("remedy/d3d12core.dll (VKD3D-Proton as above with remedy/vkd3d-0003 too) and libvulkan-remedy.prx (RADV as\n"
                      "libvulkan.prx with remedy/radv-0022 too), for CONTROL Resonant and Alan Wake 2 (remedy/build.sh);")
     if kit := comps.get("deathloop"):
         last = max(p["file"].split("-")[1] for p in kit["patches"] if p["file"].startswith("deathloop/vkd3d-"))
+        radv_last = max(p["file"].split("-")[1] for p in kit["patches"] if p["file"].startswith("deathloop/radv-"))
+        recipe = kit['built_by'] if kit.get('heap_source') else kit['built_by'] + ', driver via deathloop/build.sh'
         notes.append(f"deathloop/d3d12core.dll (VKD3D-Proton with deathloop/vkd3d-0003 through {last}) and libvulkan-deathloop.prx "
-                     "(RADV with deathloop/radv-0022 through 0025, sparse reclaim by Leonardo Lobato, Playden), "
-                     f"for DEATHLOOP only ({kit['built_by']}, driver via deathloop/build.sh);")
+                     f"(RADV with deathloop/radv-0022 through {radv_last}, sparse reclaim by Leonardo Lobato, Playden), "
+                     f"for DEATHLOOP only ({recipe});")
+        if kit.get("heap_source"):
+            notes += deathloop_sources(kit)
     if (zink := comps.get("zink")) and zink.get("patches"):
         # 0.2.0-ps5steam.23: Zink is no longer the unmodified pin (its patches ship as files_in_repo, as DXVK's).
         notes.append(f"Mesa WGL/Zink ({zink['repository']} {zink['commit']}, {zink['license']}) with\n"
                      f"zink/0001-{len(zink['patches']):04d}: opengl32.dll and libgallium_wgl.dll of {zink['to']};")
     return extras, notes
+
+
+def deathloop_sources(kit: dict) -> list[str]:
+    sdk = kit["heap_source"]
+    return [f"Private driver only: {sdk['repository']} {sdk['revision']} platform/src/dlmalloc "
+            f"({sdk['license']}). Source archive SHA-256 {sdk['sha256']}. Apply deathloop/heap-0001 to malloc.c.",
+            "See ps5steam-source/deathloop/NOTICE.txt for Playden, PC5, DXVK and allocator provenance and licences.",
+            *[f"  {item['file']}  sha256 {item['sha256']}  {item['origin']}" for item in kit["patches"]]]
 
 
 # ---- package ------------------------------------------------------------------------
@@ -1985,6 +2009,12 @@ def sources_text(pw: dict, doc: dict, package_sources: str) -> str:
         for name, spec in sorted(components.items()):
             if isinstance(spec, dict) and pinned(spec):
                 lines.append(f"  {name}: {pinned(spec)}")
+        kit = components.get("deathloop", {})
+        if kit.get("heap_source"):
+            lines += ["", *deathloop_sources(kit)]
+            for item in components["dxvk"]["patches"] + pw["fork"]["patches"]:
+                if item["file"].startswith(("dxvk/", "0181-", "0182-", "0183-")):
+                    lines.append(f"  {item['file']}  {item['origin']}")
     lines += ["", "The package's own source notes (pw-<version>/SOURCES.txt):", "", package_sources.rstrip(), ""]
     return "\n".join(lines)
 
@@ -2014,7 +2044,7 @@ def pin_header(info: dict) -> str:
             "#endif\n")
 
 
-SAFE_COMPONENT = __import__("re").compile(r"^[A-Za-z0-9._-]{1,128}$")
+SAFE_COMPONENT = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def safe_component(value, what: str) -> str:
@@ -2278,8 +2308,23 @@ def publish_cmd(args) -> int:
     pw = json.loads(lock.read_text()) if lock.is_file() else {}
     version = args.version or pw.get("fork", {}).get("runtime_version")
     package_dir = Path(args.package) if args.package else OUT / "package" / f"{version}-in-title"
+    if args.sync_private_version:
+        if (args.no_pin or Path(args.pin) != PIN_HEADER or lock != PW_LOCK or Path(args.out) != RELEASE_DIR
+                or version != pw["fork"]["runtime_version"] or not pw["fork"]["eboot_sha256"]
+                or not pw["build"]["template"]["zip_sha256"] or args.template or args.package):
+            raise BuildError("--sync-private-version requires the pinned current release and the default app paths")
+        package = json.loads((package_dir / "package.json").read_text())
+        if package.get("version") != version or package.get("template_version") != version:
+            raise BuildError("the package and template must both match the app's runtime")
+        header = ROOT / "src/runtime_prospero.h"
+        text, count = re.subn(r'^#define PS5PCGL_PRIVATE_RUNTIME_VERSION "[^"]+"$',
+                              f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{version}"', header.read_text(), flags=re.M)
+        if count != 1:
+            raise BuildError(f"expected exactly one private version in {header}")
     info = publish_release(package_dir, Path(args.out), pw, None if args.no_pin else Path(args.pin),
                            Path(args.template) if args.template else None)
+    if args.sync_private_version and text != header.read_text():
+        rm.write_text_atomic(header, text)
     say(f"release {info['tag']}: {info['zip']} {info['zip_size']} B sha256 {info['zip_sha256']} "
         f"({info['entries']} entries, manifest {info['manifest_sha256']}); pw.bin {info['pw_bin_sha256']}; "
         f"{info['template_zip']} {info['template_zip_size']} B sha256 {info['template_zip_sha256']} "
@@ -2352,6 +2397,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--package", help="package folder (default .toolchain/runtime/package/<version>-in-title)")
     p.add_argument("--out", default=str(RELEASE_DIR), help="release root (default dist/release)")
     p.add_argument("--pin", default=str(PIN_HEADER), help="pin header for the app (default src/runtime_pin_data.h)")
+    p.add_argument("--sync-private-version", action="store_true", help="also select this runtime in src/runtime_prospero.h")
     p.add_argument("--no-pin", action="store_true", help="write no pin header")
     p.add_argument("--template", help="prefix template zip (default .toolchain/runtime/template-build/"
                                       "<family>-template-<package template_version>.zip)")

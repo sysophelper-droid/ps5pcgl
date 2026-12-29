@@ -1,0 +1,868 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 19:00:00 +0100
+Subject: [PATCH] radv/ps5: measure heap occupancy and live driver objects
+
+Private DEATHLOOP driver. Sample the occupancy maps from Leonardo
+Lobato's Playden PS5_Mesa e9b8b93 (adapted in 0023). Use the private
+mspace sampler on the same clock, without walking the heap. No change
+to the APU budget. MIT as Mesa.
+---
+diff --git a/src/amd/compiler/aco_util.h b/src/amd/compiler/aco_util.h
+index 82d754f..2c74d58 100644
+--- a/src/amd/compiler/aco_util.h
++++ b/src/amd/compiler/aco_util.h
+@@ -8,6 +8,7 @@
+ #ifndef ACO_UTIL_H
+ #define ACO_UTIL_H
+ 
++#include "util/pw_dl_live.h"
+ #include "util/bitscan.h"
+ #include "util/macros.h"
+ #include "util/u_math.h"
+@@ -236,7 +237,7 @@ public:
+        * The usable data_size is size - sizeof(Buffer).
+        */
+       size = MAX2(size, minimum_size);
+-      buffer = (Buffer*)malloc(size);
++      buffer = new_buffer(size);
+       buffer->next = nullptr;
+       buffer->data_size = size - sizeof(Buffer);
+       buffer->current_idx = 0;
+@@ -245,7 +246,7 @@ public:
+    ~monotonic_buffer_resource()
+    {
+       release();
+-      free(buffer);
++      free_buffer(buffer);
+    }
+ 
+    /* Move-constructor and -assignment */
+@@ -279,7 +280,7 @@ public:
+          total_size *= 2;
+       } while (total_size - sizeof(Buffer) < size);
+       Buffer* next = buffer;
+-      buffer = (Buffer*)malloc(total_size);
++      buffer = new_buffer(total_size);
+       buffer->next = next;
+       buffer->data_size = total_size - sizeof(Buffer);
+       buffer->current_idx = 0;
+@@ -291,7 +292,7 @@ public:
+    {
+       while (buffer->next) {
+          Buffer* next = buffer->next;
+-         free(buffer);
++         free_buffer(buffer);
+          buffer = next;
+       }
+       buffer->current_idx = 0;
+@@ -308,7 +309,7 @@ public:
+          Buffer* buf = buffer->next;
+          while (buf) {
+             Buffer* next = buf->next;
+-            free(buf);
++            free_buffer(buf);
+             buf = next;
+          }
+          buffer->next = NULL;
+@@ -317,13 +318,13 @@ public:
+       }
+ 
+       release();
+-      free(buffer);
++      free_buffer(buffer);
+ 
+       size_t total_size = initial_size;
+       do {
+          total_size *= 2;
+       } while (total_size - sizeof(Buffer) < size);
+-      buffer = (Buffer*)malloc(total_size);
++      buffer = new_buffer(total_size);
+       buffer->next = NULL;
+       buffer->data_size = total_size - sizeof(Buffer);
+       buffer->current_idx = 0;
+@@ -339,6 +340,20 @@ private:
+       uint8_t data[];
+    };
+ 
++   static Buffer* new_buffer(size_t size)
++   {
++      Buffer* b = (Buffer*)malloc(size);
++      if (b)
++         pw_dl_add(DL_ACO, size);
++      return b;
++   }
++
++   static void free_buffer(Buffer* b)
++   {
++      pw_dl_add(DL_ACO, -(int64_t)(b->data_size + sizeof(Buffer)));
++      free(b);
++   }
++
+    Buffer* buffer;
+    static constexpr size_t initial_size = 4096;
+    static constexpr size_t minimum_size = 128;
+diff --git a/src/amd/vulkan/radv_cmd_buffer.c b/src/amd/vulkan/radv_cmd_buffer.c
+index 2699f43..ac46c27 100644
+--- a/src/amd/vulkan/radv_cmd_buffer.c
++++ b/src/amd/vulkan/radv_cmd_buffer.c
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_cmd_buffer.h"
+ #include "radv_gs_compute.h"
+ #include "poly/geometry.h"
+@@ -1257,6 +1258,7 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+ 
+       for (unsigned i = 0; i < MAX_BIND_POINTS; i++) {
+          struct radv_descriptor_set_header *set = &cmd_buffer->descriptors[i].push_set.set;
++         pw_dl_add(DL_PUSH, -(int64_t)cmd_buffer->descriptors[i].push_set.capacity);
+          free(set->mapped_ptr);
+          if (set->layout)
+             vk_descriptor_set_layout_unref(&device->vk, &set->layout->vk);
+@@ -1264,6 +1266,7 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
+       }
+    }
+ 
++   pw_dl_add(DL_CMDS, -(int64_t)sizeof(*cmd_buffer));
+    vk_command_buffer_finish(&cmd_buffer->vk);
+    vk_free(&cmd_buffer->vk.pool->alloc, cmd_buffer);
+ }
+@@ -1286,6 +1289,7 @@ radv_create_cmd_buffer(struct vk_command_pool *pool, VkCommandBufferLevel level,
+       return result;
+    }
+ 
++   pw_dl_add(DL_CMDS, sizeof(*cmd_buffer));
+    cmd_buffer->qf = vk_queue_to_radv(pdev, pool->queue_family_index);
+ 
+    if (cmd_buffer->qf != RADV_QUEUE_SPARSE) {
+@@ -8484,6 +8488,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
+       new_size = MAX2(new_size, 2 * descriptors_state->push_set.capacity);
+       new_size = MIN2(new_size, 96 * MAX_PUSH_DESCRIPTORS);
+ 
++      pw_dl_add(DL_PUSH, -(int64_t)descriptors_state->push_set.capacity);
+       free(set->header.mapped_ptr);
+       set->header.mapped_ptr = malloc(new_size);
+ 
+@@ -8493,6 +8498,7 @@ radv_init_push_descriptor_set(struct radv_cmd_buffer *cmd_buffer, struct radv_de
+          return false;
+       }
+ 
++      pw_dl_add(DL_PUSH, new_size);
+       descriptors_state->push_set.capacity = new_size;
+    }
+ 
+diff --git a/src/amd/vulkan/radv_descriptor_pool.c b/src/amd/vulkan/radv_descriptor_pool.c
+index 4bc171a..dad855c 100644
+--- a/src/amd/vulkan/radv_descriptor_pool.c
++++ b/src/amd/vulkan/radv_descriptor_pool.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_descriptor_pool.h"
+ #include "tools/radv_rmv.h"
+ #include "radv_buffer.h"
+@@ -42,11 +43,15 @@ radv_destroy_descriptor_pool(struct radv_device *device, const VkAllocationCallb
+       util_vma_heap_finish(&pool->bo_heap);
+    if (pool->bo)
+       radv_bo_destroy(device, &pool->base, pool->bo);
+-   if (pool->host_bo)
++   if (pool->host_bo) {
++      pw_dl_add(DL_DESCRIPTORS, -(int64_t)pool->size);
+       vk_free2(&device->vk.alloc, pAllocator, pool->host_bo);
++   }
+ 
+    radv_rmv_log_resource_destroy(device, (uint64_t)radv_descriptor_pool_to_handle(pool));
+    vk_object_base_finish(&pool->base);
++   pw_dl_add(DL_DESCRIPTORS, -(int64_t)(pool->host_memory_base ?
++             (size_t)(pool->host_memory_end - (uint8_t *)pool) : sizeof(*pool)));
+    vk_free2(&device->vk.alloc, pAllocator, pool);
+ }
+ 
+@@ -152,6 +157,7 @@ radv_create_descriptor_pool(struct radv_device *device, const VkDescriptorPoolCr
+ 
+    vk_object_base_init(&device->vk, &pool->base, VK_OBJECT_TYPE_DESCRIPTOR_POOL);
+ 
++   pw_dl_add(DL_DESCRIPTORS, size);
+    list_inithead(&pool->sets);
+ 
+    if (!(pCreateInfo->flags & VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)) {
+@@ -188,6 +194,7 @@ radv_create_descriptor_pool(struct radv_device *device, const VkDescriptorPoolCr
+             result = VK_ERROR_OUT_OF_HOST_MEMORY;
+             goto fail;
+          }
++         pw_dl_add(DL_DESCRIPTORS, bo_size);
+          pool->mapped_ptr = pool->host_bo;
+       }
+    }
+diff --git a/src/amd/vulkan/radv_pipeline.c b/src/amd/vulkan/radv_pipeline.c
+index e4731f3..bc55720 100644
+--- a/src/amd/vulkan/radv_pipeline.c
++++ b/src/amd/vulkan/radv_pipeline.c
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_pipeline.h"
+ #include "meta/radv_meta.h"
+ #include "nir/nir.h"
+@@ -41,11 +42,14 @@ radv_pipeline_skip_shaders_cache(const struct radv_device *device, const struct
+ }
+ 
+ void
+-radv_pipeline_init(struct radv_device *device, struct radv_pipeline *pipeline, enum radv_pipeline_type type)
++radv_pipeline_init(struct radv_device *device, struct radv_pipeline *pipeline, enum radv_pipeline_type type, size_t bytes)
+ {
+    vk_object_base_init(&device->vk, &pipeline->base, VK_OBJECT_TYPE_PIPELINE);
+ 
+    pipeline->type = type;
++   pipeline->dl_bytes = bytes;
++   pw_dl_add(DL_PIPES, 1);
++   pw_dl_add(DL_PIPE_BYTES, bytes);
+ }
+ 
+ void
+@@ -74,6 +78,8 @@ radv_pipeline_destroy(struct radv_device *device, struct radv_pipeline *pipeline
+ 
+    radv_rmv_log_resource_destroy(device, (uint64_t)radv_pipeline_to_handle(pipeline));
+    vk_object_base_finish(&pipeline->base);
++   pw_dl_add(DL_PIPE_BYTES, -(int64_t)pipeline->dl_bytes);
++   pw_dl_add(DL_PIPES, -1);
+    vk_free2(&device->vk.alloc, allocator, pipeline);
+ }
+ 
+diff --git a/src/amd/vulkan/radv_pipeline.h b/src/amd/vulkan/radv_pipeline.h
+index 68f0107..d5a9194 100644
+--- a/src/amd/vulkan/radv_pipeline.h
++++ b/src/amd/vulkan/radv_pipeline.h
+@@ -42,6 +42,7 @@ struct radv_pipeline {
+    struct vk_object_base base;
+    uint8_t blake3[BLAKE3_KEY_LEN];
+    enum radv_pipeline_type type;
++   size_t dl_bytes;
+ 
+    VkPipelineCreateFlags2 create_flags;
+ 
+@@ -77,7 +78,7 @@ VK_DEFINE_NONDISP_HANDLE_CASTS(radv_pipeline, base, VkPipeline, VK_OBJECT_TYPE_P
+ 
+ bool radv_pipeline_skip_shaders_cache(const struct radv_device *device, const struct radv_pipeline *pipeline);
+ 
+-void radv_pipeline_init(struct radv_device *device, struct radv_pipeline *pipeline, enum radv_pipeline_type type);
++void radv_pipeline_init(struct radv_device *device, struct radv_pipeline *pipeline, enum radv_pipeline_type type, size_t bytes);
+ 
+ void radv_pipeline_destroy(struct radv_device *device, struct radv_pipeline *pipeline,
+                            const VkAllocationCallbacks *allocator);
+diff --git a/src/amd/vulkan/radv_pipeline_cache.c b/src/amd/vulkan/radv_pipeline_cache.c
+index 3daf511..0b225d4 100644
+--- a/src/amd/vulkan/radv_pipeline_cache.c
++++ b/src/amd/vulkan/radv_pipeline_cache.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_pipeline_cache.h"
+ #include "util/macros.h"
+ #include "util/mesa-blake3.h"
+@@ -50,6 +51,12 @@ radv_shader_destroy(struct vk_device *_device, struct vk_pipeline_cache_object *
+ 
+    radv_free_shader_memory(device, shader->alloc);
+ 
++   if (shader->dl_bytes) {
++      pw_dl_add(DL_DEBUG, -(int64_t)shader->dl_debug);
++      pw_dl_add(DL_CODE, -(int64_t)shader->code_size);
++      pw_dl_add(DL_SHADER_BYTES, -(int64_t)shader->dl_bytes);
++      pw_dl_add(DL_SHADERS, -1);
++   }
+    free(shader->code);
+    free(shader->dbg.spirv);
+    free(shader->dbg.nir_string);
+@@ -256,6 +263,7 @@ radv_pipeline_cache_object_create(struct vk_device *device, unsigned num_shaders
+       return NULL;
+ 
+    vk_pipeline_cache_object_init(device, &object->base, &radv_pipeline_ops, object->blake3, BLAKE3_KEY_LEN);
++   pw_dl_add(DL_PIPE_CACHE, size);
+    object->num_shaders = num_shaders;
+    object->data = &object->shaders[num_shaders];
+    object->data_size = data_size;
+@@ -278,6 +286,8 @@ radv_pipeline_cache_object_destroy(struct vk_device *_device, struct vk_pipeline
+    }
+ 
+    vk_pipeline_cache_object_finish(&pipeline_obj->base);
++   pw_dl_add(DL_PIPE_CACHE, -(int64_t)(sizeof(*pipeline_obj) +
++             sizeof(struct radv_shader *) * pipeline_obj->num_shaders + pipeline_obj->data_size));
+    vk_free(&_device->alloc, pipeline_obj);
+ }
+ 
+diff --git a/src/amd/vulkan/radv_pipeline_compute.c b/src/amd/vulkan/radv_pipeline_compute.c
+index e3846c6..b1d5218 100644
+--- a/src/amd/vulkan/radv_pipeline_compute.c
++++ b/src/amd/vulkan/radv_pipeline_compute.c
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "meta/radv_meta.h"
+ #include "nir/nir.h"
+ #include "nir/radv_nir.h"
+@@ -275,7 +276,7 @@ radv_compute_pipeline_create(VkDevice _device, VkPipelineCache _cache, const VkC
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+    }
+ 
+-   radv_pipeline_init(device, &pipeline->base, RADV_PIPELINE_COMPUTE);
++   radv_pipeline_init(device, &pipeline->base, RADV_PIPELINE_COMPUTE, sizeof(*pipeline));
+    pipeline->base.create_flags = vk_compute_pipeline_create_flags(pCreateInfo);
+    pipeline->base.is_internal = _cache == device->meta_state.cache;
+ 
+diff --git a/src/amd/vulkan/radv_pipeline_graphics.c b/src/amd/vulkan/radv_pipeline_graphics.c
+index 272c425..0aee2be 100644
+--- a/src/amd/vulkan/radv_pipeline_graphics.c
++++ b/src/amd/vulkan/radv_pipeline_graphics.c
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "meta/radv_meta.h"
+ #include "nir/nir.h"
+ #include "nir/nir_serialize.h"
+@@ -2245,6 +2246,7 @@ radv_pipeline_retain_shaders(struct radv_retained_shaders *retained_shaders, str
+       nir_serialize(&blob, stages[s].nir, true);
+       blob_finish_get_buffer(&blob, &retained_shaders->stages[s].serialized_nir,
+                              &retained_shaders->stages[s].serialized_nir_size);
++      pw_dl_add(DL_GPL_NIR, retained_shaders->stages[s].serialized_nir_size);
+ 
+       memcpy(retained_shaders->stages[s].shader_blake3, stages[s].shader_blake3, sizeof(stages[s].shader_blake3));
+       memcpy(&retained_shaders->stages[s].key, &stages[s].key, sizeof(stages[s].key));
+@@ -3429,7 +3431,7 @@ radv_graphics_pipeline_create(VkDevice _device, VkPipelineCache _cache, const Vk
+    if (pipeline == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+-   radv_pipeline_init(device, &pipeline->base, RADV_PIPELINE_GRAPHICS);
++   radv_pipeline_init(device, &pipeline->base, RADV_PIPELINE_GRAPHICS, sizeof(*pipeline));
+    pipeline->base.create_flags = vk_graphics_pipeline_create_flags(pCreateInfo);
+    pipeline->base.is_internal = _cache == device->meta_state.cache;
+ 
+@@ -3574,7 +3576,7 @@ radv_graphics_lib_pipeline_create(VkDevice _device, VkPipelineCache _cache,
+    if (pipeline == NULL)
+       return vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
+-   radv_pipeline_init(device, &pipeline->base.base, RADV_PIPELINE_GRAPHICS_LIB);
++   radv_pipeline_init(device, &pipeline->base.base, RADV_PIPELINE_GRAPHICS_LIB, sizeof(*pipeline));
+    pipeline->base.base.create_flags = vk_graphics_pipeline_create_flags(pCreateInfo);
+ 
+    pipeline->mem_ctx = ralloc_context(NULL);
+@@ -3602,6 +3604,7 @@ radv_destroy_graphics_lib_pipeline(struct radv_device *device, struct radv_graph
+    vk_free(&device->vk.alloc, pipeline->state_data);
+ 
+    for (unsigned i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
++      pw_dl_add(DL_GPL_NIR, -(int64_t)retained_shaders->stages[i].serialized_nir_size);
+       free(retained_shaders->stages[i].serialized_nir);
+    }
+ 
+diff --git a/src/amd/vulkan/radv_pipeline_rt.c b/src/amd/vulkan/radv_pipeline_rt.c
+index 017bc3b..2e94570 100644
+--- a/src/amd/vulkan/radv_pipeline_rt.c
++++ b/src/amd/vulkan/radv_pipeline_rt.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "nir/nir.h"
+ #include "nir/nir_builder.h"
+ #include "nir/nir_serialize.h"
+@@ -1365,7 +1366,7 @@ radv_rt_pipeline_create(VkDevice _device, VkPipelineCache _cache, const VkRayTra
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+    }
+ 
+-   radv_pipeline_init(device, &pipeline->base.base, RADV_PIPELINE_RAY_TRACING);
++   radv_pipeline_init(device, &pipeline->base.base, RADV_PIPELINE_RAY_TRACING, ma.size);
+    pipeline->base.base.create_flags = vk_rt_pipeline_create_flags(pCreateInfo);
+    pipeline->stage_count = rt_state.stage_count;
+    pipeline->non_imported_stage_count = pCreateInfo->stageCount;
+diff --git a/src/amd/vulkan/radv_shader.c b/src/amd/vulkan/radv_shader.c
+index 2818119..a1aeba0 100644
+--- a/src/amd/vulkan/radv_shader.c
++++ b/src/amd/vulkan/radv_shader.c
+@@ -8,6 +8,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_shader.h"
+ #include "meta/radv_meta.h"
+ #include "nir/nir.h"
+@@ -3106,6 +3107,18 @@ radv_shader_create_uncached(struct radv_device *device, const struct radv_shader
+    /* Precompute register values for faster emission. */
+    radv_precompute_registers(device, shader);
+ 
++   /* Only a completed upload owns both a shader and its CPU code copy.
++    * The legacy binary carries the optional executable payload sizes. */
++   shader->dl_bytes = sizeof(*shader) + shader->code_size;
++   if (binary->type != RADV_BINARY_TYPE_RTLD) {
++      const struct radv_shader_binary_legacy *bin = (const struct radv_shader_binary_legacy *)binary;
++      shader->dl_debug = (size_t)bin->ir_size + bin->disasm_size + bin->stats_size + bin->debug_info_size;
++   }
++   pw_dl_add(DL_SHADERS, 1);
++   pw_dl_add(DL_SHADER_BYTES, shader->dl_bytes);
++   pw_dl_add(DL_CODE, shader->code_size);
++   pw_dl_add(DL_DEBUG, shader->dl_debug);
++
+    *out_shader = shader;
+ 
+ out:
+@@ -3175,6 +3188,8 @@ radv_shader_part_create(struct radv_device *device, struct radv_shader_part_bina
+    if (!shader_part)
+       return NULL;
+ 
++   pw_dl_add(DL_PARTS, 1);
++   pw_dl_add(DL_PART_BYTES, sizeof(*shader_part));
+    shader_part->ref_count = 1;
+    shader_part->code_size = binary->code_size;
+    shader_part->rsrc1 =
+@@ -3779,6 +3794,8 @@ radv_shader_part_destroy(struct radv_device *device, struct radv_shader_part *sh
+ 
+    radv_free_shader_memory(device, shader_part->alloc);
+    free(shader_part->disasm_string);
++   pw_dl_add(DL_PART_BYTES, -(int64_t)sizeof(*shader_part));
++   pw_dl_add(DL_PARTS, -1);
+    free(shader_part);
+ }
+ 
+diff --git a/src/amd/vulkan/radv_shader.h b/src/amd/vulkan/radv_shader.h
+index 5e87f0c..cf899f9 100644
+--- a/src/amd/vulkan/radv_shader.h
++++ b/src/amd/vulkan/radv_shader.h
+@@ -515,6 +515,7 @@ struct radv_shader {
+    void *code;
+ 
+    struct radv_shader_debug_info dbg;
++   size_t dl_bytes, dl_debug;
+ };
+ 
+ struct radv_shader_part {
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+index 1a5b1e5..b832edd 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_bo.c
+@@ -5,6 +5,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "radv_ps5_winsys.h"
+ 
+ #include <inttypes.h>
+@@ -12,6 +13,13 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#if defined(__PROSPERO__) && __has_include(<ps5platform/heap.h>)
++#include <ps5platform/heap.h>
++#define PW_DL_PLATFORM_HEAP
++/* Required in the private link. Never pass the SDK a larger stats struct. */
++extern unsigned pw_dl_heap_sample(int enable, int trim, size_t *used, size_t *avail, size_t *returned);
++#endif
++
+ #include "util/os_time.h"
+ #include "util/u_atomic.h"
+ 
+@@ -22,6 +30,76 @@
+  * 2^47 (R86-R88). */
+ 
+ uint64_t radv_ps5_allocated_bytes;
++uint64_t pw_dl_live[DL_FIELDS];
++
++/* Process totals across VkDevices. Window and multi-piece bytes are
++ * subsets of live BOs. Retired bytes have already left the live count. */
++static uint64_t dl_vram, dl_gtt, dl_window, dl_multi, dl_pending, dl_returned;
++
++static void
++dl_account(const struct radv_ps5_bo *bo, int64_t delta)
++{
++   p_atomic_add((bo->base.initial_domain & RADEON_DOMAIN_VRAM) ? &dl_vram : &dl_gtt, delta);
++   if (bo->flags & RADEON_FLAG_32BIT)
++      p_atomic_add(&dl_window, delta);
++   if (bo->memory.chunk_count)
++      p_atomic_add(&dl_multi, delta);
++}
++
++static void
++dl_report(uint64_t refused, bool map_refused)
++{
++   static uint64_t next[2];
++   uint64_t *slot = &next[!!refused];
++   const uint64_t now = radv_ps5_now_ns();
++   uint64_t due = p_atomic_read(slot);
++   if (now < due || p_atomic_cmpxchg(slot, due, now + UINT64_C(5000000000)) != due)
++      return;
++
++   const char *enabled = getenv("PS5PCGL_DL_PROBE");
++   if (!enabled || strcmp(enabled, "1"))
++      return;
++   /* Read the PRX allocator here, not from the title. No addresses.
++    * Mapped segments include free space within arenas. */
++   int64_t mapped = -1;
++#ifdef PW_DL_PLATFORM_HEAP
++   const char *mode = getenv("PW_DEATHLOOP_HEAP");
++   const int small = !mode || !strcmp(mode, "1");
++   size_t used, avail, trimmed;
++   struct ps5_heap_stats heap = {0};
++   const uint64_t start = radv_ps5_now_ns();
++   unsigned sampled = pw_dl_heap_sample(small, !refused, &used, &avail, &trimmed);
++   const uint64_t elapsed = radv_ps5_now_ns() - start;
++   ps5_heap_stats(&heap);
++   mapped = (int64_t)heap.mapped_bytes;
++   const bool valid = sampled && sampled == heap.arenas && used + avail == heap.mapped_bytes;
++   fprintf(stderr, "PW_DL arena small=%d mapped=%zu used=%" PRId64 " free=%" PRId64
++                   " sampled=%u arenas=%u segments=%u peak=%zu fallbacks=%llu trimmed=%zu ns=%" PRIu64 "\n",
++           small, heap.mapped_bytes, valid ? (int64_t)used : -1, valid ? (int64_t)avail : -1,
++           sampled, heap.arenas, heap.segments, heap.peak_bytes, (unsigned long long)heap.libc_fallbacks,
++           trimmed, elapsed);
++#endif
++   fprintf(stderr, "PW_DL live pipelines=%" PRIu64 " pipeline_bytes=%" PRIu64
++                   " shaders=%" PRIu64 " shader_bytes=%" PRIu64 " code=%" PRIu64
++                   " parts=%" PRIu64 " part_bytes=%" PRIu64 " debug=%" PRIu64 " gpl_nir=%" PRIu64
++                   " modules=%" PRIu64 " pipe_cache=%" PRIu64 " raw=%" PRIu64 " disk=%" PRIu64 "\n",
++           pw_dl_get(DL_PIPES), pw_dl_get(DL_PIPE_BYTES), pw_dl_get(DL_SHADERS), pw_dl_get(DL_SHADER_BYTES),
++           pw_dl_get(DL_CODE), pw_dl_get(DL_PARTS), pw_dl_get(DL_PART_BYTES), pw_dl_get(DL_DEBUG),
++           pw_dl_get(DL_GPL_NIR), pw_dl_get(DL_MODULES), pw_dl_get(DL_PIPE_CACHE),
++           pw_dl_get(DL_RAW), pw_dl_get(DL_DISK));
++   fprintf(stderr, "PW_DL host cs=%" PRIu64 " cmd=%" PRIu64 " push=%" PRIu64
++                   " descriptors=%" PRIu64 " ralloc4k=%" PRIu64 " aco=%" PRIu64 "\n",
++           pw_dl_get(DL_CS), pw_dl_get(DL_CMDS), pw_dl_get(DL_PUSH), pw_dl_get(DL_DESCRIPTORS),
++           pw_dl_get(DL_RALLOC), pw_dl_get(DL_ACO));
++   uint64_t idle, bound;
++   radv_ps5_sparse_usage(&idle, &bound);
++   fprintf(stderr, "PW_DL bo vram=%" PRIu64 " gtt=%" PRIu64 " window=%" PRIu64 " multi=%" PRIu64
++                   " pending=%" PRIu64 " returned=%" PRIu64 " idle_va=%" PRIu64 " bound_va=%" PRIu64
++                   " largest=%" PRIu64 " refused=%" PRIu64 " map=%u platform_heap=%" PRId64 "\n",
++           p_atomic_read(&dl_vram), p_atomic_read(&dl_gtt), p_atomic_read(&dl_window), p_atomic_read(&dl_multi),
++           p_atomic_read(&dl_pending), p_atomic_read(&dl_returned), idle, bound,
++           radv_ps5_memory_available_bytes(), refused, (unsigned)map_refused, mapped);
++}
+ 
+ /* A buffer freed while the GPU may still run submissions made before the free
+  * keeps its memory and its range until they have run, as the amdgpu kernel
+@@ -61,6 +139,10 @@ radv_ps5_retired_free(struct radv_ps5_queue *queue, bool *gave)
+    unsigned kept = 0;
+    util_dynarray_foreach (&radv_ps5_retired, struct radv_ps5_retired, entry) {
+       if (entry->seq <= completed) {
++         if (!entry->sparse) {
++            p_atomic_add(&dl_pending, -(int64_t)entry->memory.bytes);
++            p_atomic_add(&dl_returned, entry->memory.bytes);
++         }
+          radv_ps5_memory_release(&entry->memory, entry->sparse);
+          if (gave)
+             *gave = true;
+@@ -84,6 +166,8 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
+       simple_mtx_lock(&radv_ps5_retired_lock);
+       const struct radv_ps5_retired entry = {.memory = *memory, .seq = seq, .sparse = sparse};
+       util_dynarray_append(&radv_ps5_retired, entry);
++      if (!sparse)
++         p_atomic_add(&dl_pending, memory->bytes);
+       simple_mtx_unlock(&radv_ps5_retired_lock);
+    }
+    radv_ps5_retired_free(queue, NULL);
+@@ -198,6 +282,7 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+       }
+    } while (!allocated && radv_ps5_retired_wait(ws->queue));
+    if (!allocated) {
++      dl_report(size, bo->memory.map_refused);
+       free(bo);
+       return replay_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    }
+@@ -226,6 +311,8 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
+    }
+ 
+    p_atomic_add(&radv_ps5_allocated_bytes, bo->memory.bytes);
++   dl_account(bo, bo->memory.bytes);
++   dl_report(0, false);
+    if (domain & RADEON_DOMAIN_VRAM)
+       p_atomic_add(&ws->allocated_vram, bo->memory.bytes);
+    else
+@@ -252,6 +339,7 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
+       free(bo);
+       return;
+    }
++   dl_account(bo, -(int64_t)bo->memory.bytes);
+    p_atomic_add(&radv_ps5_allocated_bytes, -(int64_t)bo->memory.bytes);
+    if (bo->base.initial_domain & RADEON_DOMAIN_VRAM)
+       p_atomic_add(&ws->allocated_vram, -(int64_t)bo->memory.bytes);
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+index faddaa3..e966154 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_cs.c
+@@ -4,6 +4,7 @@
+  * SPDX-License-Identifier: MIT
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "vulkan/runtime/pw_deathloop_stats.h"
+ #include "radv_ps5_winsys.h"
+ 
+@@ -48,6 +49,7 @@ radv_ps5_cs_alloc(struct radv_ps5_cs *cs, uint32_t max_dw)
+    uint32_t *const words = malloc((size_t)max_dw * sizeof(uint32_t));
+    if (!words)
+       return false;
++   pw_dl_add(DL_CS, (int64_t)max_dw * 4);
+    cs->base.buf = words;
+    cs->base.max_dw = max_dw;
+    cs->base.cdw = 0;
+@@ -76,8 +78,10 @@ radv_ps5_cs_create(struct radeon_winsys *rws, enum amd_ip_type ip_type, bool is_
+ static void
+ radv_ps5_cs_free_chunks(struct radv_ps5_cs *cs)
+ {
+-   util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk)
++   util_dynarray_foreach (&cs->chunks, struct radv_ps5_cs_chunk, chunk) {
++      pw_dl_add(DL_CS, -(int64_t)chunk->max_dw * 4);
+       free(chunk->words);
++   }
+    util_dynarray_clear(&cs->chunks);
+    cs->words_in_chunks = 0;
+ }
+@@ -88,6 +92,7 @@ radv_ps5_cs_destroy(struct ac_cmdbuf *base)
+    struct radv_ps5_cs *const cs = radv_ps5_cs(base);
+    radv_ps5_cs_free_chunks(cs);
+    util_dynarray_fini(&cs->chunks);
++   pw_dl_add(DL_CS, -(int64_t)cs->base.max_dw * 4);
+    free(cs->base.buf);
+    free(cs);
+ }
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+index 15f6433..551c8dd 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.c
+@@ -1360,6 +1360,28 @@ static int64_t radv_ps5_scarce_ms = -1;
+ static uint64_t radv_ps5_last_sample_ns;
+ static uint32_t radv_ps5_sample_ops;
+ 
++/* Sample the same bitmaps the Playden sweep uses. A mapped empty piece
++ * aliases the zero block. Bound pages can also alias physical memory. */
++void
++radv_ps5_sparse_usage(uint64_t *idle, uint64_t *bound)
++{
++   uint64_t empty = 0, pages = 0;
++   simple_mtx_lock(&radv_ps5_pieces_lock);
++   list_for_each_entry (struct radv_ps5_pieces, pieces, &radv_ps5_pieces_live, link) {
++      for (uint32_t i = 0; i < pieces->count; i++) {
++         const struct radv_ps5_piece *piece = &pieces->piece[i];
++         if (!piece->mapped)
++            continue;
++         empty += radv_ps5_piece_idle(piece);
++         for (unsigned j = 0; j < ARRAY_SIZE(piece->bound); j++)
++            pages += __builtin_popcountll(piece->bound[j]);
++      }
++   }
++   simple_mtx_unlock(&radv_ps5_pieces_lock);
++   *idle = empty * RADV_PS5_LARGE_BYTES;
++   *bound = pages * RADV_PS5_PAGE_BYTES;
++}
++
+ /* Live 2 MiB sparse pieces outside the 32-bit window, including pending
+  * retirement. The clock starts in platform_once. Caller holds pieces_lock. */
+ static void
+diff --git a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
+index 398706f..69877d8 100644
+--- a/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
++++ b/src/amd/vulkan/winsys/ps5/radv_ps5_platform.h
+@@ -117,6 +117,8 @@ void radv_ps5_vrange_count_memory(const struct radv_ps5_memory *memory, int dire
+  * caller then calls radv_ps5_vrange_sweep with no GPU work running that could
+  * read them. */
+ bool radv_ps5_vrange_sweep_due(void);
++/* Virtual bytes only, including ranges awaiting retirement. */
++void radv_ps5_sparse_usage(uint64_t *idle, uint64_t *bound);
+ void radv_ps5_vrange_sweep(void);
+ /* The GPU stopped before a sweep could run: nothing waits for it again. */
+ void radv_ps5_vrange_sweep_cancel(void);
+diff --git a/src/util/disk_cache.c b/src/util/disk_cache.c
+index 1f43388..d88c411 100644
+--- a/src/util/disk_cache.c
++++ b/src/util/disk_cache.c
+@@ -23,6 +23,7 @@
+ 
+ #ifdef ENABLE_SHADER_CACHE
+ 
++#include "util/pw_dl_live.h"
+ #include <ctype.h>
+ #include <ftw.h>
+ #include <string.h>
+@@ -413,6 +414,8 @@ create_put_job(struct disk_cache *cache, const cache_key key,
+       }
+    }
+ 
++   if (dc_job)
++      pw_dl_add(DL_DISK, dc_job->size);
+    return dc_job;
+ 
+ fail:
+@@ -426,6 +429,7 @@ destroy_put_job(void *job, void *gdata, int thread_index)
+ {
+    if (job) {
+       struct disk_cache_put_job *dc_job = (struct disk_cache_put_job *) job;
++      pw_dl_add(DL_DISK, -(int64_t)dc_job->size);
+       free(dc_job->cache_item_metadata.keys);
+       free(job);
+    }
+diff --git a/src/util/pw_dl_live.h b/src/util/pw_dl_live.h
+new file mode 100644
+index 0000000..36e9329
+--- /dev/null
++++ b/src/util/pw_dl_live.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef PW_DL_LIVE_H
++#define PW_DL_LIVE_H
++
++#include <stdint.h>
++
++/* Bytes requested, not usable sizes. Count each allocation once, not
++ * references to it. Only the private PS5 build links the counters. */
++enum pw_dl_field {
++   DL_PIPES, DL_PIPE_BYTES, DL_SHADERS, DL_SHADER_BYTES, DL_CODE,
++   DL_PARTS, DL_PART_BYTES, DL_GPL_NIR, DL_MODULES, DL_PIPE_CACHE,
++   DL_RAW, DL_DISK, DL_CS, DL_CMDS, DL_PUSH, DL_DESCRIPTORS,
++   DL_RALLOC, DL_ACO, DL_DEBUG, DL_FIELDS
++};
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++extern uint64_t pw_dl_live[DL_FIELDS];
++
++static inline void
++pw_dl_add(enum pw_dl_field field, int64_t delta)
++{
++#ifdef __PROSPERO__
++   __atomic_fetch_add(&pw_dl_live[field], delta, __ATOMIC_RELAXED);
++#else
++   (void)field;
++   (void)delta;
++#endif
++}
++
++static inline uint64_t
++pw_dl_get(enum pw_dl_field field)
++{
++   return __atomic_load_n(&pw_dl_live[field], __ATOMIC_RELAXED);
++}
++#ifdef __cplusplus
++}
++#endif
++#endif
+diff --git a/src/util/ralloc.c b/src/util/ralloc.c
+index 5736dd6..c2730aa 100644
+--- a/src/util/ralloc.c
++++ b/src/util/ralloc.c
+@@ -21,6 +21,7 @@
+  * DEALINGS IN THE SOFTWARE.
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include <assert.h>
+ #include <stdarg.h>
+ #include <stdint.h>
+@@ -68,6 +69,9 @@ struct ralloc_header
+    struct ralloc_header *next;
+ 
+    void (*destructor)(void *);
++   /* Uses tail padding in the 64-bit release header. Count slab-sized
++    * requests, avoiding a shared atomic for every IR node. */
++   size_t dl_large;
+ };
+ 
+ typedef struct ralloc_header ralloc_header;
+@@ -124,6 +128,9 @@ ralloc_size(const void *ctx, size_t size)
+       return NULL;
+ 
+    info = (ralloc_header *) block;
++   info->dl_large = size >= 4096 ? size : 0;
++   if (info->dl_large)
++      pw_dl_add(DL_RALLOC, size);
+    /* measurements have shown that calloc is slower (because of
+     * the multiplication overflow checking?), so clear things
+     * manually
+@@ -170,6 +177,11 @@ resize(void *ptr, size_t size)
+    if (info == NULL)
+       return NULL;
+ 
++   size_t large = size >= 4096 ? size : 0;
++   if (large != info->dl_large)
++      pw_dl_add(DL_RALLOC, (int64_t)large - (int64_t)info->dl_large);
++   info->dl_large = large;
++
+    /* Update parent and sibling's links to the reallocated node. */
+    if (info != old && info->parent != NULL) {
+       if (info->parent->child == old)
+@@ -323,6 +335,8 @@ unsafe_free(ralloc_header *info)
+    if (info->destructor != NULL)
+       info->destructor(PTR_FROM_HEADER(info));
+ 
++   if (info->dl_large)
++      pw_dl_add(DL_RALLOC, -(int64_t)info->dl_large);
+    free(info);
+ }
+ 
+diff --git a/src/vulkan/runtime/vk_pipeline_cache.c b/src/vulkan/runtime/vk_pipeline_cache.c
+index 97f184c..1676b47 100644
+--- a/src/vulkan/runtime/vk_pipeline_cache.c
++++ b/src/vulkan/runtime/vk_pipeline_cache.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "vk_pipeline_cache.h"
+ 
+ #include "vk_alloc.h"
+@@ -91,6 +92,7 @@ vk_raw_data_cache_object_destroy(struct vk_device *device,
+    struct vk_raw_data_cache_object *data_obj =
+       container_of(object, struct vk_raw_data_cache_object, base);
+ 
++   pw_dl_add(DL_RAW, -(int64_t)data_obj->data_size);
+    vk_free(&device->alloc, data_obj);
+ }
+ 
+@@ -119,6 +121,7 @@ vk_raw_data_cache_object_create(struct vk_device *device,
+                                  obj_key_data, key_size);
+    data_obj->data = obj_data;
+    data_obj->data_size = data_size;
++   pw_dl_add(DL_RAW, data_size);
+ 
+    memcpy(obj_key_data, key_data, key_size);
+    memcpy(obj_data, data, data_size);
+diff --git a/src/vulkan/runtime/vk_shader_module.c b/src/vulkan/runtime/vk_shader_module.c
+index 7e73d28..1daba5a 100644
+--- a/src/vulkan/runtime/vk_shader_module.c
++++ b/src/vulkan/runtime/vk_shader_module.c
+@@ -21,6 +21,7 @@
+  * IN THE SOFTWARE.
+  */
+ 
++#include "util/pw_dl_live.h"
+ #include "vk_shader_module.h"
+ 
+ #include "vk_alloc.h"
+@@ -71,6 +72,7 @@ vk_common_CreateShaderModule(VkDevice _device,
+ 
+     vk_shader_module_init(device, module, pCreateInfo);
+ 
++    pw_dl_add(DL_MODULES, sizeof(*module) + module->size);
+     *pShaderModule = vk_shader_module_to_handle(module);
+ 
+     return VK_SUCCESS;
+@@ -116,6 +118,7 @@ vk_common_DestroyShaderModule(VkDevice _device,
+     */
+    assert(module->nir == NULL);
+ 
++   pw_dl_add(DL_MODULES, -(int64_t)(sizeof(*module) + module->size));
+    vk_object_free(device, pAllocator, module);
+ }
+ 

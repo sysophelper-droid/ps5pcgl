@@ -1,0 +1,277 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Release inputs, digest recording, and (when built) both .47 packages and the app handoff."""
+import copy
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+from scripts import runtime47 as rc
+from tests.test_runtime46 import release46
+
+b, rr = rc.build, rc.rr
+ROOT, V, OLD = b.ROOT, rc.NEW, rc.OLD
+PACKAGE = b.OUT / 'package' / V
+RELEASE = b.RELEASE_DIR / ('runtime-' + V)
+LOCK = b.locks()[0]
+
+
+def component(name):
+    spec = LOCK['components'][name]
+    return spec.get('previous', {}).get(V, spec)
+
+
+class Inputs(unittest.TestCase):
+    def test_lock_and_history(self):
+        fork, w = LOCK['fork'], LOCK['wine_ps5']
+        self.assertIn(V, [fork['runtime_version'], *fork['previous']])
+        self.assertEqual(fork['previous'][OLD], {
+            'eboot_sha256': '930c6f13fef93d933f3b47985a2a324b8a032c8bc1e250227ef1761e6da56375',
+            'eboot_build_id': 'e3b4b1ee47b3ba12dd902d113f5c2eb9b7ed75b4',
+            'child_loader_sha256': 'ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd',
+        })
+        self.assertEqual(LOCK['build']['template']['previous_zip_sha256'][OLD],
+                         '3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f')
+        series = w['wine_series']['previous'].get(V, w['wine_series'])
+        self.assertEqual((series['patches'], series['sha256']), (322, rc.SERIES))
+        self.assertEqual(w['wine_series']['previous'][OLD]['patches'], 320)
+        self.assertEqual(set(w['previous_modules_sha256'][OLD]), set(rc.MODULES))
+        self.assertEqual(b.verify_tree(need_downloads=False), [])
+        new = [p for p in fork['patches'] if '0181' <= p['file'][:4] <= '0183']
+        self.assertEqual([p['file'][:4] for p in new], ['0181', '0182', '0183'])
+        self.assertEqual([p['capabilities'] for p in new], [[], [], []])
+        self.assertIn('Playden', new[0]['origin'])
+        self.assertIn('ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b', new[2]['origin'])
+        for item, author in zip(new, (rr.OWN_AUTHOR, rr.OWN_AUTHOR, 'PC5 <pc5@invalid>')):
+            self.assertEqual(rr.patch_header(b.PATCH_DIR / item['file'])[0], author)
+        if fork['runtime_version'] == V:
+            rc.check_inputs(LOCK)
+            self.assertEqual(rc.digest(release46()), rc.OLD_LOCK)
+            pending = {name for name, value in w['modules_sha256'].items() if not value}
+            if pending:
+                self.assertEqual(pending, set(rc.MODULES))
+                self.assertFalse(fork['eboot_sha256'])
+                self.assertTrue(all(w['modules_size'][k] == 0 for k in pending))
+            else:
+                for name in rc.MODULES:
+                    self.assertRegex(w['modules_sha256'][name], rr.HEX64)
+                    self.assertNotEqual(w['modules_sha256'][name], w['previous_modules_sha256'][OLD][name])
+                    self.assertGreater(w['modules_size'][name], 0)
+
+    def test_component_sources(self):
+        kit, dx = component('deathloop'), component('dxvk')
+        self.assertEqual(kit['previous'][OLD]['files'][rc.CORE]['sha256'],
+                         '5a9da13f9a4f4beb3a8f55f049364d884d3c90b7ba0a2fc2f329f9a6b99b1846')
+        self.assertEqual(kit['previous'][OLD]['files'][rc.DRIVER]['sha256'],
+                         'c717e1cd599a12fd58e77bf7195c960f89c6bba46531320fce581cf276850248')
+        self.assertEqual(dx['build'], '2.6.2-prospero3-ps5pcgl.3')
+        self.assertEqual(len(dx['dlls']), 10)
+        self.assertEqual(dx['patches'][7]['file'], rc.DXVK)
+        self.assertEqual(set(kit['files']), {rc.DRIVER, rc.CORE})
+        self.assertEqual(kit['heap_source'], rc.SDK)
+        native = json.loads((ROOT / 'third_party/radv/UPSTREAM.json').read_text())
+        self.assertEqual(rc.SDK['revision'], native['sources']['sdk_fork']['revision'])
+        self.assertNotEqual(rc.SDK['revision'], LOCK['wine_ps5']['radv']['payload_sdk']['revision'])
+        for spec in (kit, dx):
+            for item in spec['patches']:
+                name = item['file']
+                if name in rc.ORIGINS:
+                    self.assertEqual(rr.patch_header(b.PATCH_DIR / name)[0], rr.OWN_AUTHOR)
+                self.assertIn({'path': rc.PATCHES + name, 'sha256': item['sha256'], 'to': 'ps5steam-source/' + name},
+                              spec['files_in_repo'])
+        for script in ('core47.sh', 'build47.sh'):
+            subprocess.run(['bash', '-n', ROOT / rc.TOOLS / script], check=True)
+        core = (ROOT / rc.TOOLS / 'core47.sh').read_text()
+        self.assertIn(rc.VKD3D, core)
+        self.assertIn(LOCK['components']['vkd3d_proton']['commit'], core)
+        sources = b.sources_text(LOCK, {'version': V}, '')
+        for word in ('Playden', 'PC5', 'GPL-3.0', 'MIT-0', 'dlmalloc', rc.SDK['sha256'], rc.SDK['revision'],
+                     rc.VKD3D, rc.RADV, rc.HEAP, rc.DXVK, 'Zlib'):
+            self.assertIn(word, sources)
+
+    def test_app_handoff(self):
+        if LOCK['fork']['runtime_version'] == V:
+            version = (ROOT / 'VERSION').read_text().strip()
+            self.assertEqual(version, '1.5.2')
+            self.assertEqual(json.loads((ROOT / 'packaging/sce_sys/param.json').read_text())['contentVersion'], '01.005.002')
+            pin = b.PIN_HEADER.read_text()
+            if f'#define RUNTIME_PIN_VERSION "{OLD}"' in pin:
+                self.assertEqual(rr.sha256_file(b.PIN_HEADER),
+                                 'c08137c4bf5b02fb5c2351323b0bc0ef5286c02f81318b1502d9e051da31cf89')
+                selected = OLD
+            else:
+                self.assertTrue(LOCK['fork']['eboot_sha256'])
+                self.assertIn(f'#define RUNTIME_PIN_VERSION "{V}"', pin)
+                selected = V
+            self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{selected}"',
+                          (ROOT / 'src/runtime_prospero.h').read_text())
+
+    def test_documentation(self):
+        for lang in ('docs', 'docs/en'):
+            text = (ROOT / lang / 'RUNTIME_47.md').read_text()
+            for word in (V, '1.5.2', '0181', '0182', '0183', '1321', '1322', '322', rc.SERIES, '0026',
+                         'PW_TS4_DMEM=0', 'PW_SHOW_PS5STEAM=1', 'PW_DEATHLOOP_HEAP=0', 'RUNTIME_46.md',
+                         'runtime47.py prepare', 'runtime47.py record', 'SHA-256', 'pw.bin', 'MIT-0'):
+                self.assertIn(word, text)
+            self.assertNotIn('runtime47_trial', text)
+
+
+@unittest.skipUnless(LOCK['fork']['runtime_version'] == V, 'historical .47 transition')
+class Transition(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.folder = self.base / 'wine'
+        self.doc = rc.prepare(release46())
+        self.wine = self.doc['wine_ps5']
+        self.dx, self.kit = (self.doc['components'][key] for key in ('dxvk', 'deathloop'))
+
+    def test_prepared_lock(self):
+        self.assertEqual(rc.prepare(copy.deepcopy(self.doc)), self.doc)
+        for key in ('eboot_sha256', 'eboot_build_id', 'child_loader_sha256'):
+            self.assertEqual(self.doc['fork'][key], '')
+        self.assertFalse(any(self.dx['dlls'].values()))
+        self.assertFalse(any(v['sha256'] for v in self.kit['files'].values()))
+        self.assertEqual(rc.prepare(copy.deepcopy(self.doc), True), self.doc)
+        with self.assertRaisesRegex(ValueError, 'full'):
+            rc.record(self.doc, self.folder, self.base, True)
+        self.doc['fork']['previous'][OLD]['eboot_build_id'] = 'f' * 40
+        with self.assertRaisesRegex(ValueError, 'history'):
+            rc.prepare(self.doc)
+
+    def fixture(self):
+        def write(path, data):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            return rr.sha256_file(path)
+        # Stand-ins for unchanged binaries only. Keep the actual series, provenance order and all digest checks.
+        rows = []
+        for name in self.wine['ship']:
+            path = b.built_module(self.folder, name)
+            data = name.encode() + b'PW_SHOW_PS5STEAM PW_TS4_DMEM pw_wineserver_rex'
+            sha = write(path, data)
+            if name not in rc.MODULES:
+                self.wine['modules_sha256'][name] = sha
+                self.wine['modules_size'][name] = len(data)
+            rows.append(f'{sha}  {path.relative_to(self.folder)}')
+        (self.folder / 'SHA256SUMS').write_text('\n'.join(rows))
+        (self.folder / 'checks.txt').write_text(f'variant: patched\nseries: 322 patches, sha256 {rc.SERIES}\n')
+        (self.folder / 'PROVENANCE.txt').write_text(''.join(f"  {p['file']} {p['sha256']}\n" for p in
+                                                          self.wine['upstream_patches'] + self.doc['fork']['patches']))
+        dx = self.base / self.dx['from']
+        entries = {}
+        for name in self.dx['dlls']:
+            data = name.encode() + b' PW_DL dxgi'
+            entries[name] = {'sha256': write(dx / name, data), 'size': len(data)}
+        self.dx['licenses']['dxvk-LICENSE'] = write(dx / 'licenses/dxvk-LICENSE', b'Zlib')
+        (dx / 'build.json').write_text(json.dumps(dict(dxvk=rc.pe.DXVK, files=entries, name=self.dx['build'],
+                                                       patches=self.dx['patches'], licenses=self.dx['licenses'])))
+        pair = self.base / self.kit['from']
+        for target, name, inputs in (
+                ('core', rc.CORE, ['docker/runtime/deathloop/build47.sh', 'docker/runtime/deathloop/core47.sh',
+                                   rc.PATCHES + 'vkd3d-proton/000[12]-*', rc.PATCHES + 'deathloop/vkd3d-000[3-8]-*']),
+                ('driver', rc.DRIVER, ['docker/runtime/deathloop/build47.sh', rc.PATCHES + 'deathloop/radv-002[2-6]-*',
+                                       rc.PATCHES + rc.HEAP])):
+            lines = [f'{rr.sha256_file(path)}  {path.relative_to(ROOT)}' for pat in inputs for path in sorted(ROOT.glob(pat))]
+            lines.append(write(pair / name, name.encode()) + '  ' + name)
+            (pair / (target + '.sha256')).write_text('\n'.join(lines) + '\n')
+        self.enterContext(patch.object(rc, 'SETTLED', rc.inputs_digest(self.doc)))
+        return dx, pair
+
+    def test_record_and_refusals(self):
+        dx, pair = self.fixture()
+        for path in (self.folder / 'PROVENANCE.txt', self.folder / 'checks.txt', self.folder / 'prx/ntdll.prx.elf',
+                     self.folder / 'prx/wineserver.prx', self.folder / 'pe/i386-windows/ntdll.dll',
+                     dx / 'x64/dxgi.dll', dx / 'x86/d3d11.dll', pair / rc.CORE, pair / rc.DRIVER,
+                     pair / 'driver.sha256'):
+            with self.subTest(path=path):
+                data = path.read_bytes()
+                path.write_bytes(b'wrong')
+                with self.assertRaises(ValueError):
+                    rc.record(copy.deepcopy(self.doc), self.folder, self.base)
+                path.write_bytes(data)
+        recorded = rc.record(self.doc, self.folder, self.base)
+        self.assertEqual(recorded, rc.record(copy.deepcopy(recorded), self.folder, self.base))
+        self.assertTrue(all(self.wine['modules_sha256'].values()))
+        self.assertTrue(all(self.dx['dlls'].values()))
+
+    def test_driver_only_preserves_other_outputs(self):
+        _, pair = self.fixture()
+        rc.record(self.doc, self.folder, self.base)
+        original = copy.deepcopy(self.doc)
+        old = rr.sha256_file(b.PATCH_DIR / rc.RADV)
+        read = rc.output
+        with patch.object(rc, 'output', lambda p: 'd' * 64 if p == b.PATCH_DIR / rc.RADV else read(p)):
+            rc.prepare(self.doc, True)
+            self.assertEqual(self.kit['files'][rc.DRIVER]['sha256'], '')
+            with self.assertRaisesRegex(ValueError, 'DEATHLOOP'):
+                rc.record(self.doc, self.folder, self.base, True)
+            receipt = pair / 'driver.sha256'
+            before = rr.sha256_file(pair / rc.DRIVER)
+            (pair / rc.DRIVER).write_bytes(b'revised driver')
+            receipt.write_text(receipt.read_text().replace(old, 'd' * 64).replace(before, rr.sha256_file(pair / rc.DRIVER)))
+            rc.record(self.doc, self.folder, self.base, True)
+        self.assertEqual(self.wine, original['wine_ps5'])
+        self.assertEqual(self.dx, original['components']['dxvk'])
+        self.assertEqual(self.kit['files'][rc.CORE], original['components']['deathloop']['files'][rc.CORE])
+        self.assertNotEqual(self.kit['files'][rc.DRIVER], original['components']['deathloop']['files'][rc.DRIVER])
+        self.assertEqual(self.doc['fork'], original['fork'])
+        self.assertEqual(self.doc['build'], original['build'])
+
+
+@unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'no .47 package yet')
+class Package(unittest.TestCase):
+    def test_both_layouts(self):
+        doc = json.loads((PACKAGE / f'UPSTREAM-{V}.json').read_text())
+        if LOCK['fork']['runtime_version'] == V:
+            self.assertEqual(doc, LOCK)
+        kit = doc['components']['deathloop']
+        for private in (False, True):
+            folder = PACKAGE.with_name(V + '-in-title') if private else PACKAGE
+            info = json.loads((folder / 'package.json').read_text())
+            self.assertEqual(info['version'], V)
+            self.assertEqual(b.rm.sha256_file(folder / info['zip']), info['zip_sha256'])
+            self.assertEqual(rr.sha256_file(folder / info['runtime_manifest']), info['runtime_manifest_sha256'])
+            manifest = json.loads((folder / info['runtime_manifest']).read_text())
+            self.assertEqual(b.rm.check_document(manifest), [])
+            files = {f['path']: f['sha256'] for f in manifest['files']}
+            if not private:
+                self.assertEqual(files['eboot.bin'], doc['fork']['eboot_sha256'])
+            elif LOCK['fork']['runtime_version'] == V:
+                host, build_id = rr.title_pins(b.OUT / 'title-build/intitle', doc)
+                self.assertEqual((files['pw.bin'], build_id), (host, doc['fork']['eboot_build_id']))
+            self.assertEqual(files['pw_child.elf'], doc['fork']['child_loader_sha256'])
+            for name, sha in doc['wine_ps5']['modules_sha256'].items():
+                self.assertEqual(files[b.WINE_LIB_DIR + '/' + name], sha)
+            for entry in kit['files'].values():
+                self.assertEqual(files[entry['to']], entry['sha256'])
+            for spec in (kit, doc['components']['dxvk']):
+                for item in spec['files_in_repo']:
+                    self.assertEqual(files[item['to']], item['sha256'])
+
+    def test_template(self):
+        doc = json.loads((PACKAGE / f'UPSTREAM-{V}.json').read_text())
+        path = b.OUT / 'template-build' / b.rm.template_zip_name(V)
+        self.assertEqual(b.rm.sha256_file(path), doc['build']['template']['zip_sha256'])
+        dx = doc['components']['dxvk']
+        with zipfile.ZipFile(path) as archive:
+            for name, sha in dx['dlls'].items():
+                arch, dll = name.split('/')
+                self.assertEqual(rr.sha256_bytes(archive.read(b.template_base(V) + dx['template'][arch] + '/' + dll)), sha)
+
+
+@unittest.skipUnless((RELEASE / 'release.json').is_file(), 'no local .47 release yet')
+class Published(unittest.TestCase):
+    def test_app_pins(self):
+        info = json.loads((RELEASE / 'release.json').read_text())
+        self.assertEqual(info['version'], V)
+        self.assertEqual(rr.sha256_file(RELEASE / 'pw.bin'), info['pw_bin_sha256'])
+        for name in ('zip', 'manifest', 'template_zip'):
+            self.assertEqual(b.rm.sha256_file(RELEASE / info[name]), info[name + '_sha256'])
+        if LOCK['fork']['runtime_version'] == V:
+            self.assertEqual(b.PIN_HEADER.read_text(), b.pin_header(info))
+            self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{V}"', (ROOT / 'src/runtime_prospero.h').read_text())

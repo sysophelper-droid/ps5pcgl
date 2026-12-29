@@ -1,0 +1,40 @@
+PS5 PC Game Launcher 0.2.0-ps5pcgl.47
+
+Fork 0181 adapts the DEATHLOOP scheduling default from Leonardo Lobato,
+Playden leolobato/prospero-win b4f240364 (LGPL-2.1-or-later). Fork 0182
+adds Wine 1321 (LGPL-2.1-or-later). Fork 0183 and Wine 1322 port the
+Top Spin 4 Recomp policy from bornaradusin/PC5, patch 0270, Wine 1129,
+ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b (GPL-3.0). See the patch headers.
+
+DXVK 2.6.2-prospero3 includes dxvk/0001-0007 and 0008-deathloop-dxgi-samples
+(Zlib, sysophelper) for both architectures. BeamNG uses its own 0008 and
+0009 on 0001-0007. The private VKD3D-Proton 0008 implementation
+(LGPL-2.1-or-later) draws on observations by Leonardo Lobato, Playden
+leolobato/PS5_Mesa b691dcd3d and ee4ab404 (MIT). RADV 0026 (MIT) reads
+occupancy maps adapted in 0023 from the same project at
+e9b8b93203c171494853d0f98063f09f04ac5e50.
+
+Private driver only (GPL-3.0-or-later). Apply heap-0001-mspace.patch in
+platform/src/dlmalloc from https://github.com/mihawk-99/PS5_PayloadSDK
+611893fc25ef3e138f5bc2c90d829d8b58174cd2. The wrapper mspace.c is
+Copyright (C) 2026 Mihawk, GPL-3.0-or-later. build47.sh replaces mspace.o
+only in a disposable copy of the platform archive. The other objects
+come from the normal runtime SDK pin.
+
+Doug Lea, dlmalloc 2.8.6, malloc.c (MIT-0)
+Copyright 2023 Doug Lea
+
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to
+permit persons to whom the Software is furnished to do so.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

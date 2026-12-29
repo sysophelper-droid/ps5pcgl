@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 19:00:00 +0100
+Subject: [PATCH] dxgi: observe DEATHLOOP and isolate the two size limits
+
+Independent opt-in tests lower only the local Budget or descriptor,
+leaving actual usage and the 0005 reservation ceiling alone.
+Zlib as DXVK.
+---
+diff --git a/src/dxgi/dxgi_adapter.cpp b/src/dxgi/dxgi_adapter.cpp
+index 31774bd..72af857 100644
+--- a/src/dxgi/dxgi_adapter.cpp
++++ b/src/dxgi/dxgi_adapter.cpp
+@@ -1,3 +1,4 @@
++#include <atomic>
+ #include <cstdlib>
+ #include <cstring>
+ 
+@@ -190,10 +191,38 @@ namespace dxvk {
+   }
+   
+   
++  static bool dlMemoryTrial() {
++    static const bool enabled = env::getEnvVar("PW_VK_DRIVER") == "deathloop"
++      && !_stricmp(env::getExeName().c_str(), "Deathloop.exe");
++    return enabled;
++  }
++
++
++  // Log actual successful reads. Keep the two segments, descriptor
++  // reads and the first over-budget reading on separate timers.
++  static bool dlMemorySample(uint32_t slot) {
++    if (!dlMemoryTrial())
++      return false;
++
++    static std::atomic<uint64_t> next[5] = { };
++    uint64_t now = GetTickCount64();
++    uint64_t due = next[slot].load(std::memory_order_relaxed);
++    return now >= due && next[slot].compare_exchange_strong(due, now + 5000, std::memory_order_relaxed);
++  }
++
++
++  static void dlMemoryDesc(const DXGI_ADAPTER_DESC3& desc) {
++    if (dlMemorySample(4))
++      Logger::info(str::format("PW_DL desc dedicated=", desc.DedicatedVideoMemory,
++        " shared=", desc.SharedSystemMemory));
++  }
++
++
+   HRESULT STDMETHODCALLTYPE DxgiAdapter::GetDesc(DXGI_ADAPTER_DESC* pDesc) {
+     if (pDesc == nullptr)
+       return E_INVALIDARG;
+ 
++    dlMemoryDesc(m_desc);
+     std::memcpy(pDesc->Description, m_desc.Description, sizeof(pDesc->Description));
+     pDesc->VendorId               = m_desc.VendorId;
+     pDesc->DeviceId               = m_desc.DeviceId;
+@@ -211,6 +240,7 @@ namespace dxvk {
+     if (pDesc == nullptr)
+       return E_INVALIDARG;
+ 
++    dlMemoryDesc(m_desc);
+     std::memcpy(pDesc->Description, m_desc.Description, sizeof(pDesc->Description));
+     pDesc->VendorId               = m_desc.VendorId;
+     pDesc->DeviceId               = m_desc.DeviceId;
+@@ -229,6 +259,7 @@ namespace dxvk {
+     if (pDesc == nullptr)
+       return E_INVALIDARG;
+ 
++    dlMemoryDesc(m_desc);
+     std::memcpy(pDesc->Description, m_desc.Description, sizeof(pDesc->Description));
+     pDesc->VendorId               = m_desc.VendorId;
+     pDesc->DeviceId               = m_desc.DeviceId;
+@@ -250,6 +281,7 @@ namespace dxvk {
+     if (pDesc == nullptr)
+       return E_INVALIDARG;
+     
++    dlMemoryDesc(m_desc);
+     *pDesc = m_desc;
+     return S_OK;
+   }
+@@ -300,11 +332,19 @@ namespace dxvk {
+       pVideoMemoryInfo->AvailableForReservation = std::min<UINT64>(pVideoMemoryInfo->AvailableForReservation, limit / 2);
+     }
+ 
++    // Hold the 0005 reservation ceiling and actual usage constant in both arms.
++    if (MemorySegmentGroup == DXGI_MEMORY_SEGMENT_GROUP_LOCAL && options->dlBudget && dlMemoryTrial())
++      pVideoMemoryInfo->Budget = std::min<UINT64>(pVideoMemoryInfo->Budget, options->dlBudget);
++
+     // We don't implement reservation, but the observable
+     // behaviour should match that of Windows drivers
+     uint32_t segmentId = uint32_t(MemorySegmentGroup);
+ 
+     pVideoMemoryInfo->CurrentReservation = m_memReservation[segmentId];
++    if (dlMemorySample(segmentId + (pVideoMemoryInfo->CurrentUsage > pVideoMemoryInfo->Budget ? 2 : 0)))
++      Logger::info(str::format("PW_DL dxgi segment=", segmentId, " limit=", limit,
++        " budget=", pVideoMemoryInfo->Budget, " usage=", pVideoMemoryInfo->CurrentUsage,
++        " available=", pVideoMemoryInfo->AvailableForReservation, " reserved=", pVideoMemoryInfo->CurrentReservation));
+     return S_OK;
+   }
+ 
+@@ -490,6 +530,9 @@ namespace dxvk {
+      && options->maxDeviceMemory < deviceMemory)
+       deviceMemory = options->maxDeviceMemory;
+ 
++    if (options->dlDedicated && dlMemoryTrial())
++      deviceMemory = std::min(deviceMemory, options->dlDedicated);
++
+     if (options->maxSharedMemory > 0
+      && options->maxSharedMemory < sharedMemory)
+       sharedMemory = options->maxSharedMemory;
+diff --git a/src/dxgi/dxgi_options.cpp b/src/dxgi/dxgi_options.cpp
+index c2e50c6..44e1c02 100644
+--- a/src/dxgi/dxgi_options.cpp
++++ b/src/dxgi/dxgi_options.cpp
+@@ -87,6 +87,8 @@ namespace dxvk {
+     this->customDeviceDesc = config.getOption<std::string>("dxgi.customDeviceDesc", "");
+     
+     // Interpret the memory limits as Megabytes
++    this->dlBudget = VkDeviceSize(config.getOption<int32_t>("dxgi.dlBudget", 0)) << 20;
++    this->dlDedicated = VkDeviceSize(config.getOption<int32_t>("dxgi.dlDedicated", 0)) << 20;
+     this->maxDeviceMemory = VkDeviceSize(config.getOption<int32_t>("dxgi.maxDeviceMemory", 0)) << 20;
+     this->maxSharedMemory = VkDeviceSize(config.getOption<int32_t>("dxgi.maxSharedMemory", 0)) << 20;
+ 
+diff --git a/src/dxgi/dxgi_options.h b/src/dxgi/dxgi_options.h
+index 963987c..8220547 100644
+--- a/src/dxgi/dxgi_options.h
++++ b/src/dxgi/dxgi_options.h
+@@ -30,6 +30,10 @@ namespace dxvk {
+     VkDeviceSize maxDeviceMemory;
+     VkDeviceSize maxSharedMemory;
+ 
++    // DEATHLOOP only, independently lower one DXGI field.
++    VkDeviceSize dlBudget;
++    VkDeviceSize dlDedicated;
++
+     /// Reports Nvidia GPUs running on the proprietary driver as a different
+     /// vendor (usually AMD). Proton will generally disable this option.
+     bool hideNvidiaGpu;

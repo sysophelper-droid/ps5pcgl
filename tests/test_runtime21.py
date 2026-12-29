@@ -138,6 +138,11 @@ def lock() -> dict:
     return json.loads(LOCK.read_text())
 
 
+def dxvk21():
+    dx = lock()['components']['dxvk']
+    return dx.get('previous', {}).get('0.2.0-ps5pcgl.46', dx)
+
+
 def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -1125,9 +1130,9 @@ class Runtime21Components(unittest.TestCase):
 
     def test_lock_pins(self):
         c = lock()['components']
-        dxvk, vk = c['dxvk'], c['vkd3d_proton']
+        dxvk, vk = dxvk21(), c['vkd3d_proton']
         self.assertEqual(dxvk['build'], '2.6.2-prospero3-ps5steam.2'); self.assertEqual(dxvk['from'], 'dlls/dxvk-2.6.2-prospero3-ps5steam.2')
-        self.assertEqual([p['file'] for p in dxvk['patches']], [f'dxvk/{p.name}' for p in sorted((PATCHES / 'dxvk').glob('*.patch'))])
+        self.assertEqual([p['file'] for p in dxvk['patches']], [f'dxvk/{p.name}' for p in sorted((PATCHES / 'dxvk').glob('*.patch'))[:7]])
         self.assertEqual(dxvk['patches'][-1]['sha256'], 'a379849363a96785c09b1eeeec6299370552e98c26bc0475664d3b37487c46ea')
         self.assertIn('7337645df57b4d0543459a52a146c922c1a53e7b', dxvk['patches'][-1]['origin'])
         self.assertEqual(vk['build'], '3.0.1-ps5steam.2'); self.assertEqual(vk['from'], 'dlls/vkd3d-proton-3.0.1-ps5steam.2')
@@ -1142,14 +1147,14 @@ class Runtime21Components(unittest.TestCase):
         self.assertEqual(vk['dlls']['x64/d3d12.dll'], '0bd52e4333d0656ce5d2dea2dfa61b71875e7ffa9d3441c13dacc26a12e625f2')   # unchanged
         self.assertEqual(dxvk['dlls']['x64/d3d11.dll'], 'a73f41365c34efe20d41153f109618cbfee2fc701221dfd4e91f297d8458622e')
         import runtime04_pe
-        self.assertEqual(runtime04_pe.DXVK_NAME, '2.6.2-prospero3-ps5steam.2'); self.assertEqual(runtime04_pe.VKD3D_NAME, '3.0.1-ps5steam.2')
+        self.assertEqual(runtime04_pe.DXVK_NAME, c['dxvk']['build']); self.assertEqual(runtime04_pe.VKD3D_NAME, '3.0.1-ps5steam.2')
 
     def test_built_dlls(self):
         """The staged builds (.local/runtime04/pe/dlls) are the pinned DLLs; d3d12core carries 0002's messages."""
         c = lock()['components']
         base = ROOT / '.local/runtime04/pe'
         found = False
-        for comp in (c['dxvk'], c['vkd3d_proton']):
+        for comp in (dxvk21(), c['vkd3d_proton']):
             folder = base / comp['from']
             if not folder.is_dir():
                 continue
@@ -1172,7 +1177,7 @@ class Runtime21Components(unittest.TestCase):
         c = lock()['components']
         build = ROOT / '.local/runtime04/pe/build'
         ran = 0
-        for comp, repo, folder in ((c['dxvk'], build / 'dxvk-src', 'dxvk'), (c['vkd3d_proton'], build / 'vkd3d-proton-src', 'vkd3d-proton')):
+        for comp, repo, folder in ((dxvk21(), build / 'dxvk-src', 'dxvk'), (c['vkd3d_proton'], build / 'vkd3d-proton-src', 'vkd3d-proton')):
             patches = [PATCHES / p['file'] for p in comp['patches']]
             paths = sorted({f for p in patches for f in parts(p.read_text())})
             if folder == 'dxvk':
@@ -1368,8 +1373,8 @@ class Runtime21PackageLock(unittest.TestCase):
 
     def test_components(self):
         comps = lock()['components']
-        self.assertEqual(comps['dxvk']['build'], '2.6.2-prospero3-ps5steam.2')
-        self.assertEqual(len(comps['dxvk']['patches']), 7)
+        self.assertEqual(dxvk21()['build'], '2.6.2-prospero3-ps5steam.2')
+        self.assertEqual(len(dxvk21()['patches']), 7)
         self.assertEqual([Path(p['file']).name[:4] for p in comps['vkd3d_proton']['patches']], ['0001', '0002'])
 
 
@@ -1384,7 +1389,7 @@ class Runtime21Template(unittest.TestCase):
         b = contents(new, f'ps5steam/runtime/template/{VERSION}/')
         self.assertEqual(set(a), set(b))
         self.assertEqual({k for k in b if a[k] != b[k]}, TEMPLATE_CHANGED | {'template.json'})
-        flat = json.dumps(lock()['components']['dxvk']['dlls'])
+        flat = json.dumps(dxvk21()['dlls'])
         for name in ('d3d9.dll', 'd3d11.dll', 'dxgi.dll'):
             self.assertIn(b[f'drive_c/windows/system32/{name}'], flat, name)
 

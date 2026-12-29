@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT / "docker/runtime"))
 import network_deps  # noqa: E402
 import runtime_build as rb  # noqa: E402
 import runtime_manifest as rm  # noqa: E402
+from tests.test_runtime_prospero import FORK, VERSION  # noqa: E402
 
 SOURCES = ['release_fetch.c', 'runtime_fetch.c', 'runtime_prospero.c', 'app_paths.c', 'memory_budget.c', 'steam_transport.c',
            'steam_wire.c', 'net_platform.c', 'tls_platform.c', 'steam_inflate.c']
@@ -35,8 +36,6 @@ E = dict(ARG=-1, NET=-2, HTTP=-3, REDIRECT=-4, SIZE=-5, DIGEST=-6, IO=-7, SPACE=
          MANIFEST=-20, VERIFY=-21, PIN=-22, ROOT=-23)
 OK, MISSING, CORRUPT, OTHER = 0, 1, 2, 3
 STAGE = dict(CHECK=1, SPACE=2, DOWNLOAD=3, EXTRACT=4, VERIFY=5, COMMIT=6, CLEANUP=7, DONE=8)
-FORK = json.loads(rb.PW_LOCK.read_text())["fork"]
-VERSION = FORK["runtime_version"]        # runtime_fetch_run accepts only the current private pin
 MANIFEST = "ps5pcgl-runtime.json"        # RUNTIME_MANIFEST_NAME of the new family (docs/REBRAND.md)
 OLD = "0.2.0-ps5steam.36"                # the published release before it, old names (rollback, .kept-pw-)
 GBE = "release-2026_09_27"

@@ -1,0 +1,752 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 19:00:00 +0100
+Subject: [PATCH] vkd3d: decouple loader presents and trace DEATHLOOP backing
+
+Adapt Leonardo Lobato's observation in Playden PS5_Mesa b691dcd3d
+and ee4ab404 (MIT). Independent implementation on 0007's FIFO path.
+Only unsynced loader traffic with scheduling enabled may discard a
+frame before acquisition. Preserve ordinary queue and latency signals.
+Sample large backing requests separately from aliases and retry a
+device OOM once after returning idle scratch. LGPL-2.1-or-later.
+---
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index 4eaa178..a349ff7 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -71,8 +71,8 @@ void pw_report(void)
+             v[PW_SUBMIT]/1000, v[PW_PRESENT]/1000, v[PW_LATENCY]/1000, v[PW_PRE], v[PW_BACK],
+             v[PW_PRE_NS]/1000, v[PW_BACK_NS]/1000, v[PW_PREP]/1000);
+     if (pw_load)
+-        INFO("PW_LOAD match=%"PRIu64" fast=%"PRIu64" drop=%"PRIu64" cap_us=%"PRIu64"\n",
+-                v[PW_LOAD_MATCH], v[PW_LOAD_FAST], v[PW_LOAD_DROP], v[PW_LOAD_SLEEP]/1000);
++        INFO("PW_LOAD match=%"PRIu64" fast=%"PRIu64" drop=%"PRIu64"\n",
++                v[PW_LOAD_MATCH], v[PW_LOAD_FAST], v[PW_LOAD_DROP]);
+ }
+ 
+ static unsigned int pw_bucket(uint64_t ns)
+@@ -21727,6 +21727,7 @@ static void STDMETHODCALLTYPE d3d12_command_queue_UpdateTileMappings(ID3D12Comma
+     D3D12_TILE_REGION_SIZE region_size;
+     D3D12_TILE_RANGE_FLAGS range_flag;
+     UINT range_size, range_offset;
++    bool pw_bound = false;
+     size_t bind_infos_size = 0;
+     VkDeviceSize heap_offset;
+     uint32_t *bound_tiles;
+@@ -21865,6 +21866,7 @@ static void STDMETHODCALLTYPE d3d12_command_queue_UpdateTileMappings(ID3D12Comma
+                         goto fail;
+                     }
+ 
++                    pw_bound = true;
+                     bind->vk_memory = memory_heap->allocation.device_allocation.vk_memory;
+                     bind->vk_offset = memory_heap->allocation.offset + heap_offset;
+                 }
+@@ -21895,6 +21897,12 @@ static void STDMETHODCALLTYPE d3d12_command_queue_UpdateTileMappings(ID3D12Comma
+ 
+     vkd3d_free(bound_tiles);
+ 
++    /* A heap can alias many mappings. Record its capacity once, never
++     * charge a new allocation for each tile or for a NULL update. */
++    if (pw_deathloop && pw_bound && !__atomic_exchange_n(&memory_heap->pw_tiles, 1, __ATOMIC_RELAXED))
++        pw_burst_record(true, memory_heap->desc.SizeInBytes, memory_heap->allocation.heap_type,
++                d3d12_resource_is_texture(res) ? "tile_image" : "tile_buffer");
++
+     d3d12_resource_incref(res);
+     d3d12_command_queue_add_submission(command_queue, &sub);
+     return;
+diff --git a/libs/vkd3d/device.c b/libs/vkd3d/device.c
+index c740c31..9a699d0 100644
+--- a/libs/vkd3d/device.c
++++ b/libs/vkd3d/device.c
+@@ -1306,7 +1306,7 @@ static const struct vkd3d_debug_option vkd3d_config_options[] =
+     {"no_nvx", VKD3D_CONFIG_FLAG_NO_NVX},
+ };
+ 
+-bool pw_deathloop, pw_stats, pw_load;
++bool pw_deathloop, pw_stats, pw_load, pw_trim;
+ 
+ static void vkd3d_config_flags_init_once(void)
+ {
+@@ -1316,10 +1316,15 @@ static void vkd3d_config_flags_init_once(void)
+             !strcmp(config, "1") && vkd3d_get_program_name(config) && !ascii_strcasecmp(config, "Deathloop.exe");
+ 
+     pw_stats = pw_deathloop && vkd3d_get_env_var("PW_SYSCALL_STATS", config, sizeof(config)) && !strcmp(config, "1");
++    pw_trim = pw_deathloop &&
++            vkd3d_get_env_var("PW_VK_DRIVER", config, sizeof(config)) && !strcmp(config, "deathloop") &&
++            (!vkd3d_get_env_var("PW_DEATHLOOP_MEM", config, sizeof(config)) || !strcmp(config, "1") ||
++                    !strcmp(config, "budget") || !strcmp(config, "dedicated"));
+     pw_load = pw_deathloop &&
+             vkd3d_get_env_var("PW_VK_DRIVER", config, sizeof(config)) && !strcmp(config, "deathloop") &&
+             vkd3d_get_env_var("PW_DEATHLOOP_LOAD", config, sizeof(config)) &&
+             (!strcmp(config, "1") || !strcmp(config, "stats")) &&
++            vkd3d_get_env_var("WINE_PS5_SCHED", config, sizeof(config)) && !strcmp(config, "1") &&
+             !vkd3d_get_env_var("PW_FPS_LIMIT", config, sizeof(config));
+ 
+     vkd3d_get_env_var("VKD3D_CONFIG", config, sizeof(config));
+diff --git a/libs/vkd3d/heap.c b/libs/vkd3d/heap.c
+index 54c6ded..525ed3d 100644
+--- a/libs/vkd3d/heap.c
++++ b/libs/vkd3d/heap.c
+@@ -318,6 +318,7 @@ static HRESULT d3d12_heap_init(struct d3d12_heap *heap, struct d3d12_device *dev
+ 
+     memset(&alloc_info, 0, sizeof(alloc_info));
+     alloc_info.heap_desc = heap->desc;
++    alloc_info.pw_kind = "heap"; /* actual placement / tile use is observed separately */
+     alloc_info.host_ptr = host_address;
+ 
+     if ((alloc_info.heap_desc.Flags & D3D12_HEAP_FLAG_DENY_BUFFERS) &&
+diff --git a/libs/vkd3d/memory.c b/libs/vkd3d/memory.c
+index ef0bb46..6d35ec8 100644
+--- a/libs/vkd3d/memory.c
++++ b/libs/vkd3d/memory.c
+@@ -861,9 +861,46 @@ void vkd3d_free_device_memory(struct d3d12_device *device, const struct vkd3d_de
+         vkd3d_report_memory_budget(device);
+ }
+ 
++static bool pw_can_retry(const VkBaseInStructure *next)
++{
++    for (; next; next = next->pNext)
++        if (next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR ||
++                next->sType == VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT)
++            return false;
++    return true;
++}
++
++/* Only the device cache is idle. Command allocators own their lists until
++ * reset/destruction. Pop under the original lock, never destroy under it.
++ * Bound the loop even if another thread keeps returning scratch. */
++static uint64_t pw_trim_scratch(struct d3d12_device *device)
++{
++    uint64_t bytes = 0;
++    unsigned int i, j;
++    for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
++    {
++        struct d3d12_device_scratch_pool *pool = &device->scratch_pools[i];
++        for (j = 0; j < VKD3D_MAX_SCRATCH_BUFFER_COUNT; j++)
++        {
++            struct vkd3d_scratch_buffer scratch;
++            pthread_mutex_lock(&device->mutex);
++            if (!pool->scratch_buffer_count)
++            {
++                pthread_mutex_unlock(&device->mutex);
++                break;
++            }
++            scratch = pool->scratch_buffers[--pool->scratch_buffer_count];
++            pthread_mutex_unlock(&device->mutex);
++            bytes += scratch.allocation.device_allocation.size;
++            vkd3d_free_memory(device, &device->memory_allocator, &scratch.allocation);
++        }
++    }
++    return bytes;
++}
++
+ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+         VkDeviceSize size, VkMemoryPropertyFlags type_flags, const uint32_t base_type_mask,
+-        void *pNext, bool respect_budget, struct vkd3d_device_memory_allocation *allocation)
++        void *pNext, bool respect_budget, bool retry, struct vkd3d_device_memory_allocation *allocation)
+ {
+     const VkPhysicalDeviceMemoryProperties *memory_props = &device->memory_properties;
+     uint32_t type_mask, device_local_mask, candidate_mask, heap_index;
+@@ -921,7 +958,7 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+         {
+             return vkd3d_try_allocate_device_memory(device, size,
+                     type_flags & ~optional_flags,
+-                    base_type_mask, pNext, respect_budget, allocation);
++                    base_type_mask, pNext, respect_budget, retry, allocation);
+         }
+         else
+         {
+@@ -992,6 +1029,18 @@ static HRESULT vkd3d_try_allocate_device_memory(struct d3d12_device *device,
+     vkd3d_address_binding_tracker_mark_user_thread();
+ 
+     vr = VK_CALL(vkAllocateMemory(device->vk_device, &allocate_info, NULL, &allocation->vk_memory));
++    /* First normal attempt only. Never recurse, trim under the allocator
++     * or BAR lock, retry an import path, or hide a non-memory error. */
++    if (vr == VK_ERROR_OUT_OF_DEVICE_MEMORY && retry && pw_trim &&
++            !(rebar_budget && respect_budget) && pw_can_retry(pNext))
++    {
++        static unsigned int reports;
++        uint64_t released = pw_trim_scratch(device);
++        vr = VK_CALL(vkAllocateMemory(device->vk_device, &allocate_info, NULL, &allocation->vk_memory));
++        if (__atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 8)
++            INFO("PW_DL retry request=%"PRIu64" type=%u scratch=%"PRIu64" result=%d\n",
++                    size, allocate_info.memoryTypeIndex, released, vr);
++    }
+ 
+     if (vr == VK_SUCCESS)
+     {
+@@ -1071,7 +1120,7 @@ HRESULT vkd3d_allocate_device_memory(struct d3d12_device *device,
+     HRESULT hr;
+ 
+     hr = vkd3d_try_allocate_device_memory(device, size, type_flags,
+-            type_mask, pNext, respect_budget, allocation);
++            type_mask, pNext, respect_budget, true, allocation);
+ 
+     if (FAILED(hr) && (type_flags & optional_flags))
+     {
+@@ -1084,7 +1133,7 @@ HRESULT vkd3d_allocate_device_memory(struct d3d12_device *device,
+             {
+                 WARN("Memory allocation failed, falling back to system memory.\n");
+                 hr = vkd3d_try_allocate_device_memory(device, size,
+-                        type_flags & ~optional_flags, type_mask, pNext, respect_budget, allocation);
++                        type_flags & ~optional_flags, type_mask, pNext, respect_budget, false, allocation);
+             }
+             else if (!device->memory_info.fallback_domain.rt_ds_type_mask ||
+                     !device->memory_info.fallback_domain.sampled_type_mask ||
+@@ -1127,7 +1176,7 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
+ 
+     if ((vkd3d_config_flags & VKD3D_CONFIG_FLAG_USE_HOST_IMPORT_FALLBACK) ||
+         FAILED(hr = vkd3d_try_allocate_device_memory(device, size,
+-            type_flags, type_mask, &import_info, true, allocation)))
++            type_flags, type_mask, &import_info, true, false, allocation)))
+     {
+         if (FAILED(hr))
+             WARN("Failed to import host memory, hr %#x.\n", hr);
+@@ -1136,7 +1185,7 @@ static HRESULT vkd3d_import_host_memory(struct d3d12_device *device, void *host_
+          * so it's fine. */
+         hr = vkd3d_try_allocate_device_memory(device, size,
+                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+-                type_mask, pNext, true, allocation);
++                type_mask, pNext, true, false, allocation);
+     }
+ 
+     return hr;
+@@ -1229,6 +1278,105 @@ static void vkd3d_free_write_watch_pointer(void *pointer)
+ #endif
+ }
+ 
++/* Backing requests by normalized D3D12 heap type, including chunk
++ * parents and internal scratch. Never charge placed views or slices. */
++static uint64_t pw_backing[3];
++
++static void pw_account(const struct vkd3d_memory_allocation *a, int direction)
++{
++    unsigned int kind = a->heap_type == D3D12_HEAP_TYPE_READBACK ? 2 :
++            (a->heap_type == D3D12_HEAP_TYPE_UPLOAD || a->heap_type == D3D12_HEAP_TYPE_GPU_UPLOAD);
++    __atomic_fetch_add(&pw_backing[kind], direction * a->device_allocation.size, __ATOMIC_RELAXED);
++}
++
++/* Fixed space, no waits, logging or allocation on the recording path.
++ * Largest distinct sizes with multiplicity. "use" identifies placements,
++ * slices and first tile binds and never contributes to backing. */
++struct pw_large
++{
++    uint64_t bytes;
++    const char *kind;
++    unsigned int heap, count;
++};
++
++struct pw_burst
++{
++    uint64_t bytes;
++    struct pw_large top[6];
++};
++
++static struct pw_burst pw_bursts[2];
++static unsigned int pw_missed;
++static unsigned char pw_busy;
++
++void pw_burst_record(bool use, uint64_t bytes, unsigned int heap, const char *kind)
++{
++    struct pw_burst *burst = &pw_bursts[use];
++    unsigned int i, smallest = 0;
++
++    if (bytes < (1u << 20))
++        return;
++    if (__atomic_test_and_set(&pw_busy, __ATOMIC_ACQUIRE))
++    {
++        __atomic_fetch_add(&pw_missed, 1, __ATOMIC_RELAXED);
++        return;
++    }
++    burst->bytes += bytes;
++    for (i = 0; i < ARRAY_SIZE(burst->top); i++)
++    {
++        struct pw_large *item = &burst->top[i];
++        if (item->bytes == bytes && item->heap == heap && !strcmp(item->kind, kind))
++        {
++            item->count++;
++            goto done;
++        }
++        if (item->bytes < burst->top[smallest].bytes)
++            smallest = i;
++    }
++    if (bytes > burst->top[smallest].bytes)
++        burst->top[smallest] = (struct pw_large){bytes, kind, heap, 1};
++done:
++    __atomic_clear(&pw_busy, __ATOMIC_RELEASE);
++}
++
++/* Present keeps running during the long allocation-free part of a load.
++ * Drain there too, so the end of a burst doesn't need another allocation. */
++void pw_burst_flush(void)
++{
++    static uint64_t next;
++    struct pw_burst sample[2];
++    uint64_t now = vkd3d_get_current_time_ns(), due = __atomic_load_n(&next, __ATOMIC_RELAXED);
++    unsigned int i, j, missed;
++
++    if (now < due || __atomic_test_and_set(&pw_busy, __ATOMIC_ACQUIRE))
++        return;
++    if (now < __atomic_load_n(&next, __ATOMIC_RELAXED))
++    {
++        __atomic_clear(&pw_busy, __ATOMIC_RELEASE);
++        return;
++    }
++    __atomic_store_n(&next, now + 5000000000ull, __ATOMIC_RELAXED);
++    memcpy(sample, pw_bursts, sizeof(sample));
++    memset(pw_bursts, 0, sizeof(pw_bursts));
++    missed = __atomic_exchange_n(&pw_missed, 0, __ATOMIC_RELAXED);
++    __atomic_clear(&pw_busy, __ATOMIC_RELEASE);
++
++    if (sample[0].bytes < (64u << 20) && sample[1].bytes < (64u << 20) && !missed)
++        return;
++    INFO("PW_DL burst backing=%"PRIu64" use=%"PRIu64" missed=%u other=%"PRIu64" upload=%"PRIu64
++            " readback=%"PRIu64"\n", sample[0].bytes, sample[1].bytes, missed,
++            __atomic_load_n(&pw_backing[0], __ATOMIC_RELAXED), __atomic_load_n(&pw_backing[1], __ATOMIC_RELAXED),
++            __atomic_load_n(&pw_backing[2], __ATOMIC_RELAXED));
++    for (i = 0; i < ARRAY_SIZE(sample); i++)
++        for (j = 0; j < ARRAY_SIZE(sample[i].top); j++)
++        {
++            const struct pw_large *item = &sample[i].top[j];
++            if (item->bytes)
++                INFO("PW_DL large use=%u bytes=%"PRIu64" heap=%u kind=%s count=%u\n",
++                        i, item->bytes, item->heap, item->kind, item->count);
++        }
++}
++
+ static void vkd3d_memory_allocation_free(const struct vkd3d_memory_allocation *allocation, struct d3d12_device *device, struct vkd3d_memory_allocator *allocator)
+ {
+     const struct vkd3d_vk_device_procs *vk_procs = &device->vk_procs;
+@@ -1255,6 +1403,8 @@ static void vkd3d_memory_allocation_free(const struct vkd3d_memory_allocation *a
+     if (allocation->flags & VKD3D_ALLOCATION_FLAG_GLOBAL_BUFFER)
+         VK_CALL(vkDestroyBuffer(device->vk_device, allocation->resource.vk_buffer, NULL));
+ 
++    if (pw_deathloop)
++        pw_account(allocation, -1);
+     vkd3d_free_device_memory(device, &allocation->device_allocation);
+ }
+ 
+@@ -1440,7 +1590,7 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+     else if (info->flags & VKD3D_ALLOCATION_FLAG_NO_FALLBACK)
+     {
+         hr = vkd3d_try_allocate_device_memory(device, memory_requirements.size, type_flags,
+-                type_mask, &flags_info, true, &allocation->device_allocation);
++                type_mask, &flags_info, true, false, &allocation->device_allocation);
+     }
+     else
+     {
+@@ -1454,6 +1604,9 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+         return hr;
+     }
+ 
++    if (pw_deathloop)
++        pw_account(allocation, 1);
++
+     /* Map memory if the allocation was requested to be host-visible,
+      * but do not map if the allocation was meant to be device-local
+      * since that may negatively impact performance. */
+@@ -1536,6 +1689,10 @@ static HRESULT vkd3d_memory_allocation_init(struct vkd3d_memory_allocation *allo
+         vkd3d_memory_transfer_queue_fill_allocation(&device->memory_transfers, allocation, 0xff);
+     }
+ 
++    if (pw_deathloop)
++        pw_burst_record(false, allocation->device_allocation.size, allocation->heap_type,
++                info->pw_kind ? info->pw_kind : "scratch");
++
+     TRACE("Created allocation %p on memory type %u (%"PRIu64" bytes).\n",
+             allocation, allocation->device_allocation.vk_memory_type, allocation->resource.size);
+     return S_OK;
+@@ -1825,6 +1982,7 @@ static HRESULT vkd3d_memory_allocator_try_add_chunk(struct vkd3d_memory_allocato
+     /* sub-allocations are always explicitly cleared if needed on the outside. */
+     alloc_info.heap_flags = heap_flags | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED;
+     alloc_info.flags = VKD3D_ALLOCATION_FLAG_NO_FALLBACK;
++    alloc_info.pw_kind = "chunk";
+     alloc_info.optional_memory_properties = optional_properties;
+     alloc_info.vk_memory_priority = vkd3d_convert_to_vk_prio(D3D12_RESIDENCY_PRIORITY_NORMAL);
+     alloc_info.explicit_global_buffer_usage = 0;
+@@ -2056,6 +2214,40 @@ static bool vkd3d_memory_info_allow_suballocate(struct d3d12_device *device,
+     return info->memory_requirements.size < VKD3D_MEMORY_IMAGE_HEAP_SUBALLOCATE_THRESHOLD;
+ }
+ 
++/* No nested locks or logging while locked. Sample before allocation,
++ * including immediately before bursts of small heap requests. */
++static void pw_memory_sample(struct d3d12_device *device, struct vkd3d_memory_allocator *allocator)
++{
++    static uint64_t next;
++    uint64_t now = vkd3d_get_current_time_ns(), due = __atomic_load_n(&next, __ATOMIC_RELAXED);
++    uint64_t chunks = 0, holes = 0, cached = 0;
++    size_t i, j;
++
++    if (now < due || !__atomic_compare_exchange_n(&next, &due, now + 5000000000ull,
++            false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++        return;
++
++    pw_burst_flush();
++    pthread_mutex_lock(&allocator->mutex);
++    for (i = 0; i < allocator->chunks_count; i++)
++    {
++        const struct vkd3d_memory_chunk *chunk = allocator->chunks[i];
++        chunks += chunk->allocation.resource.size;
++        for (j = 0; j < chunk->free_ranges_count; j++)
++            holes += chunk->free_ranges[j].length;
++    }
++    pthread_mutex_unlock(&allocator->mutex);
++    pthread_mutex_lock(&device->mutex);
++    for (i = 0; i < VKD3D_SCRATCH_POOL_KIND_COUNT; i++)
++        cached += device->scratch_pools[i].scratch_buffer_count * device->scratch_pools[i].block_size;
++    pthread_mutex_unlock(&device->mutex);
++
++    INFO("PW_DL heaps other=%"PRIu64" upload=%"PRIu64" readback=%"PRIu64
++            " chunks=%"PRIu64" holes=%"PRIu64" cached=%"PRIu64"\n",
++            __atomic_load_n(&pw_backing[0], __ATOMIC_RELAXED), __atomic_load_n(&pw_backing[1], __ATOMIC_RELAXED),
++            __atomic_load_n(&pw_backing[2], __ATOMIC_RELAXED), chunks, holes, cached);
++}
++
+ HRESULT vkd3d_allocate_memory(struct d3d12_device *device, struct vkd3d_memory_allocator *allocator,
+         const struct vkd3d_allocate_memory_info *info, struct vkd3d_memory_allocation *allocation)
+ {
+@@ -2065,6 +2257,8 @@ HRESULT vkd3d_allocate_memory(struct d3d12_device *device, struct vkd3d_memory_a
+     bool suballocate;
+     HRESULT hr;
+ 
++    if (pw_deathloop)
++        pw_memory_sample(device, allocator);
+     suballocate = vkd3d_memory_info_allow_suballocate(device, info);
+ 
+     /* If we're allocating Vulkan memory directly,
+@@ -2099,6 +2293,9 @@ HRESULT vkd3d_allocate_memory(struct d3d12_device *device, struct vkd3d_memory_a
+     if (FAILED(hr))
+         return hr;
+ 
++    if (pw_deathloop && suballocate && info->pw_kind)
++        pw_burst_record(true, allocation->resource.size, allocation->heap_type, info->pw_kind);
++
+     if (!vkd3d_is_imported_allocation(info))
+     {
+         if (needs_command_clear)
+@@ -2150,6 +2347,7 @@ HRESULT vkd3d_allocate_heap_memory(struct d3d12_device *device, struct vkd3d_mem
+     alloc_info.memory_requirements.size = info->heap_desc.SizeInBytes;
+     alloc_info.heap_properties = info->heap_desc.Properties;
+     alloc_info.heap_flags = info->heap_desc.Flags;
++    alloc_info.pw_kind = info->pw_kind;
+     alloc_info.host_ptr = info->host_ptr;
+     alloc_info.vk_memory_priority = info->vk_memory_priority;
+     alloc_info.explicit_global_buffer_usage = info->explicit_global_buffer_usage;
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index b7f9a9f..1009c1d 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -4166,6 +4166,18 @@ HRESULT d3d12_resource_create_borrowed(struct d3d12_device *device, const D3D12_
+     return hr;
+ }
+ 
++static const char *pw_resource_kind(const struct d3d12_resource *resource)
++{
++    if (resource->flags & VKD3D_RESOURCE_ACCELERATION_STRUCTURE ||
++            resource->desc.Flags & D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE)
++        return "as";
++    if (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
++        return "depth";
++    if (resource->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
++        return "rt";
++    return d3d12_resource_is_texture(resource) ? "image" : "buffer";
++}
++
+ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc,
+         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, D3D12_RESOURCE_STATES initial_state,
+         const D3D12_CLEAR_VALUE *optimized_clear_value,
+@@ -4214,6 +4226,7 @@ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12
+         VK_CALL(vkGetImageMemoryRequirements2(device->vk_device, &image_info, &memory_requirements));
+ 
+         memset(&allocate_info, 0, sizeof(allocate_info));
++        allocate_info.pw_kind = pw_resource_kind(object);
+         allocate_info.memory_requirements = memory_requirements.memoryRequirements;
+         allocate_info.heap_flags = heap_flags;
+         allocate_info.explicit_global_buffer_usage = 0;
+@@ -4352,6 +4365,7 @@ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12
+         if (object->flags & VKD3D_RESOURCE_LINEAR_STAGING_COPY)
+         {
+             memset(&allocate_info, 0, sizeof(allocate_info));
++            allocate_info.pw_kind = "staging";
+             allocate_info.memory_requirements.size = vkd3d_compute_resource_layouts_from_desc(device, desc, NULL);
+             allocate_info.memory_requirements.alignment = D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+             allocate_info.memory_requirements.memoryTypeBits = ~0u;
+@@ -4375,6 +4389,7 @@ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12
+         struct vkd3d_allocate_heap_memory_info allocate_info;
+ 
+         memset(&allocate_info, 0, sizeof(allocate_info));
++        allocate_info.pw_kind = pw_resource_kind(object);
+         allocate_info.heap_desc.Properties = *heap_properties;
+         allocate_info.heap_desc.Alignment = object->desc.Alignment;
+         allocate_info.heap_desc.SizeInBytes = align(desc->Width, allocate_info.heap_desc.Alignment);
+@@ -4547,6 +4562,7 @@ HRESULT d3d12_resource_create_placed(struct d3d12_device *device, const D3D12_RE
+ 
+             /* Allocate video memory for the actual image resource */
+             memset(&allocate_info, 0, sizeof(allocate_info));
++            allocate_info.pw_kind = pw_resource_kind(object);
+             allocate_info.memory_requirements = memory_requirements;
+             allocate_info.heap_properties.Type = D3D12_HEAP_TYPE_DEFAULT;
+             allocate_info.heap_flags = 0;
+@@ -4644,6 +4660,8 @@ HRESULT d3d12_resource_create_placed(struct d3d12_device *device, const D3D12_RE
+         vkd3d_breadcrumb_tracer_register_placed_resource(heap, object, heap_offset, required_size);
+ #endif
+ 
++    if (pw_deathloop)
++        pw_burst_record(true, required_size, heap->allocation.heap_type, pw_resource_kind(object));
+     *resource = object;
+     return S_OK;
+ 
+diff --git a/libs/vkd3d/swapchain.c b/libs/vkd3d/swapchain.c
+index d246847..c370b01 100644
+--- a/libs/vkd3d/swapchain.c
++++ b/libs/vkd3d/swapchain.c
+@@ -145,8 +145,13 @@ struct present_wait_entry
+  * either worker. Only the decision travels with the request. */
+ struct pw_load_state
+ {
+-    uint64_t flushes, quick, last_ns, acquire_ns;
+-    unsigned int streak, drops;
++    uint64_t flushes, quick, last_ns, acquire_ns, image_ns;
++    unsigned int streak;
++    struct
++    {
++        uint64_t start;
++        unsigned int calls, zero, probes, fresh, quick, warm, limited, fast, drop;
++    } sample;
+ };
+ 
+ #if defined(_WIN32)
+@@ -1063,6 +1068,25 @@ static bool dxgi_vk_swap_chain_present_is_occluded(struct dxgi_vk_swap_chain *ch
+ #endif
+ }
+ 
++/* Count Present calls separately from displayed flips, even without the
++ * opt-in syscall trace. No worker reads or writes these counters. */
++static void pw_load_report(struct pw_load_state *load)
++{
++    uint64_t now = vkd3d_get_current_time_ns();
++    if (!load->sample.start)
++        load->sample.start = now;
++    if (now - load->sample.start < 5000000000ull)
++        return;
++
++    INFO("PW_DL present enabled=%u ms=%"PRIu64" calls=%u zero=%u probes=%u fresh=%u quick=%u "
++            "warm=%u limited=%u fast=%u drop=%u\n", (unsigned int)pw_load,
++            (now - load->sample.start) / 1000000, load->sample.calls, load->sample.zero,
++            load->sample.probes, load->sample.fresh, load->sample.quick, load->sample.warm,
++            load->sample.limited, load->sample.fast, load->sample.drop);
++    memset(&load->sample, 0, sizeof(load->sample));
++    load->sample.start = now;
++}
++
+ static void dxgi_vk_swap_chain_present_callback(void *chain);
+ static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
+         struct dxgi_vk_swap_chain_present_request *request, UINT flags, bool plain);
+@@ -1237,8 +1261,19 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChain2 *i
+     request->pw_fast = request->pw_drop = false;
+     request->pw_acquire = pw_acquire_before_enqueue(chain, request, PresentFlags,
+             !pPresentParameters && !low_latency_enable);
+-    if (pw_load && !request->pw_drop && request->pw_acquire != VK_SUCCESS)
+-        memset(&chain->user.load, 0, sizeof(chain->user.load));
++    if (pw_deathloop)
++    {
++        struct pw_load_state *load = &chain->user.load;
++        load->sample.calls++;
++        load->sample.zero += !SyncInterval;
++        load->sample.fast += request->pw_fast;
++        load->sample.drop += request->pw_drop;
++        if (!request->pw_drop && request->pw_acquire != VK_SUCCESS)
++        {
++            load->streak = 0;
++            load->last_ns = load->image_ns = 0;
++        }
++    }
+     chain->user.blit_count += 1;
+     d3d12_command_queue_enqueue_callback(chain->queue, dxgi_vk_swap_chain_present_callback, chain);
+ 
+@@ -1258,6 +1293,11 @@ static HRESULT STDMETHODCALLTYPE dxgi_vk_swap_chain_Present(IDXGIVkSwapChain2 *i
+         pw_time(PW_LATENCY, start, pw_now());
+     }
+     pw_report();
++    if (pw_deathloop)
++    {
++        pw_load_report(&chain->user.load);
++        pw_burst_flush();
++    }
+ 
+     /* For latency debug purposes. Consider a frame to begin when we return from Present() with the next user index set.
+      * This isn't necessarily correct if the application does WaitSingleObject() on the latency right after this call.
+@@ -2858,69 +2898,63 @@ static VkResult dxgi_vk_swap_chain_ensure_unsignaled_acquire_semaphore(struct dx
+     return vr;
+ }
+ 
+-static void dxgi_vk_swap_chain_platform_sleep_for_ns(struct platform_sleep_state *, uint64_t);
+-
+-/* Count completions between consecutive presents on this same D3D queue.
+- * Some intervals have a second flush. A short matched Execute-to-publication
+- * and a retired previous frame are conservative proxies, not GPU timestamps. */
++/* Leonardo Lobato (Playden PS5_Mesa b691dcd3d, ee4ab404, MIT) observed
++ * that the game requests unsynced presents to advance its loader. Use the
++ * existing private FIFO path as a nonblocking producer. No new WSI mode,
++ * kept image or cancellation of a flip already owned by VideoOut. */
+ static bool pw_load_frame(struct dxgi_vk_swap_chain *chain,
+         const struct dxgi_vk_swap_chain_present_request *request, UINT flags, bool plain)
+ {
+-    const struct vkd3d_vk_device_procs *vk_procs = &chain->queue->device->vk_procs;
+     struct pw_load_state *load = &chain->user.load;
+     uint64_t quick = __atomic_load_n(&chain->queue->pw_quick, __ATOMIC_ACQUIRE);
+     uint64_t flushes = __atomic_load_n(&chain->queue->pw_flushes, __ATOMIC_RELAXED);
+-    uint64_t count = flushes - load->flushes;
+-    uint64_t now, target, completed, elapsed;
+-    const uint64_t interval = 8333334; /* <=120/s, no catch-up */
++    uint64_t count = flushes - load->flushes, short_count = quick - load->quick;
++    uint64_t now = vkd3d_get_current_time_ns(), target;
+ 
+     load->flushes = flushes;
+-    if (!plain || flags || request->swap_interval > 1 || request->modifies_hdr_metadata ||
+-            request->swap_interval != chain->request.swap_interval ||
+-            chain->queue->desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
++    load->quick = quick;
++    load->sample.probes++;
++    /* Track 0007's timing conditions without requiring publication within
++     * a scheduler time slice. They measure CPU scheduling as well as work. */
++    if (count && count <= 2)
++    {
++        load->sample.fresh++;
++        if (short_count == count)
++        {
++            load->sample.quick++;
++            if (load->last_ns && now - load->last_ns <= 12000000 &&
++                    load->acquire_ns >= 8000000 && load->acquire_ns <= 24000000)
++                load->sample.warm++;
++        }
++    }
++
++    /* Only plain, unsynced presents (possibly DXGI_PRESENT_ALLOW_TEARING).
++     * One or two fresh 0->1 signals on this same direct queue per frame.
++     * Stop on the first synced, unrelated, stalled or reconfigured frame. */
++    if (!plain || (flags & ~0x200u) || request->swap_interval || chain->request.swap_interval ||
++            request->modifies_hdr_metadata || chain->queue->desc.Type != D3D12_COMMAND_LIST_TYPE_DIRECT ||
+             chain->present.timing || chain->present.override_present_mode ||
+             chain->present.compatible_unlocked_present_mode || chain->frame_rate_limit.has_user_override ||
+-            !count || count > 2 || quick - load->quick != count || load->drops >= 2)
++            !count || count > 2 || !load->last_ns || now - load->last_ns > 50000000)
+         goto normal;
+     pthread_mutex_lock(&chain->frame_rate_limit.lock);
+     target = chain->frame_rate_limit.target_interval_ns;
+     pthread_mutex_unlock(&chain->frame_rate_limit.lock);
+-    if ((target && (target < 16500000 || target > 16800000)) ||
+-            VK_CALL(vkGetSemaphoreCounterValue(chain->queue->device->vk_device,
+-                    chain->present.vk_complete_semaphore, &completed)) != VK_SUCCESS ||
+-            completed < chain->user.present_count - 1)
++    if (target)
++    {
++        load->sample.limited++;
+         goto normal;
++    }
+ 
+-    now = vkd3d_get_current_time_ns();
+-    elapsed = now - load->last_ns;
+-    if (!load->last_ns || elapsed > 12000000)
+-        goto normal;
+-    if (load->streak < 8)
+-    {
+-        /* Require actual FIFO backpressure on each warm-up frame. */
+-        if (load->acquire_ns < 8000000 || load->acquire_ns > 24000000)
+-            goto normal;
++    if (load->streak < 4)
+         ++load->streak;
+-    }
+-    load->quick = quick;
+     pw_add(PW_LOAD_MATCH, 1);
+-    if (load->streak < 8)
+-        return false;
+-    if (elapsed < interval)
+-    {
+-        uint64_t start = now;
+-        dxgi_vk_swap_chain_platform_sleep_for_ns(&chain->frame_rate_limit.sleep_state, interval - elapsed + 100000);
+-        now = vkd3d_get_current_time_ns();
+-        pw_time(PW_LOAD_SLEEP, start, now);
+-        if (now - load->last_ns < interval || now - load->last_ns > 12000000)
+-            goto normal;
+-    }
+-    return true;
++    /* Give the ordinary acquire a turn if the display stopped progressing.
++     * A zero-timeout miss need never enqueue a blit or sleep a refresh. */
++    return load->streak == 4 && load->image_ns && now - load->image_ns < 50000000;
+ 
+ normal:
+-    load->quick = quick;
+     load->streak = 0;
+-    load->drops = 0;
+     return false;
+ }
+ 
+@@ -3000,13 +3034,13 @@ static VkResult pw_acquire_before_enqueue(struct dxgi_vk_swap_chain *chain,
+         if (request->pw_fast && vr == VK_NOT_READY)
+         {
+             request->pw_drop = true;
+-            ++load->drops;
+             pw_add(PW_LOAD_DROP, 1);
+         }
+         else
+         {
+-            load->drops = 0;
+-            if (vr != VK_SUCCESS)
++            if (vr == VK_SUCCESS)
++                load->image_ns = load->last_ns;
++            else
+                 request->pw_fast = false;
+         }
+         if (request->pw_fast)
+diff --git a/libs/vkd3d/vkd3d_private.h b/libs/vkd3d/vkd3d_private.h
+index 5cffce4..3b115af 100644
+--- a/libs/vkd3d/vkd3d_private.h
++++ b/libs/vkd3d/vkd3d_private.h
+@@ -584,18 +584,20 @@ void d3d_destruction_notifier_init(struct d3d_destruction_notifier *notifier, IU
+ void d3d_destruction_notifier_free(struct d3d_destruction_notifier *notifier);
+ void d3d_destruction_notifier_notify(struct d3d_destruction_notifier *notifier);
+ 
+-extern bool pw_deathloop, pw_stats, pw_load;
++extern bool pw_deathloop, pw_stats, pw_load, pw_trim;
+ enum pw_metric
+ {
+     PW_CREATED, PW_SIGNAL, PW_CPU_SIGNAL, PW_FRESH, PW_DONE, PW_POLL, PW_HIT,
+     PW_DIRECT, PW_COMPUTE, PW_COPY, PW_SAME, PW_SAME_VK, PW_IN_CALLER, PW_IN_WORKER, PW_DURING, PW_PUSH_LOCK, PW_PUSH_HELD,
+     PW_POST, PW_WORKER, PW_VK_WAIT, PW_PROBE, PW_READY, PW_LAG, PW_LOCK, PW_HELD,
+     PW_SUBMIT, PW_PRESENT, PW_LATENCY, PW_PRE, PW_BACK, PW_PRE_NS, PW_BACK_NS, PW_PREP,
+-    PW_LOAD_MATCH, PW_LOAD_FAST, PW_LOAD_DROP, PW_LOAD_SLEEP,
++    PW_LOAD_MATCH, PW_LOAD_FAST, PW_LOAD_DROP,
+     PW_END_TO_END, PW_EXECUTE = PW_END_TO_END + 5, PW_COUNT = PW_EXECUTE + 5
+ };
+ extern uint64_t pw_counts[PW_COUNT];
+ void pw_report(void);
++void pw_burst_record(bool use, uint64_t bytes, unsigned int heap, const char *kind);
++void pw_burst_flush(void);
+ 
+ static inline void pw_add(enum pw_metric metric, uint64_t n)
+ {
+@@ -798,6 +800,7 @@ struct vkd3d_memory_chunk;
+ 
+ struct vkd3d_allocate_memory_info
+ {
++    const char *pw_kind; /* static diagnostic tag */
+     VkMemoryRequirements memory_requirements;
+     D3D12_HEAP_PROPERTIES heap_properties;
+     D3D12_HEAP_FLAGS heap_flags;
+@@ -811,6 +814,7 @@ struct vkd3d_allocate_memory_info
+ 
+ struct vkd3d_allocate_heap_memory_info
+ {
++    const char *pw_kind;
+     D3D12_HEAP_DESC heap_desc;
+     void *host_ptr;
+     uint32_t extra_allocation_flags;
+@@ -1026,6 +1030,7 @@ struct d3d12_heap
+     LONG refcount;
+ 
+     D3D12_HEAP_DESC desc;
++    unsigned int pw_tiles;
+     struct vkd3d_memory_allocation allocation;
+ 
+     priority_info priority;

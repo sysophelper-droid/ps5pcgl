@@ -30,7 +30,8 @@ mkdir -p /out /work
 
 fetch() { # fetch DIR REPOSITORY COMMIT: a clean checkout of exactly COMMIT
     local dir=$1 repo=$2 commit=$3
-    if [[ $(git -C "$dir" rev-parse HEAD 2>/dev/null || true) != "$commit" ]]; then
+    # The last title build leaves HEAD on the final patch, with the base still cached.
+    if ! git -C "$dir" cat-file -e "$commit^{commit}" 2>/dev/null; then
         rm -rf "$dir"; git init -q "$dir"
         git -C "$dir" fetch -q --depth 1 "$repo" "$commit" || fail "cannot fetch $commit from $repo"
         git -C "$dir" checkout -q --detach FETCH_HEAD

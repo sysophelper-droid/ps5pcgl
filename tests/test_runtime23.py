@@ -1571,6 +1571,7 @@ class Runtime23Dxvk3(unittest.TestCase):
         self.assertEqual([(p['file'], p['sha256']) for p in current_or_previous(d, 'patches')],
                          [(f'dxvk3/{p.name}', sha256(p)) for p in dxvk3_series()])
         dxvk = pw['components']['dxvk']                                 # the default stays 2.6.2
+        dxvk = dxvk.get('previous', {}).get('0.2.0-ps5pcgl.46', dxvk)
         self.assertEqual(dxvk['build'], '2.6.2-prospero3-ps5steam.2')
         self.assertEqual(dxvk['dlls'], DXVK2_DLLS_22)
         self.assertIn('dxvk3', pw['fork']['capabilities'])

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 21:43:00 +0100
+Subject: [PATCH] wine: hide .ps5steam from PS5 directory queries
+
+Wine 1321 keeps launcher metadata out of recursive game scans.
+---
+diff --git a/wine/patches/1321-ntdll-ps5-omit-ps5steam-from-directory-listings.patch b/wine/patches/1321-ntdll-ps5-omit-ps5steam-from-directory-listings.patch
+new file mode 100644
+index 000000000000..0d5717289ac6
+--- /dev/null
++++ b/wine/patches/1321-ntdll-ps5-omit-ps5steam-from-directory-listings.patch
+@@ -0,0 +1,37 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: sysophelper <sysophelper@gmail.com>
++Date: Tue, 29 Dec 2026 21:43:00 +0100
++Subject: [PATCH] ntdll: PS5: omit .ps5steam from directory listings
++
++Alan Wake keeps its pack mask in a 32-slot string ring. Walking the
++launcher's metadata and two subdirectories spends nine extra slots
++before data and overwrites the mask. Other games can scan this tree too.
++
++Skip only the exact displayed name before caching or indexing it.
++Leave named opens and scans inside the directory alone. Set
++PW_SHOW_PS5STEAM=1 to restore discovery. Nothing changes off PS5.
++---
++diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
++index 9cbdf0a0267b..fd3970a4f7aa 100644
++--- a/dlls/ntdll/unix/file.c
+++++ b/dlls/ntdll/unix/file.c
++@@ -544,7 +544,18 @@ static BOOL add_dir_data_names( struct dir_data *data, const WCHAR *long_name,
++ {
++     static const WCHAR empty[1];
++     struct dir_data_names *names = data->names;
++-
+++#ifdef __PROSPERO__
+++    static const WCHAR launcherW[] = {'.','p','s','5','s','t','e','a','m',0};
+++
+++    /* Skip .ps5steam in the query result only. Match the Windows basename
+++     * even for a short-name mask. Path lookup has its own directory scan. */
+++    if (long_name[0] == '.' && !wcscmp( long_name, launcherW ))
+++    {
+++        const char *show = getenv( "PW_SHOW_PS5STEAM" );
+++        if (!show || strcmp( show, "1" )) return TRUE;
+++    }
+++#endif
+++
++     if (data->count >= data->size)
++     {
++         unsigned int new_size = max( data->size * 2, dir_data_names_initial_size );

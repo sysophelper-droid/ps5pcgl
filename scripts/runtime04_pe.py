@@ -70,11 +70,12 @@ VKD3D_ARCHES = ("x64", "x86")
 DXVK = {"version": "2.6.2-prospero3", "repository": "https://github.com/mpereiraesaa/dxvk.git",
         "commit": "4228f2e06b410df7ea3f552f07c2fd7c9d368df6", "license": "Zlib"}
 # 0.2.0-ps5steam.21: + 0007, a shared D3D11 fence that cannot be exported gives out no handle (leolobato/dxvk, Metro Redux).
-DXVK_NAME = "2.6.2-prospero3-ps5steam.2"
+DXVK_NAME = "2.6.2-prospero3-ps5pcgl.3"
 DXVK_PATCH_ORIGIN = "bornaradusin/PC5 patches/dxvk (Zlib)"
 DXVK_PATCH_ORIGINS = {"dxvk/0007-dxvk-A-fence-that-cannot-be-exported-gives-out-no-sh.patch":
                       "leolobato/dxvk 7337645df57b4d0543459a52a146c922c1a53e7b (v2.6.2-fence-fix.1; doitsujin/dxvk#6028), "
-                      "adapted (Zlib)"}
+                      "adapted (Zlib)",
+                      "dxvk/0008-deathloop-dxgi-samples.patch": "PS5 PC Game Launcher (sysophelper), Zlib"}
 DXVK_DLLS = ("d3d8", "d3d9", "d3d10core", "d3d11", "dxgi")
 # 0.2.0-ps5steam.23 (PEERS C37, docs/NIGHT_PLAN_2026-11-16_BC.md): DXVK 3.1.1 beside the default 2.6.2, for games
 # whose profile asks for it (capability dxvk3). patches/dxvk3: the 2.6.2-prospero3 changes (mpereiraesaa/dxvk v2.6.2..4228f2e0;
@@ -243,7 +244,8 @@ def dxvk_build(args, spec: dict, name: str, series: str, epoch: int) -> None:
     src = Path(args.source).resolve()
     if subprocess.run(["git", "-C", str(src), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip() != spec["commit"]:
         raise Error(f"{src} is not DXVK {spec['commit']} (git clone + submodule update --init --recursive)")
-    patches = OUT / "patches" / series
+    # The old private staging directory stops at 0007. Use the actual release inputs.
+    patches = (ROOT / "third_party/prospero-win/patches" if series == "dxvk" else OUT / "patches") / series
     if not sorted(patches.glob("*.patch")):
         raise Error(f"no patches in {patches}")
     LOGS.mkdir(parents=True, exist_ok=True)
@@ -262,13 +264,16 @@ def dxvk_build(args, spec: dict, name: str, series: str, epoch: int) -> None:
     assert script.count("for dll in " + " ".join(DXVK_DLLS)) == 2 and "-Dbuild_id=false" in script
     assert (series == "dxvk3") == ("am -q --keep-non-patch" in script) and script.count('-j"${JOBS:-3}" install') == 1
     (ctx / "build-dxvk.sh").write_text(script)
-    with (LOGS / "vkd3d-image.log").open("w") as log:
-        if docker("build", "-t", BUILD_IMAGE, str(ctx), stdout=log, stderr=subprocess.STDOUT).returncode:
-            raise Error("build image (logs/vkd3d-image.log)")
+    offline = os.environ.get("PS5PCGL_RUNTIME_OFFLINE") == "1"
+    if not offline:
+        with (LOGS / "vkd3d-image.log").open("w") as log:
+            if docker("build", "-t", BUILD_IMAGE, str(ctx), stdout=log, stderr=subprocess.STDOUT).returncode:
+                raise Error("build image (logs/vkd3d-image.log)")
     work = OUT / f"build/{series}-out"
     for round_ in ("1", "2"):
         with (LOGS / f"{series}-build-{round_}.log").open("w") as log:
-            r = docker("run", "--rm", "-v", f"{src}:/src:ro", "-v", f"{patches}:/patches:ro", "-v", f"{work}:/out",
+            r = docker("run", "--rm", *(["--pull=never", "--network=none"] if offline else []),
+                       "-v", f"{src}:/src:ro", "-v", f"{patches}:/patches:ro", "-v", f"{work}:/out",
                        "-v", f"{ctx}:/scripts:ro", "-e", f"COMMIT={spec['commit']}", "-e", f"ROUND={round_}",
                        "-e", f"SOURCE_DATE_EPOCH={epoch}", "-e", f"JOBS={args.jobs}", BUILD_IMAGE,
                        "bash", "/scripts/build-dxvk.sh", stdout=log, stderr=subprocess.STDOUT)

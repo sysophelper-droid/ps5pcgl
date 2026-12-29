@@ -25,11 +25,9 @@ import unittest
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
-# PS5PCGL_PRIVATE_RUNTIME_VERSION follows the lock's current runtime (runtime_fetch_run accepts only that pin)
-PRIVATE_RUNTIME = json.loads((ROOT / 'third_party/prospero-win/UPSTREAM.json').read_text())['fork']['runtime_version']
 sys.path.insert(0, str(ROOT / 'tests'))
 import make_test_pe  # noqa: E402
-from tests.test_runtime_prospero import fork_parsers, build_contract  # noqa: E402
+from tests.test_runtime_prospero import VERSION as PRIVATE_RUNTIME, fork_parsers, build_contract  # noqa: E402
 
 ENV = {**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0', 'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1'}
 SOURCES = ['game_launch.c', 'local_batch.c', 'gog_task.c', 'cef_proxy.c', 'i18n.c', 'i18n_plural.c', 'app_paths.c', 'install_store.c', 'storage_targets.c', 'pe_image.c', 'steamstub.c', 'game_profile.c',

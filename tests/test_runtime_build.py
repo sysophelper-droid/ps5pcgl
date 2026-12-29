@@ -965,7 +965,11 @@ class WinePs5Pins(unittest.TestCase):
                                                                        "x86_64-windows/xlive.dll", "i386-windows/xlive.dll",
                                                                        "x86_64-unix/ntdll.prx.elf"])
         self.assertEqual(set(self.wine["modules_sha256"]), set(self.wine["ship"]))
-        self.assertTrue(all(len(v) == 64 for v in self.wine["modules_sha256"].values()))
+        before = pending_release(self.pw)
+        for name, value in self.wine["modules_sha256"].items():
+            if before and not value:
+                value = self.wine["previous_modules_sha256"][before][name]
+            self.assertRegex(value, r"^[0-9a-f]{64}$", name)
         self.assertTrue(all(rb.ship_name_ok(name) for name in self.wine["ship"]))
         self.assertEqual(self.wine["previous_modules_sha256"]["0.2.0-ps5steam.2"],
                          {"x86_64-unix/ntdll.prx": "9c6d95bf40161bbbdbe645a2774c4408d85c0011c11095bd7a740bdf466b93d5"})
@@ -2138,7 +2142,8 @@ class Components23(unittest.TestCase):
         self.assertIn("dxvk3", rm.CAPABILITIES)
         self.assertIn("dxvk3", self.pw["fork"]["capabilities"])
         # The default stays DXVK 2.6.2 in the template.
-        self.assertEqual(comps["dxvk"]["build"], "2.6.2-prospero3-ps5steam.2")
+        dx = comps["dxvk"]
+        self.assertEqual(dx.get("previous", {}).get("0.2.0-ps5pcgl.46", dx)["build"], "2.6.2-prospero3-ps5steam.2")
         self.assertIn("template", comps["dxvk"])
 
     def test_dxvk3_package_extras_and_template(self):

@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 19:00:00 +0100
+Subject: [PATCH] title: schedule DEATHLOOP and allow for the hand-over
+
+Adapt Leonardo Lobato's Playden prospero-win b4f240364 scheduling
+default (LGPL-2.1-or-later). Preserve explicit false even with pw_sched.
+Use the existing guard sample without walking direct memory. Default
+to 4096 MiB, keep the full DXVK_CONFIG override and single-row trials.
+LGPL-2.1-or-later as prospero-win.
+---
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index fa9597c..aaae3b3 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -1876,6 +1876,24 @@ static void beam_pieces(const char *when)
+                (unsigned long long)v[13], (unsigned long long)v[3], (unsigned long long)(v[8] >> 10), when);
+ }
+ 
++/* No range walk on the frame loop. Reuse the guard sample and try-read
++ * existing meters. PRX includes owned BOs and pending retirements. */
++static int deathloop_samples;
++static unsigned (*deathloop_wine)(uint64_t *, unsigned);
++
++static void deathloop_memory(const VulkanFrames *vf, uint32_t largest_mib)
++{
++    if (!deathloop_samples || (largest_mib > 512 && guard_samples % 5 != 1)) return;
++    uint64_t v[14] = {0}, w[28] = {0};
++    const int gpu = vf->direct && vf->direct(v, 14, 0) == 14;
++    const int wine = deathloop_wine && deathloop_wine(w, 28) == 28;
++    PS5LOG_LOG("PW_DL pool largest_mib=%d wine_kib=%lld vm_kib=%lld heap_kib=%lld prx_kib=%lld bo_kib=%lld "
++               "split_fail=%lld reason=%lld",
++               largest_mib == PW_GUARD_UNKNOWN ? -1 : (int)largest_mib, wine ? direct_kib(w[21]) : -1ll,
++               wine ? direct_kib(w[0]) : -1ll, wine ? direct_kib(w[27]) : -1ll, gpu ? direct_kib(v[0]) : -1ll,
++               gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[11] : -1ll, gpu ? (long long)v[12] : -1ll);
++}
++
+ /* One sample, at most once a second: frames is the frame watch's count. */
+ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+ {
+@@ -1929,6 +1947,7 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+         PS5LOG_LOG("PW_CEF reserve before_mib=%u after_mib=%u", before, sample.direct_free_mib);
+     }
+     const uint32_t largest_mib = sample.direct_free_mib;
++    deathloop_memory(vf, largest_mib);
+     /* 0158: the driver fills a large buffer with 2 MiB pieces, so they are free memory too. The console's own pressure
+      * is still watched: the marks do not change, and a driver without that keeps the largest block. */
+     if (cef_budget > 0 && !guard_close_pending && largest_mib <= 1024 && vf->direct) {
+@@ -2553,7 +2572,7 @@ int main(int argc, char **argv)
+         .argc = 2, .argv = wine_argv, .stack_bytes = 16u << 20,
+     };
+     int sud_clock = 0;
+-    int deathloop_defaults = 0, has_dxvk_config = 0, has_load = 0;
++    int deathloop_defaults = 0, has_dxvk_config = 0, has_load = 0, dl_memory = 1;
+     static PwWineStart start;
+     static PwVideoOutPs5 video;
+     static PwPadPs5 pad;
+@@ -2781,6 +2800,10 @@ int main(int argc, char **argv)
+         {
+             PwGameEnv runtime_env[PW_GAME_RUNTIME_ENV_MAX];
+             size_t runtime_count = pw_game_runtime_env(&game->runtime, runtime_env);
++            /* Explicit off must override the title's pw_sched marker too.
++             * The scheduling slot is unused in this case. */
++            if (!game->runtime.thread_scheduling && pw_game_is_deathloop(game->app.executable))
++                runtime_env[runtime_count++] = (PwGameEnv){ "WINE_PS5_SCHED", "0" };
+ 
+             for (size_t i = 0; i < runtime_count; i++)
+                 extra[config.extra_env_count++] = (PwWineStartEnv){ runtime_env[i].name, runtime_env[i].value };
+@@ -2839,10 +2862,7 @@ int main(int argc, char **argv)
+             char names[PW_GAME_DEBUG_ENV_MAX * PW_GAME_DEBUG_ENV_NAME] = "";
+ 
+             const char *helpers = NULL, *budget = NULL;
+-            const char *exe = launch.executable;
+-            for (const char *p = exe; *p; p++)
+-                if (*p == '\\' || *p == '/') exe = p + 1;
+-            const int deathloop = !strcasecmp(exe, "Deathloop.exe");
++            const int deathloop = pw_game_is_deathloop(launch.executable);
+             for (size_t i = 0; i < debug_count; i++) {
+ #if PW_IN_TITLE
+                 if (!strcmp(debug_env[i].name, "PW_VK_DRIVER") && !strcmp(debug_env[i].value, "remedy") &&
+@@ -2851,6 +2871,9 @@ int main(int argc, char **argv)
+                 if (!strcmp(debug_env[i].name, "PW_VK_DRIVER"))
+                     deathloop_defaults = deathloop && !strcmp(debug_env[i].value, "deathloop");
+                 if (!strcmp(debug_env[i].name, "DXVK_CONFIG")) has_dxvk_config = 1;
++                if (!strcmp(debug_env[i].name, "PW_DEATHLOOP_MEM"))
++                    dl_memory = !strcmp(debug_env[i].value, "budget") ? 2 :
++                                !strcmp(debug_env[i].value, "dedicated") ? 3 : !strcmp(debug_env[i].value, "1");
+                 if (!strcmp(debug_env[i].name, "PW_DEATHLOOP_LOAD")) has_load = 1;
+                 /* Only the explicit combined option requests counters (0178). */
+                 if (deathloop && !strcmp(debug_env[i].name, "PW_DEATHLOOP_LOAD") &&
+@@ -2879,7 +2902,10 @@ int main(int argc, char **argv)
+              * A player-supplied DXVK_CONFIG replaces the entire default. */
+             if (deathloop_defaults) {
+                 if (!has_dxvk_config)
+-                    extra[config.extra_env_count++] = (PwWineStartEnv){ "DXVK_CONFIG", "dxgi.maxDeviceMemory=6144" };
++                    extra[config.extra_env_count++] = (PwWineStartEnv){ "DXVK_CONFIG",
++                        dl_memory == 2 ? "dxgi.maxDeviceMemory=5120;dxgi.dlBudget=4096" :
++                        dl_memory == 3 ? "dxgi.maxDeviceMemory=5120;dxgi.dlDedicated=4096" :
++                        dl_memory ? "dxgi.maxDeviceMemory=4096" : "dxgi.maxDeviceMemory=6144" };
+                 if (!has_load)
+                     extra[config.extra_env_count++] = (PwWineStartEnv){ "PW_DEATHLOOP_LOAD", "1" };
+             }
+@@ -3283,8 +3309,15 @@ int main(int argc, char **argv)
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
+-        if (status == PW_OK && deathloop_defaults)
+-            PS5LOG_LOG("PW_DEATHLOOP defaults dxvk_config=%d load=%d", !has_dxvk_config, !has_load);
++        if (status == PW_OK && deathloop_defaults) {
++            /* The native driver cannot check a Windows basename. */
++            if (setenv("PS5PCGL_DL_PROBE", "1", 1))
++                PS5LOG_LOG("PW_DL probe_error=1");
++            deathloop_samples = 1;
++            deathloop_wine = (unsigned (*)(uint64_t *, unsigned))
++                (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_try_memory_stats");
++            PS5LOG_LOG("PW_DEATHLOOP defaults dxvk_config=%d load=%d memory=%d", !has_dxvk_config, !has_load, dl_memory);
++        }
+         if (status == PW_OK && getenv("PW_SYSCALL_STATS") && !strcmp(getenv("PW_SYSCALL_STATS"), "1")) {
+             stats_poll = (void (*)(StatsLine))(uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_stats_poll");
+             stats_last = now_ns();
+diff --git a/src/pw_game_profile.c b/src/pw_game_profile.c
+index c564da1..2754575 100644
+--- a/src/pw_game_profile.c
++++ b/src/pw_game_profile.c
+@@ -868,6 +868,16 @@ void pw_game_input_init(PwGameInput *input)
+     for (size_t i = 0; i < PW_GAME_BUTTON_COUNT; i++) input->bindings[i].mask = buttons[i].mask;
+ }
+ 
++/* Leonardo Lobato, Playden prospero-win b4f240364 (LGPL-2.1-or-later).
++ * Spinning FIFO workers can occupy all 13 CPUs while waiting for a peer. */
++int pw_game_is_deathloop(const char *path)
++{
++    const char *name = path;
++    for (; *path; ++path)
++        if (*path == '/' || *path == '\\' || *path == ':') name = path + 1;
++    return is((const uint8_t *)name, strlen(name), "deathloop.exe");
++}
++
+ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *profile)
+ {
+     PwGameProfile parsed;
+@@ -884,12 +894,15 @@ int pw_game_profile_parse(const uint8_t *bytes, size_t length, PwGameProfile *pr
+     parsed.hud.magnify = 1;             /* hud: twice its size unless size = 1 */
+     parsed.audio.speakers = 2;
+     parsed.guard.memory = 1;
++    parsed.runtime.thread_scheduling = -1; /* distinguish omitted from false or 0 */
+     for (size_t i = 0; i < PW_GAME_GUARD_MARKS; i++) parsed.guard.marks[i] = PW_GAME_GUARD_DEFAULT;
+     parsed.guard.stop_after_s = parsed.guard.no_frame_s = PW_GAME_GUARD_DEFAULT;
+     if ((status = parse_sections(bytes, length, &parsed, NULL, &application_end)) != PW_OK)
+         return status;
+     if ((status = pw_app_profile_parse(bytes, application_end, &parsed.app)) != PW_OK)
+         return status;
++    if (parsed.runtime.thread_scheduling < 0)
++        parsed.runtime.thread_scheduling = pw_game_is_deathloop(parsed.app.executable);
+     /* show_fps and [overlay] menu set the HUD variable themselves (pw_game_graphics_env); with the menu and no
+      * show_fps a DXVK_HUD line may stand in for it when it keeps the item "menu". */
+     for (size_t i = 0; (parsed.display.show_fps || parsed.overlay.menu) && i < parsed.debug_env_count; i++)
+diff --git a/src/pw_game_profile.h b/src/pw_game_profile.h
+index b8048ee..534788f 100644
+--- a/src/pw_game_profile.h
++++ b/src/pw_game_profile.h
+@@ -163,7 +163,7 @@
+  *   [runtime]
+  *   thread_scheduling = true    ; Windows threads take turns and get their
+  *                               ; priorities (WINE_PS5_SCHED=1); true/false
+- *                               ; or 1/0, default false
++ *                               ; or 1/0, default on for Deathloop.exe only
+  *   cpu = native                ; a 32-bit game's CPU backend: native (runs
+  *                               ; its code directly, with Vulkan batching) or
+  *                               ; translator (wowprospero); default native,
+@@ -385,6 +385,9 @@ typedef struct PwGameProfile {
+     PwGameHud hud;              /* [hud], off until set (0.2.0-ps5steam.37) */
+ } PwGameProfile;
+ 
++/* Exact Windows basename, independent of the selected driver. */
++int pw_game_is_deathloop(const char *path);
++
+ /* Parse a whole profile. [application] must come first; [display],
+  * [input], [debug], [runtime], [audio], [guard], [overlay], [prefix], [stall], [url] and [hud] are optional, once each.
+  * PW_OK or a PW_ERR_* status. */

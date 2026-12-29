@@ -1,0 +1,1244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PC5 <pc5@invalid>
+Date: Sat, 26 Dec 2026 12:00:00 +0000
+Subject: [PATCH] wine: Top Spin 4 Recomp shared memory on demand (1322)
+
+Ported to PS5 PC Game Launcher from PC5 (bornaradusin/PC5
+ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b, 0270, Wine 1129, GPL-3.0).
+
+Issue 21. New implementation for this fork's virtual memory manager.
+A single direct grant feeds all aliases at that offset. Use the same
+non-heap meter as small sections. Rebuild ntdll and wineserver together.
+---
+diff --git a/tools/build_wine_ps5.sh b/tools/build_wine_ps5.sh
+index 4fedd38fd6f7..3554e047aaa3 100755
+--- a/tools/build_wine_ps5.sh
++++ b/tools/build_wine_ps5.sh
+@@ -660,7 +660,7 @@ if [ "$prx_status" = 0 ]; then
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/win32u_desc.c" __wine_unix_lib_init
+     python3 "$root/tools/gen_prx_descriptor.py" "$prx/obj/wineserver_desc.c" \
+         pw_wineserver_connect pw_wine_thread_register pw_wine_thread_unregister pw_wineserver_call_direct pw_wineserver_try_fast_mutex \
+-        pw_wineserver_bind_counts pw_wineserver_ptid_absent pw_wineserver_section_callbacks \
++        pw_wineserver_bind_counts pw_wineserver_ptid_absent pw_wineserver_section_callbacks pw_wineserver_rex \
+         pw_wineserver_mutex_backend \
+         pw_wineserver_sync_backend \
+         pw_cwd_share_changes \
+diff --git a/wine/patches/1322-server-ntdll-ps5-top-spin-4-shared-arena.patch b/wine/patches/1322-server-ntdll-ps5-top-spin-4-shared-arena.patch
+new file mode 100644
+index 000000000000..21ceceaf25a7
+--- /dev/null
++++ b/wine/patches/1322-server-ntdll-ps5-top-spin-4-shared-arena.patch
+@@ -0,0 +1,1127 @@
++From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
++From: PC5 <pc5@invalid>
++Date: Sat, 26 Dec 2026 12:00:00 +0000
++Subject: [PATCH] server, ntdll: PS5: reserve and page the Top Spin 4 arena
++
++Ported to PS5 PC Game Launcher from PC5 (bornaradusin/PC5
++ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b, 0270, Wine 1129, GPL-3.0).
++
++Issue 21. Reimplement the 2 MiB policy for our in-process server.
++Keep the entire 4.5 GiB window out of ordinary Wine allocation before
++the first view. Bind only for the standalone title. Its anonymous
++section has no file descriptor and cannot fall back to SHM or /data.
++PW_TS4_DMEM=0 restores the previous behavior.
++---
++diff --git a/dlls/ntdll/unix/ps5_rex.h b/dlls/ntdll/unix/ps5_rex.h
++new file mode 100644
++index 000000000000..5ba78b3ff185
++--- /dev/null
+++++ b/dlls/ntdll/unix/ps5_rex.h
++@@ -0,0 +1,428 @@
+++/* SPDX-License-Identifier: GPL-3.0-or-later
+++ * Top Spin 4 Recomp, issue 21. Ported to PS5 PC Game Launcher from
+++ * bornaradusin/PC5 ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b (0270,
+++ * Wine 1129, GPL-3.0). In-process implementation for this Wine tree.
+++ *
+++ * Included by virtual.c. The kernel has already reserved the complete
+++ * arena. Its addresses never enter the private dmem allocator. Only
+++ * libkernel direct grants back the section, once per 2 MiB of *offset*.
+++ * No file I/O, server requests or heap allocation on a fault.
+++ */
+++#define REX_CHUNK (2u << 20)
+++#define REX_VIEWS 32
+++#define REX_BUSY (~(UINT64)0)
+++
+++extern int __wine_ps5_rex_alloc( size_t, int64_t * );
+++extern void __wine_ps5_rex_cleanup(void);
+++extern int __wine_ps5_rex_release( int64_t, size_t );
+++extern int __wine_ps5_rex_map( void *, size_t, int64_t, int );
+++extern int __wine_ps5_rex_protect( void *, size_t, int );
+++extern int __wine_ps5_rex_detach( void *, size_t );
+++
+++struct rex_view
+++{
+++    struct file_view *view;
+++    void *base;
+++    size_t size, offset;
+++};
+++
+++struct rex_chunk
+++{
+++    int64_t physical;  /* offset + 1, because zero is a valid grant */
+++    BYTE committed[REX_CHUNK / 4096 / 8];
+++};
+++
+++struct rex_arena
+++{
+++    size_t count, size;
+++    struct rex_view views[REX_VIEWS];
+++    BYTE present[REX_SIZE / 0x4000]; /* indexed by VA, unlike physical and committed */
+++    struct rex_chunk chunks[];
+++};
+++
+++static struct rex_arena *rex;
+++static UINT64 rex_refs; /* high word generation, low word mapping object + live client views */
+++static unsigned int rex_generation;
+++static BOOL rex_broken, rex_sweep;
+++
+++/* Server callbacks may run while a client holding virtual_mutex waits for
+++ * the server. They never take that mutex. Pin before accessing the table.
+++ * Only one such section may be live in this title. */
+++static unsigned int rex_open( size_t size )
+++{
+++    UINT64 empty = 0;
+++    size_t count = (size + REX_CHUNK - 1) / REX_CHUNK;
+++
+++    if (!rex_reserved || !size || size > (64ull << 30) ||
+++        !__atomic_compare_exchange_n( &rex_refs, &empty, REX_BUSY, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ))
+++        return 0;
+++    if (!(rex = calloc( 1, sizeof(*rex) + count * sizeof(*rex->chunks) )))
+++    {
+++        __atomic_store_n( &rex_refs, 0, __ATOMIC_RELEASE );
+++        return 0;
+++    }
+++    rex->count = count;
+++    rex->size = size;
+++    if (!++rex_generation) ++rex_generation;
+++    __atomic_store_n( &rex_refs, ((UINT64)rex_generation << 32) | 1, __ATOMIC_RELEASE );
+++    return rex_generation;
+++}
+++
+++static BOOL rex_pin( unsigned int id )
+++{
+++    UINT64 old = __atomic_load_n( &rex_refs, __ATOMIC_ACQUIRE );
+++
+++    while (old != REX_BUSY && id && old >> 32 == id)
+++        if (__atomic_compare_exchange_n( &rex_refs, &old, old + 1, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ))
+++            return TRUE;
+++    return FALSE;
+++}
+++
+++static void rex_release_all(void)
+++{
+++    size_t i;
+++    __wine_ps5_rex_cleanup();
+++    for (i = 0; i < rex->count; i++)
+++        if (rex->chunks[i].physical)
+++            __wine_ps5_rex_release( rex->chunks[i].physical - 1, REX_CHUNK );
+++    free( rex );
+++    rex = NULL;
+++}
+++
+++static void rex_put( unsigned int id )
+++{
+++    UINT64 old = __atomic_load_n( &rex_refs, __ATOMIC_ACQUIRE );
+++
+++    for (;;)
+++    {
+++        UINT64 next = (unsigned int)old == 1 ? REX_BUSY : old - 1;
+++        if (!id || old == REX_BUSY || old >> 32 != id) return;
+++        if (!__atomic_compare_exchange_n( &rex_refs, &old, next, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE )) continue;
+++        if (next == REX_BUSY)
+++        {
+++            rex_release_all();
+++            __atomic_store_n( &rex_refs, 0, __ATOMIC_RELEASE );
+++        }
+++        return;
+++    }
+++}
+++
+++int ps5_rex_bind( void *module )
+++{
+++    void (*bind)( unsigned int (*)( size_t ), void (*)( unsigned int ) );
+++
+++    if (!rex_enabled) return 0;
+++    if (!(bind = dlsym( module, "pw_wineserver_rex" ))) return -1;
+++    bind( rex_open, rex_put );
+++    return 0;
+++}
+++
+++/* The client holds virtual_mutex from here on. Enforce a separate list
+++ * of live views so a fault in an unused part of the window can never
+++ * dereference a table that the server might be destroying. */
+++static struct rex_view *rex_views[REX_VIEWS];
+++
+++static struct rex_view *rex_find( const void *addr )
+++{
+++    size_t i;
+++    if (rex_contains( addr ))
+++        for (i = 0; i < ARRAY_SIZE(rex_views); i++)
+++        {
+++            struct rex_view *v = rex_views[i];
+++            if (v && v->view && (UINT_PTR)addr - (UINT_PTR)v->base < v->size) return v;
+++        }
+++    return NULL;
+++}
+++
+++static size_t rex_index( const void *addr )
+++{
+++    return ((UINT_PTR)addr - (UINT_PTR)PS5_HIGH_BASE) / host_page_size;
+++}
+++
+++static size_t rex_offset( struct rex_view *v, const void *addr )
+++{
+++    return v->offset + ((UINT_PTR)addr - (UINT_PTR)v->view->base);
+++}
+++
+++static int rex_detach_range( void *base, size_t size )
+++{
+++    BYTE *present = rex->present + rex_index( base );
+++
+++    if (memchr( present, 1, size / host_page_size ))
+++    {
+++        int status = __wine_ps5_rex_detach( base, size );
+++        if (status < 0) return -1;
+++        if (status) rex_broken = TRUE;
+++        memset( present, 0, size / host_page_size );
+++    }
+++    host_prot_record( base, size, 0 );
+++    return 0;
+++}
+++
+++static int rex_detach( struct rex_view *v )
+++{
+++    if (!v) return -1;
+++    return rex_detach_range( v->base, ROUND_SIZE( 0, v->size, host_page_mask ) );
+++}
+++
+++static void rex_forget( struct file_view *view )
+++{
+++    size_t i;
+++    for (i = 0; i < ARRAY_SIZE(rex_views); i++)
+++        if (rex_views[i] && rex_views[i]->view == view)
+++        {
+++            /* Normally already detached by unmap_view_of_section. Keep
+++             * ownership until process teardown if a rollback unmap failed. */
+++            if (rex_detach( rex_views[i] ))
+++            {
+++                rex_views[i]->view = NULL;
+++                rex_broken = TRUE;
+++                return;
+++            }
+++            rex_views[i] = NULL;
+++            rex_put( rex_generation );
+++            return;
+++        }
+++}
+++
+++/* Normal process exit after SUD quiescence. Never wait for a stopped
+++ * thread or return memory that could still be mapped. The kernel reaps
+++ * the process in those cases and on _exit. */
+++void ps5_rex_exit(void)
+++{
+++    UINT64 old;
+++    size_t i;
+++
+++    if (!rex_reserved || pthread_mutex_trylock( &virtual_mutex )) return;
+++    old = __atomic_load_n( &rex_refs, __ATOMIC_ACQUIRE );
+++    if (old && old != REX_BUSY &&
+++        __atomic_compare_exchange_n( &rex_refs, &old, REX_BUSY, FALSE, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE ))
+++    {
+++        for (i = 0; i < ARRAY_SIZE(rex_views); i++)
+++            if (rex_views[i] && rex_detach( rex_views[i] )) break;
+++        if (i == ARRAY_SIZE(rex_views)) rex_release_all();
+++        memset( rex_views, 0, sizeof(rex_views) );
+++    }
+++    pthread_mutex_unlock( &virtual_mutex );
+++}
+++
+++static BYTE *rex_commit_byte( size_t offset )
+++{
+++    return &rex->chunks[offset / REX_CHUNK].committed[(offset % REX_CHUNK) >> 15];
+++}
+++
+++static void rex_inherit( struct rex_view *v, size_t lo, size_t hi )
+++{
+++    size_t at;
+++    for (at = max( lo, v->offset ); at < min( hi, v->offset + v->view->size ); at += page_size)
+++    {
+++        char *addr = (char *)v->view->base + (at - v->offset);
+++        if ((*rex_commit_byte( at ) & (1u << ((at >> 12) & 7))) && !(get_page_vprot( addr ) & VPROT_COMMITTED))
+++            set_page_vprot_bits( addr, page_size, VPROT_COMMITTED, 0 );
+++    }
+++}
+++
+++static NTSTATUS rex_map( struct file_view **ret, unsigned int id, void *base, size_t size, size_t offset,
+++                         unsigned int flags, unsigned int vprot, ULONG_PTR low, ULONG_PTR high )
+++{
+++    size_t i;
+++    NTSTATUS status;
+++    UINT_PTR start = (UINT_PTR)PS5_HIGH_BASE, end = start + REX_SIZE;
+++    struct rex_view *v;
+++
+++    if (!rex_reserved || rex_broken) return STATUS_NO_MEMORY;
+++    if (!size || (size & page_mask)) return STATUS_INVALID_VIEW_SIZE;
+++    if ((flags & MEM_REPLACE_PLACEHOLDER) || (vprot & VPROT_WRITECOPY)) return STATUS_NOT_SUPPORTED;
+++    if ((offset | (UINT_PTR)base) & host_page_mask) return STATUS_MAPPED_ALIGNMENT;
+++    if (low >= end) return STATUS_CONFLICTING_ADDRESSES;
+++    if (low > start) start = low;
+++    if (high && high < end - 1) end = high + 1;
+++    if (end <= start || size > end - start) return STATUS_CONFLICTING_ADDRESSES;
+++    if (!base)
+++    {
+++        UINT_PTR candidate = (start + granularity_mask) & ~granularity_mask;
+++        struct file_view *other;
+++        while (candidate <= end - size && (other = find_view_range( (void *)candidate, size )))
+++            candidate = ((UINT_PTR)other->base + other->size + granularity_mask) & ~granularity_mask;
+++        base = (void *)candidate;
+++    }
+++    if ((UINT_PTR)base < start || (UINT_PTR)base > end - size || find_view_range( base, size ))
+++        return STATUS_CONFLICTING_ADDRESSES;
+++    for (i = 0; i < ARRAY_SIZE(rex_views) && rex_views[i]; i++) ;
+++    if (i == ARRAY_SIZE(rex_views)) return STATUS_NO_MEMORY;
+++    if (!rex_pin( id )) return STATUS_INVALID_HANDLE;
+++    if (offset >= rex->size || size > rex->size - offset)
+++    {
+++        rex_put( id );
+++        return STATUS_INVALID_VIEW_SIZE;
+++    }
+++    if (flags & MEM_WRITE_WATCH) vprot |= VPROT_WRITEWATCH;
+++    if ((status = create_view( ret, base, size, vprot )))
+++    {
+++        rex_put( id );
+++        return status;
+++    }
+++    v = rex_views[i] = &rex->views[i];
+++    v->base = base;
+++    v->size = size;
+++    v->view = *ret;
+++    v->offset = offset;
+++    if (vprot & SEC_RESERVE) rex_inherit( v, offset, offset + size );
+++    return STATUS_SUCCESS;
+++}
+++
+++/* called instead of the private mprotect path. Split on both section
+++ * chunk boundaries and host mapping state. A reservation with PROT_NONE
+++ * needs no memory. Never treat a successful prefix as the whole request. */
+++static int rex_protect( void *addr, size_t bytes, int prot )
+++{
+++    char *p = addr, *end = p + bytes;
+++
+++    if (rex_broken || (((UINT_PTR)p | bytes) & host_page_mask)) return -1;
+++    while (p < end)
+++    {
+++        struct rex_view *v = rex_find( p );
+++        struct rex_chunk *chunk;
+++        size_t at, inside, limit, n = host_page_size;
+++        BYTE *present;
+++
+++        /* mprotect_range can coalesce identical permissions across
+++         * adjacent views with unrelated or repeated offsets. */
+++        if (!v) return -1;
+++        at = rex_offset( v, p );
+++        inside = at % REX_CHUNK;
+++        chunk = &rex->chunks[at / REX_CHUNK];
+++        limit = min( (size_t)(end - p), REX_CHUNK - inside );
+++        limit = min( limit, ROUND_SIZE( 0, v->size, host_page_mask ) - (p - (char *)v->base) );
+++        present = rex->present + rex_index( p );
+++        while (n < limit && present[n / host_page_size] == *present) n += host_page_size;
+++        if (*present)
+++        {
+++            if (__wine_ps5_rex_protect( p, n, prot )) return -1;
+++        }
+++        else if (prot && !rex_sweep)
+++        {
+++            int64_t physical;
+++            BOOL fresh = !chunk->physical;
+++            if (fresh)
+++            {
+++                if (__wine_ps5_rex_alloc( REX_CHUNK, &physical )) return -1;
+++                chunk->physical = physical + 1;
+++            }
+++            if (__wine_ps5_rex_map( p, n, chunk->physical - 1 + inside, prot ))
+++            {
+++                if (fresh && !__wine_ps5_rex_release( chunk->physical - 1, REX_CHUNK )) chunk->physical = 0;
+++                return -1;
+++            }
+++            memset( present, 1, n / host_page_size );
+++            if ((prot & PROT_EXEC) && __wine_ps5_rex_protect( p, n, prot )) return -1;
+++        }
+++        p += n;
+++    }
+++    return 0;
+++}
+++
+++/* First CPU access: do at most the surrounding chunk, clipped to this
+++ * view. A simultaneous second fault must also pass the host check. */
+++static NTSTATUS rex_fault( struct rex_view *v, char *page, void *addr, int need )
+++{
+++    char *base = v->view->base, *end = base + v->view->size;
+++    size_t inside = rex_offset( v, page ) % REX_CHUNK;
+++    char *first = page - min( (size_t)(page - base), inside );
+++    char *last = page + min( (size_t)(end - page), REX_CHUNK - inside );
+++    BYTE guest = get_page_vprot( addr );
+++    int saved = errno, failed;
+++
+++    if (!(guest & VPROT_COMMITTED) || !(get_unix_prot( guest ) & need)) return STATUS_ACCESS_VIOLATION;
+++    if (!(get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need)) return STATUS_ACCESS_VIOLATION;
+++    if (rex->present[rex_index( page )])
+++    {
+++        first = page;
+++        last = page + host_page_size;
+++    }
+++    failed = mprotect_range( first, last - first, 0, 0 );
+++    errno = saved;
+++    return failed ? STATUS_NO_MEMORY : STATUS_SUCCESS;
+++}
+++
+++/* Kernel writes do not raise a user fault. Open only committed pages in
+++ * the actual buffer, with Wine's watch/subpage rules still in force. */
+++static int rex_buffer( const void *addr, size_t bytes )
+++{
+++    UINT_PTR start = (UINT_PTR)addr, end = start + bytes;
+++    size_t i;
+++
+++    if (!bytes || !rex_reserved || end < start || start >= (UINT_PTR)PS5_HIGH_BASE + REX_SIZE ||
+++        end <= (UINT_PTR)PS5_HIGH_BASE) return 0;
+++    for (i = 0; i < ARRAY_SIZE(rex_views); i++)
+++        if (rex_views[i] && rex_views[i]->view)
+++        {
+++            struct file_view *view = rex_views[i]->view;
+++            UINT_PTR lo = max( start, (UINT_PTR)view->base ), hi = min( end, (UINT_PTR)view->base + view->size );
+++            if (lo < hi && mprotect_range( (void *)lo, hi - lo, 0, 0 )) return -1;
+++        }
+++    return 0;
+++}
+++
+++/* Acquire new backing before changing permissions, including a 4 KiB
+++ * commit inside an otherwise reserved host page. Do not populate whole
+++ * SEC_COMMIT views just because the game changes their protection. */
+++static NTSTATUS rex_set( struct rex_view *v, void *base, size_t size, BYTE prot )
+++{
+++    size_t i, at = rex_offset( v, base );
+++    size_t first = at / REX_CHUNK, last = (at + size - 1) / REX_CHUNK;
+++    BOOL reserve = !!(v->view->protect & SEC_RESERVE), ok;
+++    BYTE *old, *fresh;
+++
+++    if (rex_broken || !(old = malloc( size / page_size + last - first + 1 ))) return STATUS_NO_MEMORY;
+++    fresh = old + size / page_size;
+++    memset( fresh, 0, last - first + 1 );
+++    if (reserve)
+++        for (i = first; i <= last; i++)
+++        {
+++            int64_t physical;
+++            if (rex->chunks[i].physical) continue;
+++            if (__wine_ps5_rex_alloc( REX_CHUNK, &physical )) goto rollback;
+++            rex->chunks[i].physical = physical + 1;
+++            fresh[i - first] = 1;
+++        }
+++
+++    for (i = 0; i < size; i += page_size) old[i / page_size] = get_page_vprot( (char *)base + i );
+++    rex_sweep = !reserve;
+++    ok = set_vprot( v->view, base, size, prot | VPROT_COMMITTED );
+++    rex_sweep = FALSE;
+++    if (!ok)
+++    {
+++        for (i = 0; i < size; i += page_size) set_page_vprot( (char *)base + i, page_size, old[i / page_size] );
+++        rex_sweep = TRUE;
+++        if (mprotect_range( base, size, 0, 0 )) rex_broken = TRUE;
+++        rex_sweep = FALSE;
+++        goto rollback;
+++    }
+++    free( old );
+++
+++    /* Publish commitments to existing and future aliases only on success.
+++     * Each alias retains its own protection and write watches. */
+++    if (reserve)
+++    {
+++        for (i = at; i < at + size; i += page_size)
+++            *rex_commit_byte( i ) |= 1u << ((i >> 12) & 7);
+++        for (i = 0; i < ARRAY_SIZE(rex_views); i++)
+++            if (rex_views[i] && rex_views[i]->view && rex_views[i] != v) rex_inherit( rex_views[i], at, at + size );
+++    }
+++    return STATUS_SUCCESS;
+++
+++rollback:
+++    /* Fresh grants cannot yet have aliases. Undo even a mapped prefix
+++     * before giving the offsets back. Never drop a pre-existing grant. */
+++    for (i = first; i <= last; i++)
+++        if (fresh[i - first])
+++        {
+++            size_t lo = max( i * REX_CHUNK, at ) & ~host_page_mask;
+++            size_t hi = ROUND_SIZE( 0, min( (i + 1) * REX_CHUNK, at + size ), host_page_mask );
+++            if (rex_detach_range( (char *)v->base + (lo - v->offset), hi - lo )) rex_broken = TRUE;
+++            else if (!__wine_ps5_rex_release( rex->chunks[i].physical - 1, REX_CHUNK )) rex->chunks[i].physical = 0;
+++        }
+++    free( old );
+++    return STATUS_NO_MEMORY;
+++}
++diff --git a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
++index c012d0d89441..801fe4fd54b7 100644
++--- a/dlls/ntdll/unix/server.c
+++++ b/dlls/ntdll/unix/server.c
++@@ -2220,6 +2220,10 @@ static int connect_inprocess_server(void)
++         void (*bind_counts)( unsigned long long *, unsigned int ) = dlsym( module, "pw_wineserver_bind_counts" );
++         if (bind_counts) bind_counts( ps5_sample, PS5_N_COUNT );
++     }
+++    {
+++        extern int ps5_rex_bind( void *module );
+++        if (ps5_rex_bind( module )) fatal_error( "Top Spin 4 needs the matching wineserver\n" );
+++    }
++     ps5_pass_remote_kill();        /* Wine patch 1161: before the server signals anything */
++ #endif
++     if (!(connect_server = dlsym( module, "pw_wineserver_connect" )))
++@@ -2552,6 +2556,12 @@ static void init_teb_data( struct thread_data *data )
++  */
++ void process_exit_wrapper( int status )
++ {
+++#ifdef __PROSPERO__
+++    {
+++        extern void ps5_rex_exit(void);
+++        ps5_rex_exit();
+++    }
+++#endif
++     close( fd_socket );
++     exit( status );
++ }
++diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
++index fd85c0f60e3f..b499a203fa90 100644
++--- a/dlls/ntdll/unix/virtual.c
+++++ b/dlls/ntdll/unix/virtual.c
++@@ -195,6 +195,8 @@ static BOOL host_prot_unchanged( const void *addr, size_t len, int prot )
++ /* wine/ps5/pw_wine_dmem_ps5.c, linked into ntdll: anonymous memory in the
++  * reserved areas comes from the console's direct memory instead of its
++  * ~440 MiB of flexible memory; every other call passes through. */
+++static BOOL rex_contains( const void *addr );
+++static int rex_protect( void *addr, size_t bytes, int prot );
++ extern void *__wine_ps5_mmap( void *addr, size_t len, int prot, int flags, int fd, off_t off );
++ extern int __wine_ps5_munmap( void *addr, size_t len );
++ extern int __wine_ps5_mprotect( void *addr, size_t len, int prot );
++@@ -243,6 +245,15 @@ static inline int counted_mprotect( void *addr, size_t len, int prot )
++ {
++     int ret;
++
+++#ifdef __PROSPERO__
+++    /* A pending direct alias must never hit the private protection cache. */
+++    if (rex_contains( addr ))
+++    {
+++        vm_stat_add( VM_STAT_MPROTECT, 1 );
+++        vm_stat_add( VM_STAT_MPROTECT_BYTES, len );
+++        return rex_protect( addr, len, prot );
+++    }
+++#endif
++     if (host_prot_unchanged( addr, len, prot ))
++     {
++         vm_stat_add( VM_STAT_MPROTECT_SKIPPED, 1 );
++@@ -898,6 +909,17 @@ static BOOL ps5_gpu_overlaps( const void *base, size_t size )
++     return ps5_gpu_high && pw_wine_vm_overlaps( (UINT_PTR)base, size, (UINT_PTR)ps5_gpu_low, (UINT_PTR)ps5_gpu_high );
++ }
++
+++/* ReXGlue tries powers of two. Keep all nine addresses in the same
+++ * successful NO_OVERWRITE grant before Wine places its very first view.
+++ * Do not give this prefix to either map_reserved_area or private dmem. */
+++#define REX_SIZE ((size_t)0x120000000)
+++static BOOL rex_enabled, rex_reserved;
+++
+++static BOOL rex_contains( const void *addr )
+++{
+++    return rex_reserved && (UINT_PTR)addr - (UINT_PTR)PS5_HIGH_BASE < REX_SIZE;
+++}
+++
++ /* Wine patch 1260 (runtime .37): with PW_PS5_VIRTUAL_LIMIT=1, the top of the address space a
++  * program is told of (pw_wine_vm_reported_limit: below 1 TiB, where the title can map, not the
++  * 128 TiB user limit). Set once by virtual_init, before any other thread runs, and only read
++@@ -937,6 +959,38 @@ static int ps5_role(void)
++         ps5_free_area_role = pw_children_role( getenv( PW_CHILDREN_ENV ), getenv( PW_CHILDREN_SERVER_FD_ENV ) );
++     return ps5_free_area_role;
++ }
+++
+++static BOOL rex_target( const char *path )
+++{
+++    const char *p, *name = path, *off = getenv( "PW_TS4_DMEM" );
+++    static const char exe[] = "topspin4.exe";
+++    size_t i;
+++
+++    if (!path || ps5_role() != PW_CHILDREN_OFF || getenv( "PW_HELPER" ) || getenv( "PW_HELPER_READY" ) ||
+++        (off && !strcmp( off, "0" ))) return FALSE;
+++    for (p = path; *p; p++) if (*p == '/' || *p == '\\') name = p + 1;
+++    for (i = 0; exe[i]; i++)
+++    {
+++        char c = name[i];
+++        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+++        if (c != exe[i]) return FALSE;
+++    }
+++    return !name[i];
+++}
+++
+++static void ps5_add_high( void *high, size_t size, void *limit )
+++{
+++    if (rex_enabled && high == PS5_HIGH_BASE && size >= REX_SIZE && host_page_size == 0x4000 &&
+++        (UINT_PTR)limit >= (UINT_PTR)PS5_HIGH_BASE + REX_SIZE && !ps5_gpu_overlaps( high, REX_SIZE ))
+++    {
+++        rex_reserved = TRUE;
+++        high = (char *)high + REX_SIZE;
+++        size -= REX_SIZE;
+++    }
+++    if (size) mmap_add_reserved_area( rex_reserved ? high : PS5_HIGH_BASE, size );
+++    if (rex_enabled) fprintf( stderr, "wine-ps5: TS4 arena at 64 GiB, reserved=%u MiB\n",
+++                              rex_reserved ? (unsigned int)(REX_SIZE >> 20) : 0 );
+++}
++ #endif
++
++ static void *anon_mmap_tryfixed( void *start, size_t size, int prot, int flags )
++@@ -1205,7 +1259,7 @@ static void mmap_init( const struct preload_info *preload_info )
++                 munmap( high, size );  /* not where it was asked for */
++             }
++         }
++-        if (size) mmap_add_reserved_area( PS5_HIGH_BASE, size );
+++        ps5_add_high( high, size, limit );
++         /* The part of the high area in the GPU driver's region is never given out (virtual_init
++          * leaves it out of the free ranges): ask for as much again right above it, so that a
++          * large reservation (a .NET runtime's 256 GiB) still finds one free run. */
++@@ -2479,8 +2533,10 @@ static void free_view( struct file_view *view )
++  */
++ static void unregister_view( struct file_view *view )
++ {
++-    if (mmap_is_in_reserved_area( view->base, view->size ))
++-        free_ranges_remove_view( view );
+++#ifdef __PROSPERO__
+++    if (!rex_contains( view->base ))
+++#endif
+++        if (mmap_is_in_reserved_area( view->base, view->size )) free_ranges_remove_view( view );
++     wine_rb_remove( &views_tree, &view->entry );
++ #ifdef __PROSPERO__
++     __atomic_sub_fetch( &vm_stats[VM_STAT_LIVE_VIEWS], 1, __ATOMIC_RELAXED );
++@@ -2496,6 +2552,7 @@ static void unregister_view( struct file_view *view )
++ #ifdef __PROSPERO__
++ BOOL pw_debug_regs_enabled;
++ static void watch_alias_free_slot( void *alias );
+++static void rex_forget( struct file_view *view );
++
++ static void watch_page_invalidate_range( const void *base, size_t size, BOOL decommit );
++ #endif
++@@ -2507,6 +2564,8 @@ static void delete_view( struct file_view *view ) /* [in] View */
++         signal_bp_forget( view->base, view->size );
++         watch_page_invalidate_range( view->base, view->size, FALSE );
++     }
+++    if (rex_contains( view->base )) rex_forget( view );
+++    else
++ #endif
++     if (!(view->protect & VPROT_SYSTEM)) unmap_area( view->base, view->size );
++     set_page_vprot( view->base, view->size, 0 );
++@@ -2532,8 +2591,10 @@ static void register_view( struct file_view *view )
++ #else
++     wine_rb_put( &views_tree, view->base, &view->entry );
++ #endif
++-    if (mmap_is_in_reserved_area( view->base, view->size ))
++-        free_ranges_insert_view( view );
+++#ifdef __PROSPERO__
+++    if (!rex_contains( view->base ))
+++#endif
+++        if (mmap_is_in_reserved_area( view->base, view->size )) free_ranges_insert_view( view );
++ }
++
++
++@@ -3238,6 +3299,11 @@ static int get_host_page_unix_prot( const void *addr, const char *start, const c
++             vprot = get_page_vprot( page + i );
++             /* set and clear apply to the range being changed, not to its neighbours */
++             if (page + i >= start && page + i < end) vprot = (vprot & ~clear) | set;
+++#ifdef __PROSPERO__
+++            /* An uncommitted Windows page beside a committed one must
+++             * still trap. The permitted neighbour can single-step. */
+++            if (rex_reserved && !(vprot & VPROT_COMMITTED) && rex_contains( page )) return PROT_NONE;
+++#endif
++             if (!(vprot & VPROT_COMMITTED) || (vprot & (VPROT_GUARD | VPROT_WRITEWATCH))) continue;
++             page_prot = get_unix_prot( vprot );
++             if (!(page_prot & PROT_READ)) prot &= ~(PROT_READ | PROT_WRITE | PROT_EXEC);
++@@ -3269,7 +3335,12 @@ static int mprotect_range( void *base, size_t size, BYTE set, BYTE clear )
++     for (count = i = 1; i < size / host_page_size; i++, count++)
++     {
++         next = get_host_page_unix_prot( addr + count * host_page_size, start, end, set, clear );
+++#ifdef __PROSPERO__
+++        if (next == prot && (!rex_reserved || rex_contains( addr ) == rex_contains( addr + count * host_page_size )))
+++            continue;
+++#else
++         if (next == prot) continue;
+++#endif
++         if (mprotect_exec( addr, count * host_page_size, prot )) return -1;
++         addr += count * host_page_size;
++         prot = next;
++@@ -3300,6 +3371,10 @@ static BOOL set_vprot( struct file_view *view, void *base, size_t size, BYTE vpr
++     return !mprotect_range( base, size, 0, 0 );
++ }
++
+++#ifdef __PROSPERO__
+++#include "ps5_rex.h"
+++#endif
+++
++
++ /***********************************************************************
++  *           set_protection
++@@ -3322,6 +3397,14 @@ static NTSTATUS set_protection( struct file_view *view, void *base, SIZE_T size,
++         if ((view->protect & access) != access) return STATUS_INVALID_PAGE_PROTECTION;
++     }
++
+++#ifdef __PROSPERO__
+++    if (rex_contains( base ))
+++    {
+++        struct rex_view *v = rex_find( base );
+++        if (!v || (vprot & VPROT_WRITECOPY)) return STATUS_INVALID_PAGE_PROTECTION;
+++        return rex_set( v, base, size, vprot );
+++    }
+++#endif
++     if (!set_vprot( view, base, size, vprot | VPROT_COMMITTED )) return STATUS_ACCESS_DENIED;
++     return STATUS_SUCCESS;
++ }
++@@ -3373,7 +3456,13 @@ static void reset_write_watches( void *base, SIZE_T size )
++     }
++     else set_page_vprot_bits( base, size, VPROT_WRITEWATCH, 0 );
++
+++#ifdef __PROSPERO__
+++    rex_sweep = rex_contains( base );
+++#endif
++     mprotect_range( base, size, 0, 0 );
+++#ifdef __PROSPERO__
+++    rex_sweep = FALSE;
+++#endif
++ }
++
++
++@@ -3494,6 +3583,11 @@ static NTSTATUS map_fixed_area( void *base, size_t size, int unix_prot )
++     char *start = base, *end = (char *)base + ROUND_SIZE( 0, size, host_page_mask );
++
++     if ((UINT_PTR)base & host_page_mask) return STATUS_CONFLICTING_ADDRESSES;
+++#ifdef __PROSPERO__
+++    if (rex_reserved && pw_wine_vm_overlaps( (UINT_PTR)base, size, (UINT_PTR)PS5_HIGH_BASE,
+++                                              (UINT_PTR)PS5_HIGH_BASE + REX_SIZE ))
+++        return STATUS_CONFLICTING_ADDRESSES;
+++#endif
++     if (find_view_range( base, size )) return STATUS_CONFLICTING_ADDRESSES;
++
++     LIST_FOR_EACH_ENTRY( area, &reserved_areas, struct reserved_area, entry )
++@@ -3813,6 +3907,10 @@ static SIZE_T get_committed_size( struct file_view *view, void *base, size_t max
++     base = ROUND_ADDR( base, page_mask );
++     offset = (char *)base - (char *)view->base;
++
+++#ifdef __PROSPERO__
+++    if (rex_contains( base ))
+++        return get_vprot_range_size( base, min( view->size - offset, max_size ), vprot_mask, vprot );
+++#endif
++     if (view->protect & SEC_RESERVE)
++     {
++         size = 0;
++@@ -4953,7 +5051,7 @@ static void free_pe_mapping_info( struct pe_mapping_info *info )
++  *             get_mapping_info
++  */
++ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigned int *sec_flags,
++-                                      mem_size_t *full_size, struct pe_mapping_info **info_ret )
+++                                      mem_size_t *full_size, struct pe_mapping_info **info_ret, unsigned int *rex_id )
++ {
++     struct pe_mapping_info *info;
++     SIZE_T total, size = 2048;
++@@ -4973,6 +5071,10 @@ static unsigned int get_mapping_info( HANDLE handle, ACCESS_MASK access, unsigne
++             *sec_flags   = reply->flags;
++             *full_size   = reply->size;
++             total        = reply->total;
+++#ifdef __PROSPERO__
+++            if (!status && rex_id && !total && wine_server_reply_size( req ) == sizeof(*rex_id))
+++                memcpy( rex_id, &info->image, sizeof(*rex_id) );
+++#endif
++             info->shared_file = wine_server_ptr_handle( reply->shared_file );
++             info->version_len = reply->ver_len;
++             info->nt_name.Length = info->nt_name.MaximumLength = reply->name_len;
++@@ -5174,7 +5276,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++     struct pe_mapping_info *pe_mapping;
++     void *base;
++     int unix_handle = -1, needs_close;
++-    unsigned int vprot, sec_flags;
+++    unsigned int vprot, sec_flags, rex_id = 0;
++     struct file_view *view;
++     LARGE_INTEGER offset;
++     sigset_t sigset;
++@@ -5201,7 +5303,7 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++         return STATUS_INVALID_PAGE_PROTECTION;
++     }
++
++-    res = get_mapping_info( handle, access, &sec_flags, &full_size, &pe_mapping );
+++    res = get_mapping_info( handle, access, &sec_flags, &full_size, &pe_mapping, &rex_id );
++     if (res) return res;
++
++     offset.QuadPart = offset_ptr ? offset_ptr->QuadPart : 0;
++@@ -5252,10 +5354,20 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++     vprot |= sec_flags;
++     if (!(sec_flags & SEC_RESERVE)) vprot |= VPROT_COMMITTED;
++
++-    if ((res = server_get_unix_fd( handle, 0, &unix_handle, &needs_close, NULL, NULL ))) return res;
+++    needs_close = 0;
+++    if (!rex_id && (res = server_get_unix_fd( handle, 0, &unix_handle, &needs_close, NULL, NULL ))) return res;
++
++     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
++
+++#ifdef __PROSPERO__
+++    if (rex_id)
+++    {
+++        if (commit_size > size) { res = STATUS_INVALID_PARAMETER; goto done; }
+++        res = rex_map( &view, rex_id, base, size, offset.QuadPart, alloc_type, vprot, limit_low, limit_high );
+++        if (res) goto done;
+++        goto register_mapping;
+++    }
+++#endif
++     res = map_view( &view, base, size, alloc_type, vprot, limit_low, limit_high, 0 );
++     if (res) goto done;
++
++@@ -5266,8 +5378,12 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++         /* file mappings must always be accessible */
++         mprotect_range( view->base, view->size, VPROT_COMMITTED, 0 );
++
+++#ifdef __PROSPERO__
+++register_mapping:
+++#endif
++         SERVER_START_REQ( map_view )
++         {
+++            if (rex_id) wine_server_add_data( req, &rex_id, sizeof(rex_id) );
++             req->mapping = wine_server_obj_handle( handle );
++             req->access  = access;
++             req->base    = wine_server_client_ptr( view->base );
++@@ -5279,8 +5395,29 @@ static unsigned int virtual_map_section( HANDLE handle, PVOID *addr_ptr, ULONG_P
++     }
++     else ERR( "mapping %p %lx %s failed\n", view->base, size, wine_dbgstr_longlong(offset.QuadPart) );
++
+++#ifdef __PROSPERO__
+++    if (rex_id && !res && commit_size && (sec_flags & SEC_RESERVE) &&
+++        (res = set_protection( view, view->base, ROUND_SIZE( 0, commit_size, page_mask ), protect )))
+++    {
+++        SERVER_START_REQ( unmap_view )
+++        {
+++            req->base = wine_server_client_ptr( view->base );
+++            wine_server_call( req );
+++        }
+++        SERVER_END_REQ;
+++    }
+++#endif
++     if (NT_SUCCESS(res))
++     {
+++#ifdef __PROSPERO__
+++        if (rex_id)
+++        {
+++            static unsigned int mapped;
+++            if (mapped < 16)
+++                fprintf( stderr, "wine-ps5: TS4 view %u at %p, %zu MiB offset %llu MiB flags %#x\n",
+++                         mapped++, view->base, size >> 20, (unsigned long long)offset.QuadPart >> 20, sec_flags );
+++        }
+++#endif
++         *addr_ptr = view->base;
++         *size_ptr = size;
++         VIRTUAL_DEBUG_DUMP_VIEW( view );
++@@ -5393,6 +5530,9 @@ void virtual_init(void)
++         for (i = 0; (*preload_info)[i].size; i++)
++             mmap_add_reserved_area( (*preload_info)[i].addr, (*preload_info)[i].size );
++
+++#ifdef __PROSPERO__
+++    rex_enabled = main_argc > 1 && rex_target( main_argv[1] );
+++#endif
++     mmap_init( preload_info ? *preload_info : NULL );
++
++     if ((preload = getenv("WINEPRELOADRESERVE")))
++@@ -5568,7 +5708,7 @@ NTSTATUS virtual_map_builtin_module( HANDLE mapping, void **module, SIZE_T *size
++     struct pe_mapping_info *pe_mapping;
++     NTSTATUS status;
++
++-    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &pe_mapping )))
+++    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &pe_mapping, NULL )))
++         return status;
++
++     if (!pe_mapping) return STATUS_INVALID_PARAMETER;
++@@ -5612,7 +5752,7 @@ NTSTATUS virtual_map_module( HANDLE mapping, void **module, SIZE_T *size, SECTIO
++     unsigned int sec_flags;
++     struct pe_mapping_info *pe_mapping;
++
++-    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &pe_mapping )))
+++    if ((status = get_mapping_info( mapping, SECTION_MAP_READ, &sec_flags, &full_size, &pe_mapping, NULL )))
++         return status;
++
++     if (!pe_mapping) return STATUS_INVALID_PARAMETER;
++@@ -6535,6 +6675,20 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++         const int lazy = __wine_ps5_lazy_fault( addr );
++         const int need = err == EXCEPTION_WRITE_FAULT ? PROT_WRITE : err == EXCEPTION_EXECUTE_FAULT ? PROT_EXEC : PROT_READ;
++
+++        if (rex_contains( page ))
+++        {
+++            struct rex_view *v = rex_find( addr );
+++            BYTE guest = get_page_vprot( addr );
+++            if (!v || !(guest & VPROT_COMMITTED)) goto report_fault;
+++            if (!(guest & VPROT_GUARD) &&
+++                !(get_unix_prot( guest & ~VPROT_WRITEWATCH ) & need)) goto report_fault;
+++            if (!(vprot & VPROT_GUARD) && (get_unix_prot( guest ) & need) &&
+++                (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need))
+++            {
+++                ret = rex_fault( v, page, addr, need );
+++                goto report_fault;
+++            }
+++        }
++         if (lazy == 1 || (lazy == 2 && !(vprot & VPROT_GUARD) &&
++                           (get_host_page_unix_prot( page, NULL, NULL, 0, 0 ) & need) &&
++                           !mprotect_range( page, host_page_size, 0, 0 )))
++@@ -6685,7 +6839,11 @@ NTSTATUS virtual_handle_fault( struct thread_data *data, EXCEPTION_RECORD *rec,
++                 ret = STATUS_SUCCESS;
++             }
++         }
++-        else if (subpage_hot( page, err == EXCEPTION_WRITE_FAULT, &protected_page ))
+++        else if (
+++#ifdef __PROSPERO__
+++                 !rex_contains( page ) &&
+++#endif
+++                 subpage_hot( page, err == EXCEPTION_WRITE_FAULT, &protected_page ))
++         {
++             /* Accesses beside a protected page come too often to step each one. Beside a
++              * read-only data page, report a write to that page instead, as if this one had
++@@ -6821,8 +6979,23 @@ static NTSTATUS check_write_access( void *base, size_t size, BOOL *has_write_wat
++         for (page = ROUND_ADDR( base, page_mask ); page < end; page += page_size)
++             if (!(get_unix_prot( get_page_vprot( page ) & ~VPROT_WRITEWATCH ) & PROT_WRITE))
++                 return STATUS_INVALID_USER_BUFFER;
+++#ifdef __PROSPERO__
+++    if (rex_buffer( base, (size_t)(end - (char *)base) )) return STATUS_NO_MEMORY;
+++#endif
++     if (*has_write_watch)
++-        mprotect_range( addr, size, 0, VPROT_WRITEWATCH );  /* temporarily enable write access */
+++    {
+++        int failed = mprotect_range( addr, size, 0, VPROT_WRITEWATCH );  /* temporarily enable write access */
+++#ifdef __PROSPERO__
+++        if (failed && rex_reserved && pw_wine_vm_overlaps( (UINT_PTR)addr, size, (UINT_PTR)PS5_HIGH_BASE,
+++                                                          (UINT_PTR)PS5_HIGH_BASE + REX_SIZE ))
+++        {
+++            mprotect_range( addr, size, 0, 0 );
+++            return STATUS_NO_MEMORY;
+++        }
+++#else
+++        (void)failed;
+++#endif
+++    }
++     for (i = 0; host_page_size != page_size && i < size; i += host_page_size)
++     {
++         if (get_host_page_unix_prot( addr + i, ROUND_ADDR( base, page_mask ), end, 0, VPROT_WRITEWATCH ) & PROT_WRITE)
++@@ -7124,9 +7297,16 @@ SIZE_T virtual_uninterrupted_read_memory( const void *addr, void *buffer, SIZE_T
++     {
++         if (!(view->protect & VPROT_SYSTEM))
++         {
+++#ifdef __PROSPERO__
+++            if (rex_buffer( addr, size )) size = 0;
+++#endif
++             while (bytes_read < size && (get_unix_prot( get_host_page_vprot( addr )) & PROT_READ))
++             {
++                 SIZE_T block_size = min( size - bytes_read, host_page_size - ((UINT_PTR)addr & host_page_mask) );
+++#ifdef __PROSPERO__
+++                if (rex_contains( addr ) &&
+++                    !(get_host_page_unix_prot( addr, NULL, NULL, 0, 0 ) & PROT_READ)) break;
+++#endif
++                 memcpy( buffer, addr, block_size );
++
++                 addr   = (const void *)((const char *)addr + block_size);
++@@ -7180,14 +7360,23 @@ void virtual_set_force_exec( BOOL enable )
++     if (!force_exec_prot != !enable)  /* change all existing views */
++     {
++         force_exec_prot = enable;
+++#ifdef __PROSPERO__
+++        rex_sweep = TRUE;
+++#endif
++
++         WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
++         {
++             /* file mappings are always accessible */
++             BYTE commit = is_view_valloc( view ) ? 0 : VPROT_COMMITTED;
++
+++#ifdef __PROSPERO__
+++            if (rex_contains( view->base )) commit = 0;
+++#endif
++             mprotect_range( view->base, view->size, commit, 0 );
++         }
+++#ifdef __PROSPERO__
+++        rex_sweep = FALSE;
+++#endif
++     }
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++ }
++@@ -7206,7 +7395,15 @@ void virtual_enable_write_exceptions( BOOL enable )
++     {
++         WINE_RB_FOR_EACH_ENTRY( view, &views_tree, struct file_view, entry )
++             if (set_page_vprot_exec_write_protect( view->base, view->size ))
+++            {
+++#ifdef __PROSPERO__
+++                rex_sweep = TRUE;
+++#endif
++                 mprotect_range( view->base, view->size, 0, 0 );
+++#ifdef __PROSPERO__
+++                rex_sweep = FALSE;
+++#endif
+++            }
++     }
++     enable_write_exceptions = enable;
++     server_leave_uninterrupted_section( &virtual_mutex, &sigset );
++@@ -7674,6 +7871,9 @@ static NTSTATUS allocate_virtual_memory( void **ret, SIZE_T *size_ptr, ULONG typ
++         }
++         else if (view->protect & SEC_FILE) status = STATUS_ALREADY_COMMITTED;
++         else if (view->protect & VPROT_FREE_PLACEHOLDER) status = STATUS_CONFLICTING_ADDRESSES;
+++#ifdef __PROSPERO__
+++        else if (rex_contains( base )) status = set_protection( view, base, size, protect );
+++#endif
++         else if (!(status = commit_pages( view, base, size, protect )) && (view->protect & SEC_RESERVE))
++         {
++             SERVER_START_REQ( add_mapping_committed_range )
++@@ -9021,6 +9221,13 @@ static NTSTATUS unmap_view_of_section( HANDLE process, PVOID addr, ULONG flags )
++         }
++     }
++
+++#ifdef __PROSPERO__
+++    if (rex_contains( view->base ) && rex_detach( rex_find( view->base ) ))
+++    {
+++        status = STATUS_NO_MEMORY;
+++        goto done;
+++    }
+++#endif
++     SERVER_START_REQ( unmap_view )
++     {
++         req->base = wine_server_client_ptr( view->base );
++diff --git a/server/mapping.c b/server/mapping.c
++index b2c57b1b3e59..f4bbd4637a3b 100644
++--- a/server/mapping.c
+++++ b/server/mapping.c
++@@ -147,6 +147,7 @@ struct mapping
++     data_size_t          ver_len;    /* length of version resource (for PE image mapping) */
++ #ifdef __PROSPERO__
++     int                  ps5_unpinned;
+++    unsigned int         ps5_rex; /* in-process section identity, never an fd or a client address */
++     int                  ps5_direct; /* a small section in the title's direct memory: a pipe stands for it */
++ #endif
++ };
++@@ -159,6 +160,7 @@ struct mapping_init_data
++     struct fd   *fd;
++ #ifdef __PROSPERO__
++     int          ps5_unpinned;
+++    int          ps5_rex;
++     int          ps5_small;  /* the title asks for it: it may be a small section in direct memory */
++ #endif
++ };
++@@ -411,6 +413,26 @@ static int ps5_children_on(void)
++     return on;
++ }
++
+++/* Wine 1322. Only ntdll in a standalone Top Spin 4 launch binds these.
+++ * Even a named pagefile section is local then. With helpers, an unnamed
+++ * handle can cross process boundaries too. Never substitute either kind. */
+++static unsigned int (*rex_open)( size_t );
+++static void (*rex_close)( unsigned int );
+++
+++DECLSPEC_EXPORT void pw_wineserver_rex( unsigned int (*open_section)( size_t ),
+++                                       void (*close_section)( unsigned int ) )
+++{
+++    rex_open = open_section;
+++    rex_close = close_section;
+++}
+++
+++static int rex_candidate( const struct process *process, int file, file_pos_t size, unsigned int flags )
+++{
+++    return rex_open && !file && !ps5_children_on() && ps5_title_process( process ) &&
+++           process->machine == IMAGE_FILE_MACHINE_AMD64 && size > ((file_pos_t)4 << 30) &&
+++           (flags == SEC_RESERVE || flags == SEC_COMMIT);
+++}
+++
++ /* A section in direct memory needs no memory object, and a title can create only about 405 of those. A pipe, of
++  * which it can hold thousands, stands for it: ntdll knows the section by the descriptor's device and inode. */
++ static int create_section_stand_in( file_pos_t size )
++@@ -1232,6 +1254,7 @@ static bool mapping_init( struct object *obj, const void *init_data )
++     mapping->exp_len     = 0;
++     mapping->ver_len     = 0;
++ #ifdef __PROSPERO__
+++    mapping->ps5_rex     = 0;
++     mapping->ps5_direct  = 0;
++     mapping->ps5_unpinned = 0;
++ #endif
++@@ -1291,6 +1314,22 @@ static bool mapping_init( struct object *obj, const void *init_data )
++             set_error( STATUS_INVALID_PARAMETER );
++             return false;
++         }
+++#ifdef __PROSPERO__
+++        if (data->ps5_rex)
+++        {
+++            /* No SHM, temporary file, descriptor cache or per-view fd. The
+++             * one process tracks commits by section offset under virtual_mutex. */
+++            if (mapping->size > ((file_pos_t)64 << 30))
+++            {
+++                set_error( STATUS_SECTION_TOO_BIG );
+++                return false;
+++            }
+++            mapping->size = round_size( mapping->size, page_mask );
+++            if ((mapping->ps5_rex = rex_open( mapping->size ))) return true;
+++            set_error( STATUS_NO_MEMORY );
+++            return false;
+++        }
+++#endif
++         if ((data->flags & SEC_RESERVE) && !(mapping->committed = create_ranges())) return false;
++         mapping->size = round_size( mapping->size, page_mask );
++ #ifdef __PROSPERO__
++@@ -1422,6 +1461,11 @@ static struct fd *mapping_get_fd( struct object *obj )
++ {
++     struct mapping *mapping = (struct mapping *)obj;
++ #ifdef __PROSPERO__
+++    if (mapping->ps5_rex)
+++    {
+++        set_error( STATUS_NOT_SUPPORTED );
+++        return NULL;
+++    }
++     /* A small section's bytes are in the title's direct memory and its fd is a pipe: another process (a child,
++      * PW_CHILDREN) would map nothing, or read zeros, so it gets an error instead (Wine patch 1150). */
++     if (current && !pw_small_sections_fd_allowed( mapping->ps5_direct, ps5_title_process( current->process ) ))
++@@ -1478,6 +1522,7 @@ static void mapping_destroy( struct object *obj )
++     struct mapping *mapping = (struct mapping *)obj;
++     assert( obj->ops == &mapping_ops );
++ #ifdef __PROSPERO__
+++    if (mapping->ps5_rex) rex_close( mapping->ps5_rex );
++     if (mapping->ps5_direct && section_closed && mapping->fd)
++     {
++         unsigned int error = get_error();
++@@ -1771,6 +1816,7 @@ DECL_HANDLER(create_mapping)
++         return;
++     }
++ #ifdef __PROSPERO__
+++    data.ps5_rex = rex_candidate( current->process, !!req->file_handle, req->size, data.flags );
++     data.ps5_unpinned = ps5_transient_section( ps5_children_on() && pw_small_sections_env_on( getenv( "PW_CEF_BUDGET" ) ),
++                                               !!req->file_handle, !!params.name.len, data.flags );
++ #endif
++@@ -1807,6 +1853,18 @@ DECL_HANDLER(get_mapping_info)
++
++     reply->size    = mapping->size;
++     reply->flags   = mapping->flags;
+++#ifdef __PROSPERO__
+++    /* Non-images have no variable reply data. A mapping request gets a
+++     * private cookie there. NtQuerySection sees the original SEC flags. */
+++    if (mapping->ps5_rex && (req->access & (SECTION_MAP_READ | SECTION_MAP_WRITE)))
+++    {
+++        if (!ps5_title_process( current->process )) set_error( STATUS_NOT_SUPPORTED );
+++        else if (get_reply_max_size() < sizeof(mapping->ps5_rex)) set_error( STATUS_BUFFER_TOO_SMALL );
+++        else set_reply_data( &mapping->ps5_rex, sizeof(mapping->ps5_rex) );
+++        release_object( mapping );
+++        return;
+++    }
+++#endif
++
++     if (mapping->flags & SEC_IMAGE)
++     {
++@@ -1879,6 +1937,18 @@ DECL_HANDLER(map_view)
++
++     if (!(mapping = get_mapping_obj( current->process, req->mapping, req->access ))) return;
++
+++#ifdef __PROSPERO__
+++    /* Close/reuse between get_mapping_info and map_view must never attach
+++     * a view to a different object, in either direction. */
+++    if ((mapping->ps5_rex || get_req_data_size()) &&
+++        (!mapping->ps5_rex || !ps5_title_process( current->process ) ||
+++         get_req_data_size() != sizeof(mapping->ps5_rex) ||
+++         memcmp( get_req_data(), &mapping->ps5_rex, sizeof(mapping->ps5_rex) )))
+++    {
+++        set_error( STATUS_INVALID_HANDLE );
+++        goto done;
+++    }
+++#endif
++     if ((mapping->flags & SEC_IMAGE) ||
++         req->start >= mapping->size ||
++         req->start + req->size < req->start ||
++@@ -1897,7 +1967,8 @@ DECL_HANDLER(map_view)
++         view->namelen   = 0;
++ #ifdef __PROSPERO__
++         view->ps5_unpinned = mapping->ps5_unpinned;
++-        if (view->ps5_unpinned)
+++        if (mapping->ps5_rex) view->fd = NULL;
+++        else if (view->ps5_unpinned)
++         {
++             view->fd = NULL;
++             ps5_note_view( view->size, 1 );
+diff --git a/wine/ps5/pw_wine_dmem_ps5.c b/wine/ps5/pw_wine_dmem_ps5.c
+index b48b38ed62cb..bf9699f7e951 100644
+--- a/wine/ps5/pw_wine_dmem_ps5.c
++++ b/wine/ps5/pw_wine_dmem_ps5.c
+@@ -451,6 +451,81 @@ static int map_home(void *context, size_t bytes, int64_t offset, uintptr_t *addr
+     return 0;
+ }
+
++/* Wine 1322. The arena is a separate kernel reservation, outside dmem's
++ * private runs. Charge one grant to Wine (never its heap) per section
++ * chunk. Zero through a private alias before publishing even a read view. */
++static uintptr_t rex_home;
++static int64_t rex_physical;
++
++/* Serialized by virtual_mutex or the last reference. If removing a
++ * scratch alias fails, retain it for cleanup. A persistent failure
++ * must not consume another grant on every fault. */
++static int rex_drain_home(void)
++{
++    if (!rex_home) return 0;
++    if (unmap(NULL, rex_home, 2u << 20)) return -1;
++    rex_home = 0;
++    return release(&non_heap, rex_physical, 2u << 20);
++}
++
++int __wine_ps5_rex_alloc(size_t bytes, int64_t *offset)
++{
++    uintptr_t home;
++
++    if (state <= 0 || bytes != (2u << 20) || rex_drain_home() || allocate(&non_heap, bytes, offset)) return -1;
++    if (map_home(NULL, bytes, *offset, &home)) {
++        release(&non_heap, *offset, bytes);
++        return -1;
++    }
++    memset((void *)home, 0, bytes);
++    if (!unmap(NULL, home, bytes)) return 0;
++    rex_home = home;
++    rex_physical = *offset;
++    return -1;
++}
++
++void __wine_ps5_rex_cleanup(void)
++{
++    (void)rex_drain_home();
++}
++
++int __wine_ps5_rex_release(int64_t offset, size_t bytes)
++{
++    return release(&non_heap, offset, bytes);
++}
++
++/* No temporary writable window on read-only, guarded or watched pages.
++ * Execute is applied separately, as in the private allocator. */
++int __wine_ps5_rex_map(void *address, size_t bytes, int64_t offset, int prot)
++{
++    int cpu = prot & (PROT_READ | PROT_WRITE);
++    void *at = address;
++
++    if (state <= 0 || !cpu || offset < 0 || !bytes ||
++        (((uintptr_t)address | bytes | (uintptr_t)offset) & (PAGE - 1))) return -1;
++    if (sceKernelMapDirectMemory(&at, bytes, cpu, KERNEL_FIXED, offset, PAGE)) {
++        int gpu = cpu == CPU_READ_WRITE ? CPU_GPU_READ_WRITE : (cpu | (CPU_GPU_READ_WRITE & ~7));
++        at = address;
++        if (sceKernelMapDirectMemory(&at, bytes, gpu, KERNEL_FIXED, offset, PAGE)) return -1;
++    }
++    if (at == address) return 0;
++    if (at) unmap(NULL, (uintptr_t)at, bytes);
++    return -1;
++}
++
++int __wine_ps5_rex_protect(void *address, size_t bytes, int prot)
++{
++    return protect(NULL, (uintptr_t)address, bytes, prot);
++}
++
++/* Return 1 if detached but the address could not be reclaimed. Never
++ * overwrite the winner of a race with a native allocator. */
++int __wine_ps5_rex_detach(void *address, size_t bytes)
++{
++    if (unmap(NULL, (uintptr_t)address, bytes)) return -1;
++    return reserve(NULL, (uintptr_t)address, bytes) ? 1 : 0;
++}
++
+ /* The same direct memory at two addresses must be the same bytes, and two pipes, which stand for sections in the
+  * server, must be told apart by device and inode. */
+ static int sections_check(void)

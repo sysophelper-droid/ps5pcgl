@@ -17,7 +17,12 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parent.parent
-VERSION=json.loads((ROOT/'third_party/prospero-win/UPSTREAM.json').read_text())['fork']['runtime_version']
+# A local candidate can have package pins before the app's two headers move at publish.
+FORK=json.loads((ROOT/'third_party/prospero-win/UPSTREAM.json').read_text())['fork']
+VERSION=FORK['runtime_version']
+if (VERSION=='0.2.0-ps5pcgl.47' and not (ROOT/'dist/release'/('runtime-'+VERSION)/'release.json').exists()
+        and '#define RUNTIME_PIN_VERSION "0.2.0-ps5pcgl.46"' in (ROOT/'src/runtime_pin_data.h').read_text()):
+    VERSION=FORK['previous_runtime_versions'][-1]
 ENV={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1:print_stacktrace=1'}
 SAN=['-fsanitize=address,undefined','-fno-sanitize-recover=undefined']
 CAP_RETURN,CAP_EXIT,CAP_STICK,CAP_DUALSENSE,CAP_MENU,CAP_LIB128,CAP_VKD3D=1,2,4,8,16,32,64

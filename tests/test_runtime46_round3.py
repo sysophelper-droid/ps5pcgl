@@ -282,9 +282,11 @@ int main(void){
     ticks+=40000000;report();assert(lines==6&&!pw_gpu_counters[PW_FLIP]);
 }
 ''')
-        locked = pins.build.locks()[0]['components']['deathloop']['patches']
+        kit = pins.build.locks()[0]['components']['deathloop']
+        locked = kit.get('previous', {}).get(pins.NEW, kit)['patches']
         self.assertEqual(len(locked), 9)
-        self.assertCountEqual(['deathloop/' + p.name for p in KIT.glob('*.patch')], [p['file'] for p in locked])
+        files = [*KIT.glob('vkd3d-000[3-7]-*.patch'), *KIT.glob('radv-002[2-5]-*.patch')]
+        self.assertCountEqual(['deathloop/' + p.name for p in files], [p['file'] for p in locked])
         for entry in locked:
             file = entry['file'].split('/')[1]
             self.assertEqual(pins.rr.sha256_file(KIT / file), entry['sha256'])

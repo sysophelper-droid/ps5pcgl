@@ -180,7 +180,7 @@ static void check_route(const PwWineStartEnv *extra,unsigned count){
             archive = folder / 'fork.tar'
             subprocess.run(['git', 'archive', '-o', archive, doc['revision']], cwd=fork, env=offline, check=True)
             subprocess.run(['tar', '-xf', archive], cwd=folder, check=True)
-            subprocess.run(['git', 'apply', '--whitespace=nowarn', *sorted(PATCHES.glob('*.patch'))],
+            subprocess.run(['git', 'apply', '--whitespace=nowarn', *(PATCHES / p['file'] for p in doc['fork']['patches'] if p['file'][:4] <= '0180')],
                            cwd=folder, env=offline, check=True)
             title = (folder / TITLE).read_text()
             order = ['pw_game_debug_env(game, debug_env)', 'status = pw_wine_start_environment(',

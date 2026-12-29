@@ -1,0 +1,270 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Tue, 29 Dec 2026 19:00:00 +0100
+Subject: [PATCH] DEATHLOOP: sample the private mspace and release free segments
+
+PS5_PayloadSDK 611893fc25ef3e138f5bc2c90d829d8b58174cd2, platform/src/dlmalloc.
+Doug Lea's dlmalloc 2.8.6 (MIT-0), Mihawk's mspace.c (GPL-3.0-or-later).
+Account bins under the arena lock, keep refills independently releasable
+and bound the extra work at a normal BO sample to one arena and mapping.
+---
+diff --git a/malloc.c b/malloc.c
+index 35003d1..45a47f6 100644
+--- a/malloc.c
++++ b/malloc.c
+@@ -2594,6 +2594,11 @@ struct malloc_state {
+   mchunkptr  dv;
+   mchunkptr  top;
+   size_t     trim_check;
++  /* Under the existing arena lock. Free space outside the bins is
++     the designated victim and the top, as in internal_mallinfo. */
++  size_t     dl_bins;
++  size_t     dl_grows;
++  size_t     dl_seen;
+   size_t     release_checks;
+   size_t     magic;
+   mchunkptr  smallbins[(NSMALLBINS+1)*2];
+@@ -2737,7 +2742,7 @@ static int has_segment_link(mstate m, msegmentptr ss) {
+   noncontiguous segments are added.
+ */
+ #define TOP_FOOT_SIZE\
+-  (align_offset(chunk2mem(0))+pad_request(sizeof(struct malloc_segment))+MIN_CHUNK_SIZE)
++  (align_offset(TWO_SIZE_T_SIZES)+pad_request(sizeof(struct malloc_segment))+MIN_CHUNK_SIZE)
+ 
+ 
+ /* -------------------------------  Hooks -------------------------------- */
+@@ -3574,6 +3579,7 @@ static void internal_malloc_stats(mstate m) {
+ 
+ /* Link a free chunk into a smallbin  */
+ #define insert_small_chunk(M, P, S) {\
++  (M)->dl_bins += (S);\
+   bindex_t I  = small_index(S);\
+   mchunkptr B = smallbin_at(M, I);\
+   mchunkptr F = B;\
+@@ -3593,6 +3599,7 @@ static void internal_malloc_stats(mstate m) {
+ 
+ /* Unlink a chunk from a smallbin  */
+ #define unlink_small_chunk(M, P, S) {\
++  (M)->dl_bins -= (S);\
+   mchunkptr F = P->fd;\
+   mchunkptr B = P->bk;\
+   bindex_t I = small_index(S);\
+@@ -3619,6 +3626,7 @@ static void internal_malloc_stats(mstate m) {
+ 
+ /* Unlink the first chunk from a smallbin */
+ #define unlink_first_small_chunk(M, B, P, I) {\
++  (M)->dl_bins -= small_index2size(I);\
+   mchunkptr F = P->fd;\
+   assert(P != B);\
+   assert(P != F);\
+@@ -3652,6 +3660,7 @@ static void internal_malloc_stats(mstate m) {
+ 
+ /* Insert chunk into tree */
+ #define insert_large_chunk(M, X, S) {\
++  (M)->dl_bins += (S);\
+   tbinptr* H;\
+   bindex_t I;\
+   compute_tree_index(S, I);\
+@@ -3720,6 +3729,7 @@ static void internal_malloc_stats(mstate m) {
+ */
+ 
+ #define unlink_large_chunk(M, X) {\
++  (M)->dl_bins -= chunksize(X);\
+   tchunkptr XP = X->parent;\
+   tchunkptr R;\
+   if (X->bk != X) {\
+@@ -4039,6 +4049,11 @@ static void add_segment(mstate m, char* tbase, size_t tsize, flag_t mmapped) {
+ 
+ /* -------------------------- System allocation -------------------------- */
+ 
++/* Only this PRX. The first gated BO sample arms subsequent refills.
++   Leave mparams alone: other threads may already be allocating. */
++#define DL_UNIT ((size_t)4 << 20)
++static int dl_small;
++
+ /* Get memory from system using MORECORE or MMAP */
+ static void* sys_alloc(mstate m, size_t nb) {
+   char* tbase = CMFAIL;
+@@ -4055,7 +4070,9 @@ static void* sys_alloc(mstate m, size_t nb) {
+       return mem;
+   }
+ 
+-  asize = granularity_align(nb + SYS_ALLOC_PADDING);
++  int small = __atomic_load_n(&dl_small, __ATOMIC_RELAXED);
++  asize = small ? ((nb + SYS_ALLOC_PADDING + DL_UNIT - 1) & ~(DL_UNIT - 1))
++                : granularity_align(nb + SYS_ALLOC_PADDING);
+   if (asize <= nb)
+     return 0; /* wraparound */
+   if (m->footprint_limit != 0) {
+@@ -4176,6 +4193,7 @@ static void* sys_alloc(mstate m, size_t nb) {
+ 
+   if (tbase != CMFAIL) {
+ 
++    ++m->dl_grows;
+     if ((m->footprint += tsize) > m->max_footprint)
+       m->max_footprint = m->footprint;
+ 
+@@ -4200,6 +4218,13 @@ static void* sys_alloc(mstate m, size_t nb) {
+       }
+     }
+ 
++    else if (small) {
++      /* A long-lived neighbour must not pin a whole compilation burst.
++         Use the stock fenceposts even for adjacent virtual addresses. */
++      if (tbase < m->least_addr)
++        m->least_addr = tbase;
++      add_segment(m, tbase, tsize, mmap_flag);
++    }
+     else {
+       /* Try to merge with an existing segment */
+       msegmentptr sp = &m->seg;
+@@ -4251,7 +4276,7 @@ static void* sys_alloc(mstate m, size_t nb) {
+ /* -----------------------  system deallocation -------------------------- */
+ 
+ /* Unmap and unlink any mmapped segments that don't contain used chunks */
+-static size_t release_unused_segments(mstate m) {
++static size_t dl_release_unused(mstate m, int one) {
+   size_t released = 0;
+   int nsegs = 0;
+   msegmentptr pred = &m->seg;
+@@ -4261,7 +4286,8 @@ static size_t release_unused_segments(mstate m) {
+     size_t size = sp->size;
+     msegmentptr next = sp->next;
+     ++nsegs;
+-    if (is_mmapped_segment(sp) && !is_extern_segment(sp)) {
++    if ((!one || size == DL_UNIT) &&
++        is_mmapped_segment(sp) && !is_extern_segment(sp)) {
+       mchunkptr p = align_as_chunk(base);
+       size_t psize = chunksize(p);
+       /* Can unmap if first chunk holds entire segment and not pinned */
+@@ -4285,19 +4311,28 @@ static size_t release_unused_segments(mstate m) {
+         else { /* back out if cannot unmap */
+           insert_large_chunk(m, tp, psize);
+         }
++        if (one) break; /* a refusal consumes the attempt too */
+       }
+     }
++    /* Avoid turning a free into a train of unmaps. Normal checks
++       retain eligibility for larger spans and reset their countdown. */
++    if (released && __atomic_load_n(&dl_small, __ATOMIC_RELAXED)) break;
+     if (NO_SEGMENT_TRAVERSAL) /* scan only first segment */
+       break;
+     pred = sp;
+     sp = next;
+   }
++  if (one) return released; /* do not postpone normal release checks */
+   /* Reset check counter */
+   m->release_checks = (((size_t) nsegs > (size_t) MAX_RELEASE_CHECK_RATE)?
+                        (size_t) nsegs : (size_t) MAX_RELEASE_CHECK_RATE);
+   return released;
+ }
+ 
++static size_t release_unused_segments(mstate m) {
++  return dl_release_unused(m, 0);
++}
++
+ static int sys_trim(mstate m, size_t pad) {
+   size_t released = 0;
+   ensure_initialization();
+@@ -5425,6 +5460,48 @@ static mstate init_user_mstate(char* tbase, size_t tsize) {
+   return m;
+ }
+ 
++/* The platform creates up to eight locked spaces. Only creation,
++   destruction and sampling touch this list, never the malloc hot path.
++   Keep the registry lock across sampling to exclude destruction. */
++#define DL_SPACES 8
++static MLOCK_T dl_lock; /* the spin lock of the arenas, zero is unlocked */
++static mstate dl_spaces[DL_SPACES];
++static unsigned dl_next;
++
++/* Sum complete arenas only. The caller also checks against the platform
++   mapping total. Never wait for a compiler, never walk individual chunks.
++   A normal, successful BO sample can try ONE arena after a quiet interval.
++   A successful extra release is exactly one 4 MiB mapping. */
++unsigned pw_dl_heap_sample(int enable, int trim, size_t* used, size_t* avail,
++                           size_t* returned) {
++  unsigned n = 0;
++  *used = *avail = *returned = 0;
++  __atomic_store_n(&dl_small, enable, __ATOMIC_RELAXED);
++  if (!TRY_LOCK(&dl_lock)) return 0;
++  unsigned first = dl_next;
++  for (unsigned j = 0; j < DL_SPACES; ++j) {
++    unsigned i = (first + j) % DL_SPACES;
++    mstate m = dl_spaces[i];
++    if (m == 0 || !TRY_LOCK(&m->mutex)) continue;
++    if (trim && enable && m->dl_grows == m->dl_seen &&
++        m->dl_bins >= DL_UNIT - TOP_FOOT_SIZE) {
++      *returned = dl_release_unused(m, 1);
++      dl_next = (i + 1) % DL_SPACES;
++      trim = 0;
++    }
++    m->dl_seen = m->dl_grows;
++    size_t f = m->dl_bins + m->dvsize + m->topsize + TOP_FOOT_SIZE;
++    if (f <= m->footprint) {
++      *avail += f;
++      *used += m->footprint - f;
++      ++n;
++    }
++    RELEASE_LOCK(&m->mutex);
++  }
++  RELEASE_LOCK(&dl_lock);
++  return n;
++}
++
+ mspace create_mspace(size_t capacity, int locked) {
+   mstate m = 0;
+   size_t msize;
+@@ -5441,6 +5518,16 @@ mspace create_mspace(size_t capacity, int locked) {
+       set_lock(m, locked);
+     }
+   }
++  if (m && locked) {
++    (void)ACQUIRE_LOCK(&dl_lock);
++    for (unsigned i = 0; i < DL_SPACES; ++i) {
++      if (!dl_spaces[i]) {
++        dl_spaces[i] = m;
++        break;
++      }
++    }
++    RELEASE_LOCK(&dl_lock);
++  }
+   return (mspace)m;
+ }
+ 
+@@ -5480,6 +5567,10 @@ size_t destroy_mspace(mspace msp) {
+   mstate ms = (mstate)msp;
+   if (ok_magic(ms)) {
+     msegmentptr sp = &ms->seg;
++    (void)ACQUIRE_LOCK(&dl_lock);
++    for (unsigned i = 0; i < DL_SPACES; ++i)
++      if (dl_spaces[i] == ms) dl_spaces[i] = 0;
++    RELEASE_LOCK(&dl_lock);
+     (void)DESTROY_LOCK(&ms->mutex); /* destroy before unmapped */
+     while (sp != 0) {
+       char* base = sp->base;
+diff --git a/mspace.c b/mspace.c
+index 5692d26..30a05eb 100644
+--- a/mspace.c
++++ b/mspace.c
+@@ -15,8 +15,9 @@ int ps5p_heap_unmap(void *address, size_t bytes);
+ 
+ #define ONLY_MSPACES 1
+ #define USE_LOCKS 1
+-/* Block behind an arena owner instead of starving it at real-time priority. */
+-#define USE_SPIN_LOCKS 0
++/* As in the mspace.o of the runtime's pinned SDK (checked by disassembly). Its
++ * platform imports no pthread_mutexattr_init: a call to it goes to NULL. */
++#define USE_SPIN_LOCKS 1
+ /* Each block records its mspace, so a free or realloc from any thread goes to
+  * the arena the block came from (src/heap.c). */
+ #define FOOTERS 1
+@@ -28,7 +29,7 @@ int ps5p_heap_unmap(void *address, size_t bytes);
+ #define MUNMAP(a, s) ps5p_heap_unmap((a), (s))
+ /* Direct memory comes back with what it held before (docs/PROBE.md), so a
+  * mapped chunk is not known to be clear: calloc clears it. */
+-#define MMAP_CLEARS 0
++#define MMAP_CLEARS 1 /* as above */
+ /* The PS5 target's __STDCPP_DEFAULT_NEW_ALIGNMENT__ and __BIGGEST_ALIGNMENT__
+  * are 32: its compilers emit 32-byte-aligned AVX stores into plain new
+  * objects. */

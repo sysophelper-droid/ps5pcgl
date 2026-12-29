@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-from tests.test_runtime46 import OLD, PATCHES, ROOT, added, ctest, patch, pins, third_trial, wine
+from tests.test_runtime46 import OLD, PATCHES, ROOT, added, ctest, patch, pins, historical_patches, third_trial, wine
 
 UNIX = 'dlls/ntdll/unix/'
 RECLAIM = 'radv-0023-reclaim-idle-sparse-pieces.patch'
@@ -309,6 +309,7 @@ int main(void){
         self.assertIn(RECLAIM,(pins.build.DOCKER_DIR/'deathloop/build.sh').read_text())
 
     def test_trial_wine_and_graphics_history(self):
+        historical_patches(self)
         doc = third_trial()
         pins.update(doc, 'prepare', None, None)
         wine = doc['wine_ps5']

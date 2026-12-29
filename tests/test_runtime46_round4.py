@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch as mock_patch
 
-from tests.test_runtime46 import ROOT, added, ctest, patch, pins, third_trial
+from tests.test_runtime46 import ROOT, added, ctest, patch, pins, historical_patches, third_trial
 from tests.test_runtime46_round2 import UNIX, apply_to_file, hunk, inner
 from tests.test_runtime46_round3 import CMD, SWAP, private
 
@@ -388,6 +388,7 @@ int main(void){
 ''')
 
     def test_rebuild_check_on_fixture_only(self):
+        historical_patches(self)
         doc = third_trial()
         pins.update(doc, 'prepare', None, None)
         wine = doc['wine_ps5']

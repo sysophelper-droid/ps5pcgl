@@ -18,9 +18,50 @@ FILES = {'d3d12core.dll': 'deathloop/d3d12core.dll',
          'libvulkan-deathloop.prx': pins.build.WINE_UNIX_DIR + '/libvulkan-deathloop.prx'}
 
 
+def release46():
+    """Recover the .46 fixture from its rollback pins, including the original component inputs."""
+    doc, _ = pins.build.locks()
+    f, w, t = doc['fork'], doc['wine_ps5'], doc['build']['template']
+    if f['runtime_version'] == pins.NEW:
+        return doc
+    f['runtime_version'] = pins.NEW
+    f['patches'] = [p for p in f['patches'] if p['file'][:4] <= '0180']
+    f.update(f['previous'].pop(pins.NEW))
+    f['previous_runtime_versions'] = f['previous_runtime_versions'][:f['previous_runtime_versions'].index(pins.NEW)]
+    t['zip_sha256'] = t['previous_zip_sha256'].pop(pins.NEW)
+    series = w['wine_series']
+    series.update(series['previous'].pop(pins.NEW))
+    series['added'] = series['added'][:next(i for i, line in enumerate(series['added']) if line.startswith('1321-'))]
+    for key in ('modules_sha256', 'modules_size'):
+        history = w['previous_' + key]
+        w[key].update(history.pop(pins.NEW))
+        if not history:
+            del w['previous_' + key]
+    for key in ('dxvk', 'deathloop'):
+        doc['components'][key] = doc['components'][key]['previous'][pins.NEW]
+    for group in (f['previous'], t['previous_zip_sha256'], w['checks'], t):
+        for key in list(group):
+            if '0.2.0-ps5pcgl.' in key and int(key.rsplit('.', 1)[1]) > 46:
+                del group[key]
+    return doc
+
+
+def historical_patches(test):
+    # The release tool must still refuse any files beyond 0180 in its input directory.
+    tmp = tempfile.TemporaryDirectory()
+    test.addCleanup(tmp.cleanup)
+    folder = Path(tmp.name)
+    for path in PATCHES.iterdir():
+        if path.is_dir() or path.name[:4] <= '0180':
+            (folder / path.name).symlink_to(path)
+    patch_dir = mock_patch.object(pins.build, 'PATCH_DIR', folder)
+    patch_dir.start()
+    test.addCleanup(patch_dir.stop)
+
+
 def third_trial():
     """Recreate only the replaced fields so the same fixture works before prepare and after pin."""
-    doc, _ = pins.build.locks()
+    doc = release46()
     fork = doc['fork']
     if fork['patches'][-1]['file'] == pins.PATCH:
         fork['patches'].pop()
@@ -311,7 +352,7 @@ int main(void){
 
     def test_graphics_pair_outside_the_template(self):
         build=pins.build
-        doc,_=build.locks()
+        doc=release46()
         with tempfile.TemporaryDirectory() as work:
             folder=Path(work)
             for name in FILES:
@@ -333,7 +374,8 @@ int main(void){
     def test_build_handoff_on_fixture_only(self):
         for name in ('build.sh', 'core.sh', 'round4.sh'):
             subprocess.run(['bash', '-n', pins.build.DOCKER_DIR / 'deathloop' / name], check=True)
-        current, gbe = pins.build.locks()
+        historical_patches(self)
+        current, gbe = release46(), pins.build.locks()[1]
         before = third_trial()
         self.assertEqual(pins.rr.sha256_bytes(pins.rr.dumps(before, False).encode()), pins.TRIAL_LOCK)
         self.assertEqual(before['fork']['previous_runtime_versions'][-1], OLD)
@@ -382,4 +424,4 @@ int main(void){
                 self.assertEqual(current, staged)
         else:
             self.assertEqual(current, before)
-        self.assertEqual(current, pins.build.locks()[0])
+        self.assertEqual(current, release46())

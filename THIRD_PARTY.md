@@ -217,6 +217,19 @@ do pakietu PS5.
 - **Biblioteki pomocnicze Windows** — launcher zawiera własne biblioteki DLL dla Steam2 i CEF na licencji GPL-3.0-or-later.
   Źródła i informacje o budowaniu są w [pe_helpers/README.md](pe_helpers/README.md).
 
+### Runtime 0.2.0-ps5pcgl.47
+
+Zobacz [opis wydania](docs/RUNTIME_47.md) i [dołączone informacje o licencjach](docker/runtime/deathloop/NOTICE.txt).
+Łatka 0181 adaptuje domyślne planowanie wątków Leonarda Lobato z Playden (prospero-win b4f240364, LGPL-2.1-or-later).
+0182 dodaje Wine 1321 na tej samej licencji. 0183 i Wine 1322 adaptują PC5 0270 / Wine 1129
+(bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b`, GPL-3.0).
+DXVK 2.6.2-prospero3-ps5pcgl.3 zawiera łatkę 0008 na licencji Zlib dla obu architektur.
+
+Rdzeń DEATHLOOP (VKD3D-Proton 0003–0008, LGPL-2.1-or-later) korzysta z obserwacji z Playden PS5_Mesa.
+Prywatny sterownik (GPL-3.0-or-later) zawiera łatki Mesa 0022–0026 (MIT) i mapy zajętości z Playden opisane w 0023.
+Zamiennik `mspace.o` korzysta z dlmalloc 2.8.6 Douga Lei (MIT-0) z łatką heap 0001 i kodu pośredniczącego Mihawka
+(GPL-3.0-or-later) z PS5_PayloadSDK `611893fc25ef3e138f5bc2c90d829d8b58174cd2`.
+
 ### Runtime gier 0.2.0-ps5steam.36 (w obrębie tytułu)
 
 [Plik przypięć runtime'u](third_party/prospero-win/UPSTREAM.json) wskazuje źródła i sumy łatek. Archiwum źródeł
