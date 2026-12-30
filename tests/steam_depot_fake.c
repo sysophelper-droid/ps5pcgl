@@ -82,6 +82,7 @@ void test_info_json(const SteamAppInstallInfo *in,char *json,size_t cap){
  num(&o,"quota",in->cloud_quota,1);num(&o,"maxfiles",in->cloud_max_files,1);num(&o,"has_cloud",in->has_cloud,1);num(&o,"truncated",in->truncated,1);
  put(&o,",\"depots\":[");
  for(uint32_t i=0;i<in->depot_count;++i){const SteamDepotInfo *d=&in->depots[i];if(i)put(&o,",");put(&o,"{");num(&o,"id",d->depot_id,0);num(&o,"dlc",d->dlc_appid,1);num(&o,"from",d->depot_from_app,1);
+  num(&o,"public",d->public_manifest,1);num(&o,"encrypted",d->encrypted,1);
   num(&o,"gid",d->manifest_gid,1);num(&o,"size",d->size,1);num(&o,"download",d->download,1);num(&o,"win",d->os_windows,1);num(&o,"other",d->os_other,1);num(&o,"arch",d->arch,1);
   num(&o,"lowviolence",d->lowviolence,1);num(&o,"optional",d->optional,1);num(&o,"shared",d->shared_install,1);num(&o,"system",d->system_defined,1);num(&o,"realm_other",d->other_realm,1);put(&o,",\"language\":");str(&o,d->language);put(&o,"}");}
  put(&o,"],\"launch\":[");

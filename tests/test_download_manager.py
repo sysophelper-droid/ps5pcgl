@@ -317,6 +317,203 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(self.find(out, 'app')['install_state'], INSTALLED_STATE)
         self.assertEqual(self.find(out, 'install')['errno'], errno.EEXIST)  # already installed
 
+    def beta20(self, *extra):
+        return ['beta 20 998', 'manifest 201 1112 %d %d' % (self.v2.size, self.v2.download),
+                'manifest 401 4444 %d %d' % (self.dlc401.size, self.dlc401.download),
+                'betacode 1112', 'publiccode 1111', *extra]
+
+    def test_branch_estimate_changed_chunks_pause_restart_and_public(self):
+        c = self.cdn(self.v1, self.v2, self.dlc401)
+        cfg = self.config('branch', self.game20(), [c.port], self.beta20())
+        out = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:30000', 'branches:20',
+                          'preview:20:1', 'choose:20:1', 'faults:0:200:0', 'choose:20', 'pause:20', 'end')
+        self.assertEqual(self.find(out, 'branches')['current'], 'public')
+        preview = self.find(out, 'preview')
+        self.assertEqual((preview['known'], preview['bytes']), (1, sum(len(v) for k, v in self.v2.bodies.items() if k not in self.v1.bodies)))
+        self.assertEqual([x['rc'] for x in out if x['cmd'] == 'choose'], [-1, 0])
+        self.assert_v1_files()
+        chunks = c.chunk_requests()
+        out = self.run_dm(cfg, 'start', 'login', 'resume:20', 'wait:20:4:30000', 'app:20', 'branches:20', 'end')
+        self.assertEqual((self.find(out, 'app')['build'], self.find(out, 'branches')['current']), (998, 'legacy'))
+        self.assertEqual(c.chunk_requests() - chunks, len(self.v2.bodies.keys() - self.v1.bodies.keys()))
+        self.assertEqual((self.game_dir() / 'game.exe').read_bytes(), self.exe_v2)
+        out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:0', 'choose:20', 'wait:20:4:30000', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'app')['build'], 1001)
+        self.assert_v1_files()
+
+    def test_branch_install_repair_missing_and_uninstall(self):
+        c = self.cdn(self.v2, self.dlc401)
+        cfg = self.config('branch', self.game20(), [c.port], self.beta20('betacode 4444'))
+        out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'choose:20', 'end')
+        self.assertEqual(self.find(out, 'choose')['current'], 'legacy')
+        out = self.run_dm(cfg, 'start', 'login', 'size:20', 'sleep:300', 'app:20', 'install:20:1', 'wait:20:4:30000', 'end')
+        self.assertEqual(self.find(out, 'app')['download_size'], self.v2.download + self.dlc401.download)
+        self.assertEqual(self.find(out, 'wait')['rc'], 0)
+        (self.game_dir() / 'game.exe').write_bytes(b'damaged')
+        (self.game_dir() / '.ps5steam/manifest-401.bin').unlink()
+        out = self.run_dm(cfg, 'start', 'login', 'verify:20', 'wait:20:4:30000', 'check:20', 'sleep:800', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'app')['update'], 1)
+        self.assertTrue((self.game_dir() / '.ps5steam/manifest-401.bin').is_file())
+        self.assertEqual((self.game_dir() / 'game.exe').read_bytes(), self.exe_v2)
+        for extra in [[], self.beta20('encrypted 20 401'), self.beta20('manifest 201 0 0 0')]:
+            gone = self.config('gone', self.game20(), [c.port], extra)
+            out = self.run_dm(gone, 'start', 'login', 'branches:20', 'update:20', 'wait:20:5:10000', 'app:20', 'end')
+            self.assertEqual(self.find(out, 'app')['missing'], int(not extra))
+            self.assertEqual(self.find(out, 'branches')['missing'], int(not extra))
+            self.assertEqual(self.find(out, 'wait')['error'], 32)  # DL_ERR_BRANCH
+            self.assertEqual((self.game_dir() / 'dlc/content.pak').read_bytes(), self.dlc)
+        out = self.run_dm(cfg, 'start', 'login', 'uninstall:20', 'wait:20:4:10000', 'branches:20', 'end')
+        self.assertEqual(self.find(out, 'branches')['current'], 'public')
+
+    def test_branch_without_newer_dlc_removes_it_and_has_no_pending_update(self):
+        c = self.cdn(self.v1, self.v2, self.dlc401)
+        cfg = self.config('branch', self.game20(), [c.port], self.beta20('manifest 401 0 0 0'))
+        out = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:30000', 'branches:20',
+                          'preview:20:1', 'choose:20', 'wait:20:4:30000', 'check:20', 'waitcheck', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'preview')['bytes'], sum(len(v) for k, v in self.v2.bodies.items() if k not in self.v1.bodies))
+        self.assertEqual(self.find(out, 'wait', 1)['rc'], 0)
+        app = self.find(out, 'app')
+        self.assertEqual((app['build'], app['download_size'], app['update']), (998, self.v2.download, 1))
+        self.assertFalse((self.game_dir() / 'dlc/content.pak').exists())
+        self.assertFalse((self.game_dir() / '.ps5steam/manifest-401.bin').exists())
+
+    def test_branch_no_windows_base_or_required_encrypted_manifest(self):
+        c = self.cdn(self.v1, self.v2, self.dlc401)
+        public = self.config('public', self.game20(), [c.port], self.beta20())
+        self.run_dm(public, 'start', 'login', 'install:20:1', 'wait:20:4:30000', 'end')
+        for flag, extra in [('linux', []), ('', ['encrypted 20 201'])]:
+            apps = [(20, 1001, 'Game', [(self.v1, 0, '-', flag), (self.dlc401, 40, '-', '')])]
+            cfg = self.config('no-base', apps, [c.port], self.beta20(*extra))
+            out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'choose:20', 'end')
+            self.assertEqual(self.find(out, 'preview')['state'], 8)
+            self.assertEqual(self.find(out, 'choose')['rc'], -1)
+            self.assert_v1_files()
+        cfg = self.config('unowned', self.game20(dlc_owned=False), [c.port], self.beta20('encrypted 20 401'))
+        out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'end')
+        self.assertEqual(self.find(out, 'preview')['known'], 1)
+
+    def test_branch_redist_public_only_one_lookup_size_resume_and_repair(self):
+        vc = Depot(self.crypt, 228989, 9891, KEY401, [('_CommonRedist/vc.exe', b'VC')])
+        c = self.cdn(self.v2, vc)
+        extra = self.beta20('depot 20 228989 0 0 0 0 228980 - 64 shared',
+                            'depot 20 228990 0 0 0 0 228980 - 64 shared',
+                            'codeapp 228989 228980', 'publiccode 9891')
+        apps = [(20, 1001, 'Game', [(self.v1, 0, '-', '')]), (228980, 1, 'Common', [(vc, 0, '-', '')])]
+        cfg = self.config('redist', apps, [c.port], extra)
+        out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'choose:20', 'calls',
+                          'size:20', 'sleep:300', 'app:20', 'calls', 'faults:0:200:0', 'install:20:1', 'pause:20', 'end')
+        self.assertEqual(self.find(out, 'calls', 1)['appinfo'] - self.find(out, 'calls')['appinfo'], 2)
+        self.assertEqual(self.find(out, 'app')['download_size'], self.v2.download + vc.download)
+        out = self.run_dm(cfg, 'start:20', 'login', 'resume:20', 'wait:20:4:30000', 'check:20', 'waitcheck', 'app:20', 'end')
+        self.assertEqual((self.find(out, 'appinfo')['rc'], self.find(out, 'appinfo')['branch']), (1, 'legacy'))
+        self.assertEqual((self.find(out, 'wait')['rc'], self.find(out, 'app')['update']), (0, 1))
+        self.assertEqual((self.game_dir() / '_CommonRedist/vc.exe').read_bytes(), b'VC')
+        manifest = self.game_dir() / '.ps5steam/manifest-228989.bin'
+        manifest.unlink()
+        # The installed GID still belongs to public even if the reference disappears from live PICS.
+        repair = [line for line in extra if not line.startswith('depot 20 228989 ')]
+        denied = self.config('refuse', apps, [c.port], [*repair, 'fail code 1 -6 15'])
+        out = self.run_dm(denied, 'start', 'login', 'verify:20', 'wait:20:5:10000', 'end')
+        self.assertEqual(self.find(out, 'wait')['error'], ERR['NOT_OWNED'])
+        c.require_code_from = 4243
+        cfg = self.config('retry', apps, [c.port], repair)
+        out = self.run_dm(cfg, 'start', 'login', 'resume:20', 'wait:20:4:30000', 'calls', 'end')
+        self.assertEqual(self.find(out, 'wait')['rc'], 0)
+        self.assertGreaterEqual(self.find(out, 'calls')['code'], 2)
+        self.assertTrue(manifest.is_file())
+
+    def test_branch_owner_prefers_same_version_then_public_per_depot(self):
+        v = Depot(self.crypt, 301, 5556, KEY201, [('big.bin', b'older')])
+        c = self.cdn(self.v1, self.v2, v, self.dlc401, self.many)
+        apps = [(20, 1001, 'Game', [(self.v1, 0, '-', '')]),
+                (21, 1002, 'Owner', [(self.many, 0, '-', ''), (self.dlc401, 0, '-', '')])]
+        extra = self.beta20('depot 20 301 0 0 0 0 21 - 64', 'depot 20 401 0 0 0 0 21 - 64',
+                            'beta 21 5', 'manifest 301 5556 %d %d' % (v.size, v.download), 'manifest 401 0 0 0',
+                            'codeapp 301 21', 'codeapp 401 21', 'betacode 5556', 'publiccode 4444', 'publiccode 5555')
+        cfg = self.config('owner', apps, [c.port], extra)
+        out = self.run_dm(cfg, 'start', 'login', 'install:20:1', 'wait:20:4:30000', 'branches:20', 'preview:20:1',
+                          'choose:20', 'wait:20:4:30000', 'check:20', 'waitcheck', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'preview')['bytes'], v.download + sum(len(b) for k, b in self.v2.bodies.items() if k not in self.v1.bodies))
+        self.assertEqual(self.find(out, 'app')['update'], 1)
+        self.assertEqual((self.game_dir() / 'big.bin').read_bytes(), b'older')
+        self.assertEqual((self.game_dir() / 'dlc/content.pak').read_bytes(), self.dlc)
+        # The owner withdraws the branch. Verify must still ask for the original beta GID by name.
+        (self.game_dir() / '.ps5steam/manifest-301.bin').unlink()
+        cfg = self.config('owner-gone', apps, [c.port], [e for e in extra if not e.startswith(('beta 21', 'manifest 301 '))])
+        out = self.run_dm(cfg, 'start', 'login', 'verify:20', 'wait:20:4:30000', 'update:20', 'wait:20:4:30000', 'end')
+        self.assertEqual([x['rc'] for x in out if x['cmd'] == 'wait'], [0, 0])
+        self.assertEqual((self.game_dir() / 'big.bin').read_bytes(), self.big)
+
+    def test_branch_transient_private_read_retried_before_ready(self):
+        cfg = self.config('branch', self.game20(), [], self.beta20())
+        self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'choose:20', 'end')
+        out = self.run_dm(cfg, 'start:20', 'appinfo:20', 'login', 'branches:20', 'end', env={'DM_TEST_STORE_RETRY': '1'})
+        self.assertEqual([(x['rc'], x['branch']) for x in out if x['cmd'] == 'appinfo'], [(1, ''), (1, 'legacy')])
+        self.assertEqual(self.find(out, 'branches')['current'], 'legacy')
+        self.assertFalse((self.work / 'state/steam-branches.bin.bad').exists())
+
+    def test_branch_storage_link_never_followed_public_install_and_early_launch(self):
+        target = self.work / 'unrelated'
+        target.write_bytes(b'preserve this file')
+        (self.work / 'state/steam-branches.bin').symlink_to(target)
+        c = self.cdn(self.v1, self.dlc401)
+        cfg = self.config('branch', self.game20(), [c.port], self.beta20())
+        out = self.run_dm(cfg, 'start:20', 'login', 'branches:20', 'install:20:1', 'wait:20:4:30000', 'end')
+        self.assertEqual(self.find(out, 'appinfo')['rc'], 1)
+        self.assertEqual(self.find(out, 'branches')['current'], 'public')
+        self.assertEqual(self.find(out, 'wait')['rc'], 0)
+        self.assertEqual(target.read_bytes(), b'preserve this file')
+
+    def test_corrupt_choices_isolate_beta_and_reselect_after_restart(self):
+        c = self.cdn(self.v1, self.v2, self.dlc401, self.many)
+        apps = self.game20() + [(30, 2, 'Public', [(self.many, 0, '-', '')])]
+        cfg = self.config('branch', apps, [c.port], self.beta20())
+        self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:1', 'choose:20', 'install:20:1', 'wait:20:4:30000', 'end')
+        choices = self.work / 'state/steam-branches.bin'
+        bad = choices.with_suffix('.bin.bad')
+        choices.write_bytes(b'damaged')
+        out = self.run_dm(cfg, 'start:30', 'login', 'appinfo:30', 'install:30:1', 'wait:30:4:30000', 'verify:30',
+                          'wait:30:4:30000', 'update:30', 'wait:30:4:30000', 'appinfo:20', 'app:20', 'end')
+        self.assertEqual([x['rc'] for x in out if x['cmd'] == 'wait'], [0, 0, 0])
+        self.assertEqual([(x['rc'], x['branch']) for x in out if x['cmd'] == 'appinfo'], [(1, ''), (0, ''), (0, 'legacy')])
+        self.assertEqual(self.find(out, 'app')['missing'], 1)
+        self.assertEqual(bad.read_bytes(), b'damaged')
+        out = self.run_dm(cfg, 'start:30', 'login', 'update:20', 'wait:20:5:10000', 'branches:20', 'preview:20:1',
+                          'choose:20', 'wait:20:4:30000', 'app:20', 'end')
+        self.assertEqual(self.find(out, 'appinfo')['rc'], 1)
+        self.assertEqual(self.find(out, 'wait')['error'], 32)  # DL_ERR_BRANCH
+        self.assertEqual(self.find(out, 'branches')['missing'], 1)
+        self.assertEqual(self.find(out, 'wait', 1)['rc'], 0)
+        self.assertEqual(self.find(out, 'app')['missing'], 0)
+        self.assertEqual((self.game_dir() / 'game.exe').read_bytes(), self.exe_v2)
+        self.assertTrue(choices.read_bytes().startswith(b'PS5BRN1'))
+        self.assertEqual(bad.read_bytes(), b'damaged')
+        out = self.run_dm(cfg, 'start:20', 'login', 'branches:20', 'end')
+        self.assertEqual(self.find(out, 'appinfo')['branch'], 'legacy')
+        self.assertEqual(self.find(out, 'branches')['current'], 'legacy')
+        choices.unlink()
+        out = self.run_dm(cfg, 'start', 'login', 'branches:20', 'preview:20:0', 'choose:20', 'wait:20:4:30000', 'end')
+        self.assertEqual(self.find(out, 'wait')['rc'], 0)
+        self.assertTrue(choices.is_file())
+        self.assertFalse((self.game_dir() / '.ps5steam/branch.bin').exists())
+        self.assert_v1_files()
+
+    def test_branch_family_copy_and_changed_dlc(self):
+        env = {'DM_FAKE_FAMILY': '1'}
+        beta = Depot(self.crypt, 401, 4445, KEY401, [('dlc/content.pak', b'legacy content')])
+        c = self.cdn(self.v2, beta)
+        cfg = self.config('family', [(20, 1001, 'Family', [(self.v1, 0, '-', ''), (self.dlc401, 41, '-', '')])],
+                          [c.port], self.beta20('manifest 401 4445 %d %d' % (beta.size, beta.download), 'betacode 4445'))
+        self.run_dm(cfg, 'start', 'login', 'end', env=env)
+        out = self.run_dm(cfg, 'start', 'signin', 'branches:20', 'preview:20:1', 'choose:20', 'install:20:1',
+                          'wait:20:4:30000', 'dlcquery:20', 'dlcwait:20', 'calls', 'end', env=env)
+        self.assertEqual(self.find(out, 'wait')['state'], DONE)
+        self.assertGreater(self.find(out, 'calls')['access'], 3)
+        self.assertEqual(self.find(out, 'dlcwait')['entries'], [[41, 1, 1, 1, beta.size, beta.download]])
+        self.assertEqual((self.game_dir() / 'dlc/content.pak').read_bytes(), b'legacy content')
+        out = self.run_dm(cfg, 'start', 'signin', 'verify:20', 'wait:20:5:10000', 'calls', 'end', env={**env, 'DM_FAKE_LOST':'1'})
+        self.assertEqual((self.find(out, 'wait')['error'], self.find(out, 'calls')['key']), (23, 0))
+
     def test_integration_app_info_and_installed_list_for_the_launch_pipeline(self):
         """download_app_info runs on the network worker (owned DLC per depot, offline before sign-in);
         download_installed lists only INSTALLED games."""
@@ -1455,7 +1652,7 @@ class DownloadManagerTests(unittest.TestCase):
         (self.work / 'state/downloads.bin').write_bytes(b'garbage'); os.chmod(self.work / 'state/downloads.bin', 0o600)
         out = self.run_dm(cfg, 'start', 'status', 'end')
         self.assertEqual((self.find(out, 'start')['count'], self.find(out, 'start')['persist_error']), (0, errno.EBADMSG))
-        newer = bytearray(b'PS5DLQ1\0' + struct.pack('<I', 2) + bytes(20))
+        newer = bytearray(b'PS5DLQ1\0' + struct.pack('<I', 3) + bytes(20))
         (self.work / 'state/downloads.bin').write_bytes(bytes(newer)); os.chmod(self.work / 'state/downloads.bin', 0o600)
         out = self.run_dm(cfg, 'start', 'install:20:1', 'sleep:200', 'end')
         self.assertEqual(self.find(out, 'start')['persist_error'], errno.ENOTSUP)     # never overwritten
@@ -1636,7 +1833,7 @@ class DownloadManagerTests(unittest.TestCase):
     def test_failed_or_disabled_queue_save_does_not_busy_loop(self):
         cfg = self.config('c.txt', self.game20(), [])
         # A newer queue file is never written: the pending change must not spin the download thread.
-        newer = b'PS5DLQ1\0' + struct.pack('<I', 2) + bytes(20)
+        newer = b'PS5DLQ1\0' + struct.pack('<I', 3) + bytes(20)
         (self.work / 'state/downloads.bin').write_bytes(newer); os.chmod(self.work / 'state/downloads.bin', 0o600)
         out = self.run_dm(cfg, 'start', 'install:20:1', 'cpu', 'sleep:1500', 'cpu', 'end')
         cpu = [x['ms'] for x in out if x['cmd'] == 'cpu']

@@ -1942,7 +1942,7 @@ static int online_begin(const GameLaunchOps *o,Work *w,GameLaunchReport *r,const
     if((x->scan.count!=0)!=(l->options.mode==SO_CEG))return SO_CONFLICT;
     r->online=1;x->cancel=cancel;x->tile=o->tile&&l->options.keep;x->owner=owner;x->spec=&w->spec;
     l->ceg=x->scan.count?&x->scan:NULL;l->debug_registers=info->debug_registers;l->caps=r->caps;
-    l->options.polish=o->polish;l->prefix=w->prefix;l->installdir=w->info.install_dir;l->branch="public";
+    l->options.polish=o->polish;l->prefix=w->prefix;l->installdir=w->info.install_dir;l->branch=w->info.branch[0]?w->info.branch:"public";
     l->install_bytes=w->record.size_on_disk;l->updated=w->record.updated_utc;
     l->depots=x->depots;l->depot_count=w->record.depot_count;
     for(unsigned i=0;i<l->depot_count;++i){
@@ -2013,9 +2013,17 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
     int rc=o->app_info?o->app_info(o->context,appid,&w->info,w->dlc_owned,cancel):-1;
     if(cancelled(cancel)) return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
     if(rc==STEAM_ACCESS_LOST||rc==STEAM_ACCESS_UNKNOWN||rc==STEAM_ACCESS_BLOCKED||rc==STEAM_ACCESS_DENIED)return access_failure(r,rc);
-    /* Offline: the launch data of the last online start (per game folder). */
+    /* Offline: the launch data of the last online start (per game folder and branch). */
     if(!rc) (void)appinfo_cache_save(w->game,appid,&w->info,w->dlc_owned);
-    else if(!appinfo_cache_load(w->game,appid,&w->info,w->dlc_owned)) {rc=0;r->appinfo_cached=1;}
+    else {
+        /* A Home tile can beat the install scan. If the private choice is
+         * missing, use the installed beta's own tag for the offline cache. */
+        InstallBranch saved;
+        if(!w->info.branch[0]&&!install_branch_load(w->game,&saved))strcpy(w->info.branch,saved.name);
+        if(!appinfo_cache_load(w->game,appid,&w->info,w->dlc_owned)) {rc=0;r->appinfo_cached=1;}
+    }
+    /* A withdrawn version stays playable from its own cached launch data. Without them the player chooses again. */
+    if(rc==STEAM_BRANCH_UNAVAILABLE) return fail(r,GAME_LAUNCH_E_OFFLINE,ENOENT,I18N_BRANCH_MISSING);
     if(rc) return fail(r,GAME_LAUNCH_E_OFFLINE,ENOTCONN,I18N_MOD_LAUNCH_REASON_STEAM_DATA);
     /* The game's languages (appinfo list + language depots; offline: the stored list) for the language fallback. */
     uint32_t lang_source=0,languages=steam_languages(o,appid,w->game,&w->info,!r->appinfo_cached,cancel,&lang_source);
@@ -2248,7 +2256,7 @@ static int prepare_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *canc
         id.owned_apps=sdk;id.owned_app_count=steamworks_source_sdk_owned(o->owns,o->context,appid,sdk,STEAMWORKS_SOURCE_SDK_APPS);
         id.appid=appid;id.steamid=steamid;id.language=language;id.languages=languages;id.owned_dlc=w->dlc;id.owned_dlc_count=dlc;
         id.lobby_override=profile_env_value(p,STEAM_LOBBY_SWITCH);
-        id.depots=w->depots;id.depot_count=depots;
+        id.depots=w->depots;id.depot_count=depots;id.branch=w->info.branch;
         id.cloud=w->info.cloud;id.cloud_count=w->info.cloud_count<STEAM_APPINFO_CLOUD?w->info.cloud_count:STEAM_APPINFO_CLOUD;
         id.qd_gamepad=have_image&&(w->image.import_flags&(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD))==(PE_HINT_QD_INPUT|PE_HINT_QD_GAMEPAD);
         SteamInputMap *input=steam_input_map(appid,p,w->game);id.input=input;   /* item 33a; NULL: an earlier map is removed */
@@ -2424,17 +2432,24 @@ static int epic_ovt_path(uint32_t appid,char *posix,size_t capacity,char *name,s
 #define APPINFO_MAGIC "PS5AIC1"
 static int appinfo_path(const char *game,char *out,size_t cap){int n=snprintf(out,cap,"%s/" INSTALL_META "/appinfo.bin",game);return n<0||(size_t)n>=cap?-1:0;}
 static int appinfo_cache_save(const char *game,uint32_t appid,const SteamAppInstallInfo *info,const uint8_t *owned){
-    char path[PATH];if(appinfo_path(game,path,sizeof(path)))return -1;size_t n=8+12+sizeof(*info)+STEAM_APPINFO_DEPOTS;
-    unsigned char *b=memory_alloc(n);if(!b)return -1;memcpy(b,APPINFO_MAGIC,8);uint32_t h[3]={(uint32_t)sizeof(*info),STEAM_APPINFO_DEPOTS,appid};
-    memcpy(b+8,h,12);memcpy(b+20,info,sizeof(*info));memcpy(b+20+sizeof(*info),owned,STEAM_APPINFO_DEPOTS);
+    /* Keep the pre-branch public cache readable in both directions. */
+    size_t bytes=info->branch[0]?sizeof(*info):offsetof(SteamAppInstallInfo,branch);
+    char path[PATH];if(appinfo_path(game,path,sizeof(path)))return -1;size_t n=8+12+bytes+STEAM_APPINFO_DEPOTS;
+    unsigned char *b=memory_alloc(n);if(!b)return -1;memcpy(b,APPINFO_MAGIC,8);uint32_t h[3]={(uint32_t)bytes,STEAM_APPINFO_DEPOTS,appid};
+    memcpy(b+8,h,12);memcpy(b+20,info,bytes);memcpy(b+20+bytes,owned,STEAM_APPINFO_DEPOTS);
     int rc=runtime_write_game_cache(path,b,n)<0?-1:0;memory_free(b);return rc;
 }
 static int appinfo_cache_load(const char *game,uint32_t appid,SteamAppInstallInfo *info,uint8_t *owned){
     char path[PATH],*text=NULL;size_t size=0;if(appinfo_path(game,path,sizeof(path)))return -1;
     if(runtime_read_file(path,8+12+sizeof(*info)+STEAM_APPINFO_DEPOTS,&text,&size))return -1;
-    uint32_t h[3]={0};int ok=size==8+12+sizeof(*info)+STEAM_APPINFO_DEPOTS&&!memcmp(text,APPINFO_MAGIC,8);
-    if(ok){memcpy(h,text+8,12);ok=h[0]==sizeof(*info)&&h[1]==STEAM_APPINFO_DEPOTS&&h[2]==appid;}
-    if(ok){memcpy(info,text+20,sizeof(*info));memcpy(owned,text+20+sizeof(*info),STEAM_APPINFO_DEPOTS);ok=info->appid==appid||!info->appid;}
+    size_t bytes=info->branch[0]?sizeof(*info):offsetof(SteamAppInstallInfo,branch);
+    uint32_t h[3]={0};int ok=size==8+12+bytes+STEAM_APPINFO_DEPOTS&&!memcmp(text,APPINFO_MAGIC,8);
+    if(ok){memcpy(h,text+8,12);ok=h[0]==bytes&&h[1]==STEAM_APPINFO_DEPOTS&&h[2]==appid;}
+    if(ok&&info->branch[0]){
+        const char *tag=text+20+offsetof(SteamAppInstallInfo,branch);
+        ok=steam_branch_valid(tag)&&!strcmp(info->branch,tag);
+    }
+    if(ok){memcpy(info,text+20,bytes);memcpy(owned,text+20+bytes,STEAM_APPINFO_DEPOTS);ok=info->appid==appid||!info->appid;}
     memory_free(text);return ok?0:-1;
 }
 /* Unity's game .exe is a stub that calls UnityPlayer.dll: the graphics API is only visible in the player next to it
@@ -4532,7 +4547,8 @@ int game_launch_languages(const GameLaunchOps *o,uint32_t appid,int network,Game
     const char *wanted=profile_wanted(o,p);
     uint32_t mask=0,src=0;
     if(game_id_steam_appid(appid)) {
-        /* Stored list of the last online start, else the language depots of the launch data cache. */
+        /* Stored list of the last online start, else the language depots of the public launch data cache. */
+        info->branch[0]=0;
         pthread_mutex_lock(&game_lock);
         if(o->locate&&!o->locate(o->context,appid,game,STORAGE_PATH_MAX)) {
             if(languages_load(game,&mask,&src)&&!appinfo_cache_load(game,appid,info,owned)) {

@@ -150,6 +150,7 @@ typedef struct {
     uint64_t steamid, last_done, last_total;
     const char *game, *exe, *args, *name, *langdepots, *applangs;
     int applangs_calls;
+    const char *branch;
     const char *installdir;          /* L2: appinfo config/installdir */
     int cloud_calls; uint64_t cloud_steamid; char cloud_prefix[1024];   /* L2: cloud_folders op */
     atomic_int *cancel;
@@ -248,6 +249,7 @@ static int f_app_info(void *c, uint32_t appid, SteamAppInstallInfo *info, uint8_
     (void)c;
     memset(info, 0, sizeof(*info)); memset(owned, 0, STEAM_APPINFO_DEPOTS);
     if (cancel && atomic_load(cancel)) return -1;
+    snprintf(info->branch,sizeof(info->branch),"%s",fake.branch);
     if (fake.appinfo) return fake.appinfo;
     land_editor_save(appid);
     info->appid = appid; info->public_build_id = 7;
@@ -639,6 +641,7 @@ int main(int argc, char **argv)
     fake.stub_appid = (uint32_t)num(argc, argv, "stub_appid", 0);
     fake.owns_stub = (int)num(argc, argv, "owns_stub", 0);
     fake.steamid = (uint64_t)num(argc, argv, "steamid", 76561198000000001LL);
+    fake.branch = opt(argc, argv, "branch", "");
     fake.appinfo = (int)num(argc, argv, "appinfo", 0);
     fake.exe = opt(argc, argv, "exe", "");
     fake.args = opt(argc, argv, "args", "");

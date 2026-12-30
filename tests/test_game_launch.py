@@ -4168,6 +4168,33 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual(save.read_bytes(),b'local save')
         self.assertTrue((self.game / 'bin/Game.exe').is_file())
 
+    def test_steam_branch_emulator_and_cached_launch_match(self):
+        self.runtime()
+        self.install()
+        ini = self.game / 'bin/steam_settings/configs.app.ini'
+        self.assertEqual(self.run_launch()['prepare']['rc'], 0)
+        self.assertIn('branch_name=public', ini.read_text())
+        self.assert_failed(self.run_launch(branch='legacy', appinfo=1), E['OFFLINE'], STAGE['EXECUTABLE'])
+        self.assertEqual(self.run_launch(branch='legacy')['prepare']['rc'], 0)
+        self.assertIn('branch_name=legacy', ini.read_text())
+        self.assertEqual(self.run_launch(branch='legacy', appinfo=1)['prepare']['appinfo_cached'], 1)
+        # Withdrawn by the developer: the installed copy still starts from its own cached data.
+        self.assertEqual(self.run_launch(branch='legacy', appinfo=-24)['prepare']['appinfo_cached'], 1)
+        for opts in [dict(branch='other', appinfo=-24), dict(branch='other', appinfo=1), dict(appinfo=1)]:
+            self.assert_failed(self.run_launch(**opts), E['OFFLINE'], STAGE['EXECUTABLE'])
+
+    def test_early_offline_start_uses_installed_branch_when_private_choice_lost(self):
+        self.runtime()
+        self.install()
+        self.assertEqual(self.run_launch()['prepare']['rc'], 0)
+        data = b'PS5BRCH1' + b'legacy'.ljust(65, b'\0') + bytes(64 * 9)
+        (self.game / '.ps5steam/branch.bin').write_bytes(data + struct.pack('<I', zlib.crc32(data)))
+        self.assert_failed(self.run_launch(appinfo=1), E['OFFLINE'], STAGE['EXECUTABLE'])
+        self.assertEqual(self.run_launch(branch='legacy')['prepare']['rc'], 0)
+        out = self.run_launch('start', owns=-2, appinfo=1)
+        self.assertEqual((out['start']['rc'], out['prepare']['appinfo_cached']), (0, 1))
+        self.assertIn('branch_name=legacy', (self.game / 'bin/steam_settings/configs.app.ini').read_text())
+
     def test_personal_start_with_saved_appinfo_after_cm_failure(self):
         self.runtime()
         self.install()

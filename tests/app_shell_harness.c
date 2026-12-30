@@ -1754,6 +1754,24 @@ int main(int argc,char **argv)
         press2(NAV_SQUARE);tick2(0,1);assert(has_item(APP_ITEM_WINDOWS_RESET)==(int)shell.item_count-1);
         focus_item(APP_ITEM_WINDOWS_RESET);press2(NAV_ACCEPT);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
         assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_WINDOWS_RESET&&a.intents[0].appid==local);
+    }else if(scenario==109){
+        init2();model.branch_feature=UI_FEATURE_READY;
+        press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);
+        uint32_t game=shell.game_appid;assert(has_item(APP_ITEM_BRANCH)>=0);
+        press2(NAV_SQUARE);tick2(0,1);focus_item(APP_ITEM_BRANCH);a=press2(NAV_ACCEPT);
+        assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_BRANCH_LIST&&a.intents[0].appid==game);
+        SteamBranchView *v=&model.branches;v->appid=game;v->state=BRANCH_LOADING;tick2(0,1);
+        assert(shell.menu_kind==APP_MENU_BRANCH&&shell.item_count==1&&!shell.items[0].enabled);
+        v->state=BRANCH_READY;v->list.count=2;strcpy(v->current,"public");strcpy(v->list.rows[0].name,"public");
+        strcpy(v->list.rows[1].name,"legacy");v->list.rows[1].updated=1700000000;
+        tick2(0,1);char date[64];assert(!strcmp(app_shell_item_label(&shell,&model,1,date,sizeof(date)),"legacy")&&!strcmp(date,"2023-11-14"));
+        press2(NAV_DOWN);a=press2(NAV_ACCEPT);assert(a.intent_count==1&&a.intents[0].kind==UI_INTENT_BRANCH_PREVIEW&&a.intents[0].value==1);
+        assert(n.view==NAV_CONFIRM&&app_shell_game(&shell,&n)==game&&shell.confirm_kind==APP_CONFIRM_BRANCH);
+        v->state=BRANCH_ESTIMATING;press2(NAV_RIGHT);a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIRM);
+        v->state=BRANCH_CONFIRM;v->index=1;v->token=77;
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_GAME&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_BRANCH_SET&&a.intents[0].value==77);
+        model.window[1].install=UI_INSTALL_NONE;tick2(0,1);assert(has_item(APP_ITEM_BRANCH)>=0);
+        model.window[1].app_type=1;tick2(0,1);assert(has_item(APP_ITEM_BRANCH)<0);
     }else if(scenario==90){
         /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): "Zarządzaj…" of an installed Steam game -> "DLC…" (a state row while the
          * list loads / failed / is empty, then one row per DLC: cross gives one intent, the menu stays) and "Ścieżka Steam". */

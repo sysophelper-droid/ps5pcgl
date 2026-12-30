@@ -74,8 +74,10 @@
 #include <unistd.h>
 
 unsigned dm_fake_calls(int op);const char *dm_fake_op_name(int op);int dm_fake_op_count(void);
+static atomic_int early_start;
 static atomic_int diag_bad,diag_count,alias_skips,save_failures,hashed_chunks,hash_runs,checkpoints;
 void diag_emit(diag_event event,int result,int error){
+ if(event==DIAG_DOWNLOAD_STATE&&result==4212)while(atomic_load(&early_start))usleep(1000);
  atomic_fetch_add(&diag_count,1);
  /* install.stage 18: chunks finish had to read again (not verified on download); 19: checkpoint saved */
  if(event==DIAG_INSTALL_STAGE&&result==18){atomic_fetch_add(&hashed_chunks,error);atomic_fetch_add(&hash_runs,1);}
@@ -174,7 +176,8 @@ static int purge_hook(void *ctx,uint32_t appid){
  return game_data_purge(appid,NULL);
 }
 static NetworkStatus wait_idle(void){NetworkStatus s;for(unsigned i=0;i<20000;++i){network_status(net,&s);if(!s.busy)return s;usleep(1000);}fprintf(stderr,"network busy\n");exit(3);}
-static void start(void){
+static void appinfo(uint32_t appid);
+static void start(uint32_t early){
  net=network_create_with_store(net_dir);images=network_create_with_store(net_dir);if(!net||!images){fprintf(stderr,"network\n");exit(3);}
  DownloadConfig c;memset(&c,0,sizeof(c));c.network=net;c.images=images;c.state_dir=state_dir;c.language="polish";c.prepare_game=prepare;c.forget_account=forget;c.game_language=game_language;c.purge_game=purge_hook;
  if(epic_on)c.epic=&epic_ops;
@@ -182,8 +185,18 @@ static void start(void){
  if(gog_on)c.gog=&gog_ops;
  const char *conn=getenv("DM_CONNECTIONS"),*proc=getenv("DM_PROCESSORS");   /* pipeline size (tests, benchmark) */
  if(conn)c.connections=(unsigned)strtoul(conn,NULL,10);if(proc)c.processors=(unsigned)strtoul(proc,NULL,10);
+ int retry=early&&getenv("DM_TEST_STORE_RETRY");
+ if(retry&&chmod(state_dir,0755))exit(4); /* private_store_open rejects this until restored */
+ atomic_store(&early_start,early!=0);
  dm=download_manager_create(&c);if(!dm){fprintf(stderr,"create %d\n",errno);exit(3);}
- DownloadStatus s;for(unsigned i=0;i<20000;++i){download_status(dm,&s);if(s.ready)break;usleep(1000);}
+ DownloadStatus s;
+ if(early){
+  download_status(dm,&s);if(s.ready)exit(4);
+  appinfo(early);
+  if(retry&&chmod(state_dir,0700))exit(4);
+  atomic_store(&early_start,0);
+ }
+ for(unsigned i=0;i<20000;++i){download_status(dm,&s);if(s.ready)break;usleep(1000);}
  printf("{\"cmd\":\"start\",\"ready\":%d,\"count\":%u,\"persist_error\":%d}\n",s.ready,s.count,s.persist_error);
 }
 static void login(void){
@@ -251,8 +264,8 @@ static void wait_bytes(uint32_t appid,unsigned long long n,unsigned ms){
 }
 static void app_state(uint32_t appid){
  DownloadAppState a;int rc=download_app_state(dm,appid,&a);
- printf("{\"cmd\":\"app\",\"rc\":%d,\"appid\":%u,\"install_state\":%u,\"target\":%u,\"size\":%llu,\"build\":%u,\"update\":%u,\"queued\":%d,\"size_known\":%u,\"install_size\":%llu,\"download_size\":%llu,\"steam_path\":%u}\n",
-  rc,a.appid,a.install_state,a.target_id,(unsigned long long)a.size_on_disk,a.build_id,a.update,a.queued,a.size_known,(unsigned long long)a.install_size,(unsigned long long)a.download_size,a.steam_path);
+ printf("{\"cmd\":\"app\",\"rc\":%d,\"appid\":%u,\"install_state\":%u,\"target\":%u,\"size\":%llu,\"build\":%u,\"update\":%u,\"queued\":%d,\"size_known\":%u,\"install_size\":%llu,\"download_size\":%llu,\"steam_path\":%u,\"missing\":%d}\n",
+  rc,a.appid,a.install_state,a.target_id,(unsigned long long)a.size_on_disk,a.build_id,a.update,a.queued,a.size_known,(unsigned long long)a.install_size,(unsigned long long)a.download_size,a.steam_path,a.branch_missing);
 }
 static void seed_install(uint32_t id,uint32_t depot,uint64_t gid){
  char root[STORAGE_PATH_MAX],game[STORAGE_PATH_MAX];InstallRecord r;
@@ -324,7 +337,7 @@ static void http(const char *spec){
 static void appinfo(uint32_t appid){
  SteamAppInstallInfo *info=memory_alloc(sizeof(*info));uint8_t owned[STEAM_APPINFO_DEPOTS];atomic_int cancel;atomic_init(&cancel,0);
  int rc=info?download_app_info(dm,appid,info,owned,&cancel):-2;
- printf("{\"cmd\":\"appinfo\",\"rc\":%d,\"appid\":%u,\"depots\":%u,\"dlc\":[",rc,info?info->appid:0,info?info->depot_count:0);
+ printf("{\"cmd\":\"appinfo\",\"rc\":%d,\"appid\":%u,\"depots\":%u,\"branch\":\"%s\",\"dlc\":[",rc,info?info->appid:0,info?info->depot_count:0,info?info->branch:"");
  unsigned k=0;for(uint32_t i=0;info&&i<info->depot_count&&i<STEAM_APPINFO_DEPOTS;++i)if(info->depots[i].dlc_appid)printf("%s[%u,%u]",k++?",":"",info->depots[i].dlc_appid,owned[i]);
  printf("]}\n");memory_free(info);
 }
@@ -350,7 +363,7 @@ int main(int argc,char **argv){
   char cmd[600];snprintf(cmd,sizeof(cmd),"%s",argv[i]);char *a=strchr(cmd,':'),*b=NULL,*c=NULL;
   if(a){*a++=0;b=strchr(a,':');if(b){*b++=0;c=strchr(b,':');if(c)*c++=0;}}
   uint32_t appid=a?(uint32_t)strtoul(a,NULL,10):0;int rc=0;
-  if(!strcmp(cmd,"start"))start();
+  if(!strcmp(cmd,"start"))start(appid);
   else if(!strcmp(cmd,"testcfg"))download_manager_test_config(appid,(unsigned)strtoul(b,NULL,10),(unsigned)strtoul(c,NULL,10));
   else if(!strcmp(cmd,"faults")){download_manager_test_faults(appid,(unsigned)strtoul(b,NULL,10),(uint64_t)strtoull(c,NULL,10)<<20);printf("{\"cmd\":\"faults\"}\n");}
   else if(!strcmp(cmd,"extreserve")){storage_targets_set_ext_reserve((uint64_t)strtoull(a,NULL,10)<<20);printf("{\"cmd\":\"extreserve\"}\n");}
@@ -453,6 +466,16 @@ int main(int argc,char **argv){
    printf("{\"cmd\":\"applang\",\"rc\":%d,\"languages\":",rc);lang_names(m);printf("}\n");}
   else if(!strcmp(cmd,"gamelang")){rc=download_game_language_changed(dm,appid);printf("{\"cmd\":\"gamelang\",\"rc\":%d}\n",rc);}
   else if(!strcmp(cmd,"effective")){printf("{\"cmd\":\"effective\",\"language\":\"%s\"}\n",download_game_language(dm,appid,NULL));}
+  else if(!strcmp(cmd,"branches")||!strcmp(cmd,"preview")||!strcmp(cmd,"choose")){
+   SteamBranchView v;download_branch_status(dm,&v);
+   if(!strcmp(cmd,"branches"))rc=download_query_branches(dm,appid);
+   else if(!strcmp(cmd,"preview"))rc=download_preview_branch(dm,appid,(unsigned)atoi(b));
+   else rc=download_set_branch(dm,appid,v.token+(b?atoi(b):0));
+   for(unsigned k=0;k<2000;++k){download_branch_status(dm,&v);
+    if(v.state!=BRANCH_LOADING&&v.state!=BRANCH_ESTIMATING&&v.state!=BRANCH_SAVING)break;usleep(10000);}
+   printf("{\"cmd\":\"%s\",\"rc\":%d,\"current\":\"%s\",\"count\":%u,\"missing\":%d,\"state\":%u,\"known\":%d,\"bytes\":%llu}\n",
+    cmd,rc,v.current,v.list.count,v.missing,v.state,v.known,(unsigned long long)v.download);
+  }
   else if(!strcmp(cmd,"dlcquery")){rc=download_query_dlc(dm,appid);printf("{\"cmd\":\"dlcquery\",\"rc\":%d,\"errno\":%d}\n",rc,rc<0?errno:0);}
   else if(!strcmp(cmd,"dlcwait"))dlc_wait(appid,b?(unsigned)strtoul(b,NULL,10):10000u);
   else if(!strcmp(cmd,"dlcset")){rc=download_set_dlc(dm,appid,b?(uint32_t)strtoul(b,NULL,10):0,c?atoi(c):0);printf("{\"cmd\":\"dlcset\",\"rc\":%d,\"errno\":%d}\n",rc,rc?errno:0);}

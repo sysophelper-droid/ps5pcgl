@@ -92,7 +92,7 @@ typedef struct {
     /* SteamID64 of the signed-in account, 0 none. */
     uint64_t (*steamid)(void *context);
     /* Appinfo of appid with per-depot DLC ownership (CM, blocking; download_app_info).
-     * 0 ok, otherwise unavailable (signed out, CM error, cancelled). */
+     * Also returns info->branch when offline for cache selection. STEAM_BRANCH_UNAVAILABLE is terminal. */
     int (*app_info)(void *context,uint32_t appid,SteamAppInstallInfo *info,uint8_t dlc_owned[STEAM_APPINFO_DEPOTS],atomic_int *cancel);
     /* Optional: display name ("" unknown) for the .profile and the tile. */
     int (*name)(void *context,uint32_t appid,char *out,size_t capacity);

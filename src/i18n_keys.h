@@ -49,6 +49,18 @@ enum {
     I18N_APP_UPDATE_VALUE_ROLLING_BACK,   /* app.update.value.rolling_back */
     I18N_APP_UPDATE_VALUE_UNAVAILABLE,   /* app.update.value.unavailable */
     I18N_APP_UPDATE_VALUE_WORKING,   /* app.update.value.working */
+    I18N_BRANCH_APPLY,   /* branch.apply */
+    I18N_BRANCH_CHANGE,   /* branch.change */
+    I18N_BRANCH_CURRENT,   /* branch.current */
+    I18N_BRANCH_ESTIMATING,   /* branch.estimating */
+    I18N_BRANCH_FAILED,   /* branch.failed */
+    I18N_BRANCH_INSTALL,   /* branch.install */
+    I18N_BRANCH_LOADING,   /* branch.loading */
+    I18N_BRANCH_MISSING,   /* branch.missing */
+    I18N_BRANCH_SIZE,   /* branch.size */
+    I18N_BRANCH_TITLE,   /* branch.title */
+    I18N_BRANCH_UNKNOWN,   /* branch.unknown */
+    I18N_BRANCH_WARNING,   /* branch.warning */
     I18N_BRIDGE_CLOUD_NAME_EPIC,   /* bridge.cloud_name.epic */
     I18N_BRIDGE_CLOUD_NAME_GOG,   /* bridge.cloud_name.gog */
     I18N_BRIDGE_CLOUD_NAME_STEAM,   /* bridge.cloud_name.steam */

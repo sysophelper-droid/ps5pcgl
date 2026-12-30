@@ -97,12 +97,69 @@ static void install_dir(char out[128],const char *v){
 }
 
 /* ---------- appinfo text -> install info ---------- */
-typedef struct {SteamAppInstallInfo *info;uint32_t appid;int depot,launch,cloud,bad;} AppParse;
+typedef struct {SteamAppInstallInfo *info;uint32_t appid;int depot,launch,cloud,bad;
+    const char *branch;SteamBranchList *list;SteamBranch row;int blocked,found,unavailable,encrypted;
+    int owner,has_manifests;SteamDepotInfo fallback; /* public manifest of the current depot, for depotfromapp only */
+} AppParse;
 static int at(const SteamVdfNode *n,unsigned i,const char *name){return n->depth>i&&steam_vdf_key(n->path[i],name);}
+/* PICS may put pwdrequired last. Do not publish a row or accept a build until the closing brace. */
+static int branch_event(AppParse *p,int event,const SteamVdfNode *n){
+    if(n->depth==3&&event==STEAM_VDF_OPEN){
+        memset(&p->row,0,sizeof(p->row));p->blocked=0;
+        if(!n->truncated&&steam_branch_valid(n->key))strcpy(p->row.name,n->key);
+    }else if(n->depth==4&&p->row.name[0]){
+        if(steam_vdf_key(n->key,"pwdrequired")){
+            if(event!=STEAM_VDF_VALUE||n->truncated||strcmp(n->value,"0"))p->blocked=1;
+        }else if(event==STEAM_VDF_VALUE){
+            if(steam_vdf_key(n->key,"buildid"))u32_text(n->value,&p->row.build);
+            else if(steam_vdf_key(n->key,"timeupdated"))u32_text(n->value,&p->row.updated);
+            else if(steam_vdf_key(n->key,"description")){
+                copy_display(p->row.description,sizeof(p->row.description),n->value);
+                if(steam_vdf_clean_name(p->row.description,n->truncated))p->row.description[0]=0;
+            }
+        }
+    }else if(n->depth==3&&event==STEAM_VDF_CLOSE&&p->row.name[0]){
+        int pub=steam_vdf_key(p->row.name,"public");
+        if(pub)strcpy(p->row.name,"public");
+        if(!pub&&steam_vdf_key(p->row.name,p->branch)&&strcmp(p->row.name,p->branch))p->unavailable=1;
+        if(!strcmp(p->row.name,p->branch)){
+            if(!pub&&(p->found||p->blocked))p->unavailable=1;
+            p->found=1;p->info->build_id=p->row.build;
+        }
+        SteamBranchList *l=p->list;
+        if(l&&pub)l->rows[0]=p->row;
+        else if(l&&!p->blocked){
+            for(unsigned i=1;i<l->count;++i)if(steam_vdf_key(l->rows[i].name,p->row.name))return -1;
+            if(l->count<STEAM_BRANCH_MAX)l->rows[l->count++]=p->row;
+        }
+        p->row.name[0]=0;
+    }
+    return 0;
+}
+static int unconditional_base(const SteamDepotInfo *d){
+    return (d->os_windows||!d->os_other)&&!d->lowviolence&&!d->optional&&!d->other_realm&&
+        !d->shared_install&&!d->dlc_appid&&!d->language[0]&&d->arch!=STEAM_ARCH_32&&!d->depot_from_app;
+}
+/* Legacy encrypted manifests are another indication of a locked branch. They may precede
+ * the branch dictionary. A second bounded walk only for a list with such depots avoids
+ * keeping an unbounded set of names. */
+static int hide_encrypted(void *ctx,int event,const SteamVdfNode *n){
+    AppParse *p=ctx;SteamBranchList *l=p->list;uint32_t id;
+    if(event==STEAM_VDF_CLOSE||n->depth!=4||!at(n,1,"depots")||!at(n,3,"encryptedmanifests")||!u32_text(n->path[2],&id))return 0;
+    /* Only hide unconditional Windows content here. The planner knows which
+     * DLC, language, architecture and licensed depots this player needs. */
+    const SteamDepotInfo *d=NULL;
+    for(unsigned i=0;i<p->info->depot_count;++i)if(p->info->depots[i].depot_id==id)d=&p->info->depots[i];
+    if(!d||!unconditional_base(d))return 0;
+    for(unsigned i=1;i<l->count;++i)if(steam_vdf_key(n->key,l->rows[i].name)){
+        --l->count;memmove(l->rows+i,l->rows+i+1,(l->count-i)*sizeof(*l->rows));break;}
+    return 0;
+}
 static int depot_open(AppParse *p,const char *key){
     SteamAppInstallInfo *in=p->info;uint32_t id;if(!u32_text(key,&id)||!id)return 0; /* branches, baselanguages, ... */
     for(uint32_t i=0;i<in->depot_count;++i)if(in->depots[i].depot_id==id)return -1;
-    if(in->depot_count>=STEAM_APPINFO_DEPOTS){in->truncated=1;p->depot=-1;return 0;}
+    if(in->depot_count>=STEAM_APPINFO_DEPOTS){if(in->branch[0])return STEAM_IO_PROTOCOL;in->truncated=1;p->depot=-1;return 0;}
+    p->has_manifests=0;if(p->owner)memset(&p->fallback,0,sizeof(p->fallback));
     memset(&in->depots[in->depot_count],0,sizeof(SteamDepotInfo));in->depots[in->depot_count].depot_id=id;p->depot=1;p->bad=0;return 0;
 }
 static void depot_value(AppParse *p,const SteamVdfNode *n){
@@ -123,9 +180,13 @@ static void depot_value(AppParse *p,const SteamVdfNode *n){
         else if(steam_vdf_key(k,"lowviolence"))d->lowviolence=(uint8_t)flag_text(v);
         else if(steam_vdf_key(k,"realm"))d->other_realm=(uint8_t)!steam_depot_global_realm(v);
         else if(steam_vdf_key(k,"optionaldlc"))d->optional|=(uint8_t)flag_text(v);
-    }else if(depth==4&&at(n,3,"manifests")&&steam_vdf_key(k,"public")){if(!u64_text(v,&d->manifest_gid))p->bad=1;} /* legacy: "public" "<gid>" */
-    else if(depth==5&&at(n,3,"manifests")&&at(n,4,"public")){
-        if(steam_vdf_key(k,"gid")){if(!u64_text(v,&d->manifest_gid))p->bad=1;}
+    }else if((depth==4||depth==5)&&at(n,3,"manifests")){
+        const char *name=depth==4?k:n->path[4];
+        if(!steam_vdf_key(name,p->branch)){
+            if(!p->owner||!steam_vdf_key(name,"public"))return;
+            d=&p->fallback;
+        }
+        if(depth==4||steam_vdf_key(k,"gid")){if(!u64_text(v,&d->manifest_gid))p->bad=1;}
         else if(steam_vdf_key(k,"size")){if(!u64_text(v,&d->size))d->size=0;}
         else if(steam_vdf_key(k,"download")){if(!u64_text(v,&d->download))d->download=0;}
     }
@@ -141,7 +202,11 @@ static void launch_value(AppParse *p,const SteamVdfNode *n){
     }else if(n->depth==5&&at(n,4,"config")){
         if(steam_vdf_key(k,"oslist"))os_list(v,&l->os_windows,&l->os_other);
         else if(steam_vdf_key(k,"osarch"))l->arch=os_arch(v);
-        else if(steam_vdf_key(k,"betakey")){if(!copy_text(l->beta_key,sizeof(l->beta_key),v,n->truncated))p->bad=1;}
+        else if(steam_vdf_key(k,"betakey")){
+            /* The picker skips beta-only rows. Release only this branch's entry, even for a 64-byte name. */
+            if(p->info->branch[0]&&!n->truncated&&!strcmp(v,p->branch))l->beta_key[0]=0;
+            else if(!copy_text(l->beta_key,sizeof(l->beta_key),v,n->truncated))p->bad=1;
+        }
     }
 }
 static void cloud_value(AppParse *p,const SteamVdfNode *n){
@@ -157,6 +222,15 @@ static void cloud_value(AppParse *p,const SteamVdfNode *n){
 }
 static int appinfo_visit(void *ctx,int event,const SteamVdfNode *n){
     AppParse *p=ctx;SteamAppInstallInfo *in=p->info;unsigned d=n->depth;
+    if(d>=3&&at(n,1,"depots")&&at(n,2,"branches"))return branch_event(p,event,n);
+    if(d==4&&p->depot==1&&(at(n,3,"manifests")||at(n,3,"encryptedmanifests"))){
+        SteamDepotInfo *dep=&in->depots[in->depot_count];
+        p->has_manifests=1;
+        if(at(n,3,"encryptedmanifests")){
+            p->encrypted=1;
+            if(steam_vdf_key(n->key,p->branch))dep->encrypted=1;
+        }
+    }
     if(event==STEAM_VDF_OPEN){
         if(!d)return steam_vdf_key(n->key,"appinfo")?0:-1;
         if(d==1&&steam_vdf_key(n->key,"ufs"))in->has_cloud=1;
@@ -172,7 +246,25 @@ static int appinfo_visit(void *ctx,int event,const SteamVdfNode *n){
         return 0;
     }
     if(event==STEAM_VDF_CLOSE){
-        if(d==2&&at(n,1,"depots")&&p->depot){if(p->depot==1&&!p->bad)++in->depot_count;else if(p->depot==1)in->truncated=1;p->depot=0;}
+        if(d==2&&at(n,1,"depots")&&p->depot){
+            if(p->depot==1&&in->branch[0]){
+                SteamDepotInfo *dep=&in->depots[in->depot_count];
+                if(p->bad)return STEAM_IO_PROTOCOL;
+                if(p->owner&&!dep->manifest_gid&&!dep->encrypted){
+                    dep->manifest_gid=p->fallback.manifest_gid;dep->size=p->fallback.size;dep->download=p->fallback.download;
+                    dep->public_manifest=dep->manifest_gid!=0;
+                }
+                if(!p->owner&&dep->encrypted&&unconditional_base(dep))p->unavailable=1;
+                /* Leave headroom for all 64 depots in the aggregate size fields. */
+                if(dep->size>UINT64_MAX/STEAM_APPINFO_DEPOTS||dep->download>UINT64_MAX/STEAM_APPINFO_DEPOTS)return STEAM_IO_PROTOCOL;
+            }
+            if(p->depot==1&&!p->bad){
+                SteamDepotInfo *dep=&in->depots[in->depot_count++];
+                /* Public keeps its rule: any reference without a public manifest asks the owner. */
+                dep->needs_owner=dep->depot_from_app&&dep->depot_from_app!=in->appid&&(in->branch[0]?!p->has_manifests:!dep->manifest_gid);
+            }else if(p->depot==1)in->truncated=1;
+            p->depot=0;
+        }
         if(d==3&&at(n,1,"config")&&at(n,2,"launch")&&p->launch){
             if(p->launch==1){if(!p->bad&&in->launch[in->launch_count].executable[0])++in->launch_count;else if(p->bad)in->truncated=1;}
             p->launch=0;
@@ -191,7 +283,6 @@ static int appinfo_visit(void *ctx,int event,const SteamVdfNode *n){
         return 0;
     }
     if(d==2&&at(n,1,"config")&&steam_vdf_key(k,"installdir")){install_dir(in->install_dir,v);return 0;}
-    if(d==4&&at(n,1,"depots")&&at(n,2,"branches")&&at(n,3,"public")&&steam_vdf_key(k,"buildid")){uint32_t b;if(u32_text(v,&b))in->public_build_id=b;return 0;}
     if(d>=3&&at(n,1,"depots")&&p->depot==1){depot_value(p,n);return 0;}
     if(d>=4&&at(n,1,"config")&&at(n,2,"launch")&&p->launch==1){launch_value(p,n);return 0;}
     if(at(n,1,"ufs")){
@@ -202,14 +293,30 @@ static int appinfo_visit(void *ctx,int event,const SteamVdfNode *n){
     return 0;
 }
 int steam_appinfo_parse(const unsigned char *text,size_t size,uint32_t appid,SteamAppInstallInfo *out){
+    return steam_appinfo_branch(text,size,appid,out,NULL,NULL);
+}
+static int parse_branch(const unsigned char *text,size_t size,uint32_t appid,SteamAppInstallInfo *out,const char *branch,SteamBranchList *list,int owner){
     if(!out)return STEAM_IO_PROTOCOL;memset(out,0,sizeof(*out));
+    if(!branch||!*branch)branch="public";
+    if(!steam_branch_valid(branch))return STEAM_IO_PROTOCOL;
+    if(strcmp(branch,"public"))strcpy(out->branch,branch);
+    if(list){memset(list,0,sizeof(*list));list->count=1;strcpy(list->rows[0].name,"public");}
     if(!text||!size||!appid||size>STEAM_VDF_TEXT_LIMIT)return STEAM_IO_PROTOCOL;
-    out->appid=appid;AppParse p={.info=out,.appid=appid};
+    out->appid=appid;AppParse p={.info=out,.appid=appid,.branch=branch,.list=list,.owner=owner};
     int rc=steam_vdf_walk((SteamSlice){text,size},APPINFO_VALUE_LIMIT,appinfo_visit,&p);
-    if(rc){memset(out,0,sizeof(*out));return STEAM_IO_PROTOCOL;}
+    if(!rc&&list&&p.encrypted)rc=steam_vdf_walk((SteamSlice){text,size},APPINFO_VALUE_LIMIT,hide_encrypted,&p);
+    if(!rc&&out->branch[0]&&!owner&&(!p.found||p.unavailable))rc=STEAM_BRANCH_UNAVAILABLE;
+    if(!rc&&owner&&p.unavailable)for(unsigned i=0;i<out->depot_count;++i){
+        SteamDepotInfo *d=&out->depots[i];if(d->manifest_gid&&!d->public_manifest)d->encrypted=1;
+    }
+    if(rc){memset(out,0,sizeof(*out));return rc==STEAM_BRANCH_UNAVAILABLE?rc:STEAM_IO_PROTOCOL;}
     /* A "ufs" section without quota, file limit or save locations (Cloud switched off) is no Cloud. */
     if(out->has_cloud&&!out->cloud_quota&&!out->cloud_max_files&&!out->cloud_count&&!out->truncated)out->has_cloud=0;
     return 0;
+}
+
+int steam_appinfo_branch(const unsigned char *text,size_t size,uint32_t appid,SteamAppInstallInfo *out,const char *branch,SteamBranchList *list){
+    return parse_branch(text,size,appid,out,branch,list,0);
 }
 
 /* ---------- depot selection (pure) ---------- */
@@ -224,7 +331,7 @@ int steam_depot_select(const SteamAppInstallInfo *info,const char *language,int 
     unsigned char base[STEAM_APPINFO_DEPOTS]={0};const char *wanted=language&&language[0]?language:"english";int wanted_found=0,has64=0;
     for(uint32_t i=0;i<info->depot_count;++i){
         const SteamDepotInfo *d=&info->depots[i];
-        if(!windows_depot(d)||d->lowviolence||d->optional||d->other_realm||(d->shared_install&&!steam_depot_vc_redist(d))||(!d->manifest_gid&&!d->depot_from_app))continue;
+        if(!windows_depot(d)||d->lowviolence||d->optional||d->other_realm||(d->shared_install&&!steam_depot_vc_redist(d))||(!d->manifest_gid&&!d->encrypted&&!(info->branch[0]?d->needs_owner!=0:d->depot_from_app!=0)))continue;
         if(d->dlc_appid&&!(owned_dlc&&owned_dlc(ctx,d->dlc_appid)>0))continue;
         base[i]=1;if(d->language[0]&&steam_vdf_key(d->language,wanted))wanted_found=1;
     }
@@ -280,10 +387,22 @@ int steam_native_app_info_text_ex(SteamNative *s,uint32_t appid,unsigned char **
 int steam_native_app_info_text(SteamNative *s,uint32_t appid,unsigned char **text,size_t *size){return steam_native_app_info_text_ex(s,appid,text,size,0);}
 int steam_native_app_info(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult){return steam_native_app_info_ex(s,appid,out,eresult,0);}
 int steam_native_app_info_ex(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,int reuse){
+    return steam_native_app_branch(s,appid,out,eresult,reuse,NULL,NULL);
+}
+int steam_native_app_branch(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,int reuse,const char *branch,SteamBranchList *list){
     if(!out)return STEAM_IO_PROTOCOL;memset(out,0,sizeof(*out));AppText a;int rc=app_text(s,appid,&a,eresult,reuse);if(rc)return rc;
-    rc=steam_appinfo_parse(a.text,a.size,appid,out);memory_free(a.text);
+    rc=steam_appinfo_branch(a.text,a.size,appid,out,branch,list);memory_free(a.text);
     if(rc)return failed(STAGE_APPINFO,rc,0);
     out->change_number=a.change;diag_emit(DIAG_DEPOT_STAGE,STAGE_APPINFO_READY,(int)out->depot_count);return 0;
+}
+
+/* Shared depots are selected individually from one PICS response. The owner's
+ * branch list need not include the game's version. */
+int steam_native_depot_owner(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,const char *branch){
+    if(!branch||!*branch||appid==STEAM_REDIST_APP)return steam_native_app_info(s,appid,out,NULL);
+    unsigned char *text;size_t size;int rc=steam_native_app_info_text(s,appid,&text,&size);
+    if(rc)return rc;
+    rc=parse_branch(text,size,appid,out,branch,NULL,1);memory_free(text);return rc;
 }
 
 /* Owned-depot set: union of depotids over every licensed package. */
@@ -405,10 +524,9 @@ int steam_native_depot_key(SteamNative *s,uint32_t appid,uint32_t depot_id,unsig
     if(rc){steam_secure_zero(key,32);return failed(STAGE_KEY,rc,rc==STEAM_IO_PROTOCOL&&result<=1000000?result:0);}
     diag_emit(DIAG_DEPOT_STAGE,STAGE_KEY,0);return 0;
 }
-static int branch_valid(const char *b){size_t n=strlen(b);if(!n||n>64)return 0;for(size_t i=0;i<n;++i){char c=b[i];if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.'))return 0;}return 1;}
 int steam_native_manifest_code(SteamNative *s,uint32_t appid,uint32_t depot_id,uint64_t gid,const char *branch,uint64_t *code,int *eresult){
     set_result(eresult,0);if(!code)return STEAM_IO_PROTOCOL;*code=0;if(!appid||!depot_id||!gid)return STEAM_IO_PROTOCOL;
-    int public_branch=!branch||!branch[0]||!strcmp(branch,"public");if(!public_branch&&!branch_valid(branch))return STEAM_IO_PROTOCOL;
+    int public_branch=!branch||!branch[0]||!strcmp(branch,"public");if(!public_branch&&!steam_branch_valid(branch))return STEAM_IO_PROTOCOL;
     int rc=steam_native_ready(s);if(rc)return failed(STAGE_CODE,rc,0);rc=steam_native_keepalive(s);if(rc)return failed(STAGE_CODE,transport(s,rc),0);
     unsigned char body[128];SteamWriter w;sw_init(&w,body,sizeof(body));sw_var(&w,1,appid);sw_var(&w,2,depot_id);sw_var(&w,3,gid);if(!public_branch)sw_string(&w,4,branch);if(w.error)return STEAM_IO_LIMIT;
     SteamSlice reply;int result=2;rc=steam_cm_request(s->cm,151,(SteamSlice){body,w.size},"ContentServerDirectory.GetManifestRequestCode#1",20000,&reply,&result);

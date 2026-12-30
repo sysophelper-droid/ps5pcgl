@@ -3273,6 +3273,14 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     m->profile_feature = b->ops.profile_load && b->ops.profile_save && b->thread_started ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     m->windows_reset_feature = b->ops.windows_reset && b->thread_started ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     /* L2 (docs/STEAM_INSTALL_L2.md): the last DLC list, copied every frame (no IO). */
+    m->branch_feature = b->ops.branch_command && b->ops.branch_status ? UI_FEATURE_READY : UI_FEATURE_MISSING;
+    if (m->branch_feature == UI_FEATURE_READY) {
+        unsigned previous = m->branches.state;
+        b->ops.branch_status(b->ops.context, &m->branches);
+        if (m->branches.list.count > STEAM_BRANCH_MAX) m->branches.list.count = STEAM_BRANCH_MAX;
+        if (previous == BRANCH_SAVING && m->branches.state == BRANCH_SAVED) notice(b, UI_NOTICE_SETTINGS_SAVED);
+        if (previous == BRANCH_SAVING && m->branches.state == BRANCH_FAILED) notice(b, UI_NOTICE_SAVE_FAILED);
+    }
     m->dlc_feature = b->ops.dlc_query && b->ops.dlc_status && b->ops.dlc_set && b->ops.steam_path_set ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     if (m->dlc_feature == UI_FEATURE_READY) { b->ops.dlc_status(b->ops.context, &m->dlc); if (m->dlc.count > UI_DLC_MAX) m->dlc.count = UI_DLC_MAX; }
     else memset(&m->dlc, 0, sizeof(m->dlc));
@@ -3354,6 +3362,7 @@ static int bridge_busy(const UiBridge *b, const NetworkStatus *n)
            m->gog.sync == UI_GOG_SYNC_LOADING ||
            m->local.scanning || m->offline.scanning || m->lan_web.state == UI_LAN_WEB_STOPPING ||
            (b->ops.install_table && !b->table_valid) || m->dlc.state == UI_DLC_LOADING ||
+           m->branches.state == BRANCH_LOADING || m->branches.state == BRANCH_ESTIMATING || m->branches.state == BRANCH_SAVING ||
            m->detail.size_pending || m->detail.desc_state == UI_DESC_LOADING || m->detail.full_state == UI_DESC_LOADING ||
            m->meta.busy || m->meta.state == UI_META_SEARCHING || m->data_clean.state == UI_DATA_SCANNING || m->data_clean.state == UI_DATA_CLEANING ||
            m->cover_bulk.state == UI_BULK_RUNNING || b->bulk_request || m->cover_pick.state == UI_PICK_LISTING ||
@@ -3536,6 +3545,18 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (winreset_begin(b, in->appid)) { notice(b, errno == EBUSY ? UI_NOTICE_BUSY : UI_NOTICE_UNAVAILABLE); return 1; }
         return 0;
     /* L2 (docs/STEAM_INSTALL_L2.md): DLC list, one DLC on/off (an update in the queue), "Ścieżka Steam". */
+    case UI_INTENT_BRANCH_LIST: case UI_INTENT_BRANCH_PREVIEW: case UI_INTENT_BRANCH_SET:
+        if (!game_id_steam_appid(in->appid)) { errno = EINVAL; return -1; }
+        if (m->branch_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }
+        if (b->ops.branch_command(b->ops.context, in)) {
+            notice(b, errno == ENOTCONN ? UI_NOTICE_OFFLINE : errno == EBUSY ? UI_NOTICE_BUSY : UI_NOTICE_FAILED);
+            return 1;
+        }
+        if (in->kind == UI_INTENT_BRANCH_SET) {
+            if (m->branches.installed) notice(b, UI_NOTICE_QUEUED);
+            else m->branches.state = BRANCH_SAVING;
+        }
+        return 0;
     case UI_INTENT_DLC_LIST:
         if (!in->appid) { errno = EINVAL; return -1; }
         if (m->dlc_feature != UI_FEATURE_READY) { notice(b, UI_NOTICE_UNAVAILABLE); return 1; }

@@ -944,6 +944,35 @@ int install_skipped_save(const char *game,uint32_t build,const uint32_t *depots,
  for(unsigned i=0;i<count;++i){unsigned char b[4];put(b,depots[i],4);out_put(&o,b,4);}
  return out_commit(&o,tmp,final,NULL,dir);
 }
+/* The installed version travels with the directory, independently of private preferences. */
+enum {BRANCH_HEADER=8+STEAM_BRANCH_BYTES,BRANCH_SOURCE=9,BRANCH_BYTES=BRANCH_HEADER+BRANCH_SOURCE*INSTALL_MAX_DEPOTS};
+int install_branch_load(const char *game,InstallBranch *out){
+ char p[PATHBUF];if(meta(p,game,"branch.bin"))return -1;
+ In r;int rc=in_open(&r,p);if(rc)return rc;
+ unsigned char b[BRANCH_BYTES];
+ int bad=in_get(&r,b,sizeof(b))||in_finish(&r)||memcmp(b,"PS5BRCH1",8)||!steam_branch_valid((char *)b+8);
+ in_close(&r);if(bad){errno=EBADMSG;return -1;}
+ strcpy(out->name,(char *)b+8);
+ for(unsigned i=0;i<INSTALL_MAX_DEPOTS;++i){
+  const unsigned char *src=b+BRANCH_HEADER+BRANCH_SOURCE*i;
+  out->shared[i]=(InstallDepotSource){(uint32_t)get(src,4),(uint32_t)get(src+4,4),src[8]};
+ }
+ return 0;
+}
+int install_branch_save(const char *game,const InstallBranch *branch){
+ char tmp[PATHBUF],final[PATHBUF],dir[PATHBUF];
+ if(meta(final,game,"branch.bin")||meta(tmp,game,"branch.bin.tmp")||join(dir,game,INSTALL_META))return -1;
+ if(!branch->name[0])return unlink_regular(final);
+ if(!steam_branch_valid(branch->name)){errno=EINVAL;return -1;}
+ unsigned char b[BRANCH_BYTES]={0};memcpy(b,"PS5BRCH1",8);strcpy((char *)b+8,branch->name);
+ for(unsigned i=0;i<INSTALL_MAX_DEPOTS;++i){
+  unsigned char *dst=b+BRANCH_HEADER+BRANCH_SOURCE*i;const InstallDepotSource *src=&branch->shared[i];
+  put(dst,src->depot_id,4);put(dst+4,src->owner,4);dst[8]=src->public_manifest;
+ }
+ Out o;if(out_open(&o,tmp))return -1;out_put(&o,b,sizeof(b));
+ return out_commit(&o,tmp,final,NULL,dir);
+}
+
 /* ---- per-install Steam options (night 2026-11-15 L2, docs/STEAM_INSTALL_L2.md) ----
  * "PS5OPTS1", u32 version 1, u32 steam_path, u32 dlc_off_count, u32 dlc_off[count], CRC-32 trailer. */
 int install_options_dlc_off(const InstallOptions *o,uint32_t dlc){

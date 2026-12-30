@@ -3856,3 +3856,17 @@ family.blocked = Steam zablokował tę sesję gry. Zakończ drugą sesję i spr�
 family.checking = Sprawdzanie gier z Rodziny Steam… Twoje gry są już dostępne.
 family.unconfirmed = Nie udało się potwierdzić gier z Rodziny Steam. Lista może być nieaktualna.
 family.removed = Brak licencji Steam. Pliki i zapisy zostały.
+
+# Wersje gier Steam
+branch.title = Wersja gry
+branch.loading = Pobieranie wersji ze Steam…
+branch.failed = Nie udało się sprawdzić wersji
+branch.missing = Wybierz ponownie dostępną wersję w menu "Wersja gry".
+branch.current = Wybrana wersja · {name}
+branch.estimating = Obliczanie rozmiaru pobierania…
+branch.change = Zmienić wersję gry?
+branch.install = Przy następnej instalacji Steam pobierze tę wersję gry.
+branch.size = Do pobrania około {size}.
+branch.unknown = Rozmiar pobierania jest nieznany.
+branch.warning = Aktualizacja zastąpi zmienione pliki. Starsza wersja może nie wczytać zapisów z nowszej wersji.
+branch.apply = Zmień wersję

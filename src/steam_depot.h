@@ -20,6 +20,11 @@ int steam_native_app_info_text(SteamNative *s,uint32_t appid,unsigned char **tex
  * sign-in; 0 (the plain calls: installs, update checks) always asks the CM and leaves the shared copy alone. */
 int steam_native_app_info_ex(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,int reuse);
 int steam_native_app_info_text_ex(SteamNative *s,uint32_t appid,unsigned char **text,size_t *size,int reuse);
+/* Same PICS request. Optional list is independent of the selected branch (NULL/empty = public). */
+int steam_native_app_branch(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,int reuse,const char *branch,SteamBranchList *list);
+int steam_appinfo_branch(const unsigned char *text,size_t size,uint32_t appid,SteamAppInstallInfo *out,const char *branch,SteamBranchList *list);
+/* Owner of depotfromapp references. Missing named manifests use public, 228980 always uses public. */
+int steam_native_depot_owner(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,const char *branch);
 /* Package ownership: is depot listed in any owned package's depotids? 1 yes, 0 no, <0 error. */
 int steam_native_owns_depot(SteamNative *s,uint32_t depot_id);
 /* Package ownership: is appid (a DLC) listed in any owned package's appids? 1 yes, 0 no, <0 error. */

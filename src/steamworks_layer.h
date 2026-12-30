@@ -84,6 +84,7 @@ typedef struct {
      * and its set skipped. A set named GamepadSetting replaces the Quantic Dream map above. */
     const SteamInputMap *input;
     const char *lobby_override;           /* PW_STEAM_LOBBY value (1/on, 0/off); NULL or unknown = per-AppID default */
+    const char *branch;                  /* validated Steam branch; NULL or empty = public */
 } SteamworksIdentity;
 
 typedef struct {

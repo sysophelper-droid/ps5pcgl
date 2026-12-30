@@ -1077,6 +1077,7 @@ static void draw_game(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
         /* A local game left out of the install table (UI_INSTALLED_MAX shared with the other platforms' installs). */
         else if (provider == PROVIDER_LOCAL && g->install == UI_INSTALL_NONE && m->local.overflow)
             warning = i18n_text(I18N_DETAILS_WARN_LOCAL_LIMIT);
+        else if (d->branch_missing) warning = i18n_text(I18N_BRANCH_MISSING);
         else if (d->unsupported)   /* Epic game of a publisher's launcher (DESIGN_H 0a.3); GOG game without Windows (GOG_DESIGN 2.2) */
             warning = i18n_text(d->unsupported == 2 ? I18N_DETAILS_WARN_NO_WINDOWS : I18N_DETAILS_WARN_PUBLISHER);
         /* Installed GOG game built on the Galaxy SDK: starts without the Galaxy service (GOG_DESIGN 4.3). */
@@ -1363,6 +1364,24 @@ static void draw_context(UiCanvas *c, const UiFrameInput *in)
     const AppShell *s = in->shell;
     const UiModel *m = in->model;
     ui_scrim(c, 0.6f);
+    if (s->menu_kind == APP_MENU_BRANCH) {
+        const SteamBranchView *v = &m->branches;
+        unsigned focus = in->nav->exit_choice;
+        ui_panel(c, dl_make_rect(886, -40, 1100, DL_VIRTUAL_HEIGHT + 80), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+        (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_BRANCH_TITLE), 948, 120, c->colors->text);
+        if (v->appid == s->game_appid && v->state != BRANCH_FAILED && focus < v->list.count && focus < STEAM_BRANCH_MAX) {
+            char current[192];
+            I18N_FORMAT(current, sizeof(current), I18N_BRANCH_CURRENT, I18N_ARG_STR("name", v->current));
+            (void)ui_text_fit(c, UI_FONT_SMALL, current, 948, 170, 870, c->colors->muted);
+            if (v->missing) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(I18N_BRANCH_MISSING), 948, 210, 870, c->colors->warning);
+            const SteamBranch *row = &v->list.rows[focus];
+            (void)ui_text_wrap(c, UI_FONT_SMALL, row->description, 948, 256, 870, 4, 36, c->colors->text);
+        }
+        draw_menu_rows(c, in, 948, 414, 872, UI_HINT_BAR_Y, 74, focus, 1);
+        UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_SELECT)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_CLOSE)}};
+        finish(c, in, hints, 2);
+        return;
+    }
     if(s->menu_kind==APP_MENU_ONLINE){
         const UiOnline *u=&m->steam_panel;
         ui_panel(c,dl_make_rect(886,-40,1100,DL_VIRTUAL_HEIGHT+80),UI_RADIUS_LARGE,c->colors->overlay,0.98f);
@@ -1599,6 +1618,33 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     const UiModel *m = in->model;
     ui_scrim(c, UI_ALPHA_SCRIM);
     if (s->confirm_kind == APP_CONFIRM_UNINSTALL || s->confirm_kind == APP_CONFIRM_LOCAL_DELETE) { draw_remove_confirm(c, in); return; }
+    if (s->confirm_kind == APP_CONFIRM_BRANCH) {
+        const SteamBranchView *v = &m->branches;
+        int here = v->appid == s->confirm_appid && s->branch_index < v->list.count && s->branch_index < STEAM_BRANCH_MAX;
+        int ready = here && v->index == s->branch_index && v->state == BRANCH_CONFIRM;
+        ui_panel(c, dl_make_rect(420, 232, 1080, 568), UI_RADIUS_LARGE, c->colors->overlay, 0.98f);
+        (void)ui_text(c, UI_FONT_POLISH, i18n_text(I18N_BRANCH_CHANGE), 470, 320, c->colors->text);
+        (void)ui_text_fit(c, UI_FONT_SMALL, confirm_title(m, s->confirm_appid), 470, 376, 980, c->colors->muted);
+        if (here) (void)ui_text_fit(c, UI_FONT_BODY, v->list.rows[s->branch_index].name, 470, 430, 980, c->colors->text);
+        char line[160], size[32];
+        const char *body = i18n_text(v->state == BRANCH_ESTIMATING ? I18N_BRANCH_ESTIMATING :
+                                     v->state == BRANCH_MISSING ? I18N_BRANCH_MISSING : I18N_BRANCH_FAILED);
+        if (ready) {
+            body = i18n_text(v->installed ? I18N_BRANCH_UNKNOWN : I18N_BRANCH_INSTALL);
+            if (v->known) {
+                app_shell_size_text(v->download, size);
+                I18N_FORMAT(line, sizeof(line), I18N_BRANCH_SIZE, I18N_ARG_STR("size", size));
+                body = line;
+            }
+        }
+        (void)ui_text_wrap(c, UI_FONT_SMALL, body, 470, 486, 980, 2, 36, c->colors->text);
+        if (ready && v->installed) (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(I18N_BRANCH_WARNING), 470, 578, 980, 3, 36, c->colors->warning);
+        ui_button(c, dl_make_rect(470, 690, 470, 64), i18n_text(I18N_UI_NO), NULL, in->nav->exit_choice == 0, 1);
+        ui_button(c, dl_make_rect(980, 690, 470, 64), i18n_text(I18N_BRANCH_APPLY), NULL, in->nav->exit_choice == 1, ready);
+        UiHint hints[] = {{{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_HINT_CONFIRM)}, {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_HINT_BACK)}};
+        finish(c, in, hints, 2);
+        return;
+    }
     if (s->confirm_kind == APP_CONFIRM_DATA_CLEAN) { draw_data_confirm(c, in); return; }
     if (APP_CONFIRM_IS_SYSTEM(s->confirm_kind)) { draw_system_confirm(c, in); return; }
     /* 1.4.3 review: "Resetuj Windows" names exactly what it keeps (four lines of body) */

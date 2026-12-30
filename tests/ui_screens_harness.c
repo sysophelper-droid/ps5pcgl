@@ -1728,6 +1728,7 @@ static int texts(void)
     model.offline.count = 1;
     snprintf(model.offline.rows[0].name, sizeof(model.offline.rows[0].name), "Game");
     snprintf(model.offline.rows[0].version, sizeof(model.offline.rows[0].version), "1.0");
+    dl = ui_render_begin(render);   /* All notices plus the menu labels no longer fit one draw list. */
     for (int item = 1; item < APP_ITEM_COUNT; ++item) {
         if (item == APP_ITEM_SET_STORAGE) continue;   /* 1.4.3: left Ustawienia, no row any more */
         shell.items[0] = (AppMenuItem){(uint8_t)item, (uint8_t)(item & 1), 0};
@@ -2300,6 +2301,27 @@ static int attention_labels(const char *dir)
     }
     printf("{\"attention\":true}\n");return 0;
 }
+static int branch_labels(void)
+{
+    uint64_t clock=1000;
+    for(unsigned en=0;en<2;++en){
+        view_lang=en?"en":"pl";setup(60);shell.game_appid=1006;nav_open(&nav,NAV_GAME);
+        model.branch_feature=UI_FEATURE_READY;
+        SteamBranchView *v=&model.branches;v->appid=1006;v->state=BRANCH_READY;v->list.count=2;v->installed=1;
+        strcpy(v->current,"public");strcpy(v->list.rows[0].name,"public");strcpy(v->list.rows[1].name,"legacy");
+        strcpy(v->list.rows[1].description,"Previous build");v->list.rows[1].updated=1700000000;
+        nav_open(&nav,NAV_CONTEXT);shell.menu_kind=APP_MENU_BRANCH;nav_list(&nav,2);nav_focus(&nav,1);
+        Navigation before=nav;(void)app_shell_update_ui(&shell,&nav,&before,&net,&model);
+        Frame f=capture_frame(&clock);
+        if(check(&f,"branches")||!seen_text("Previous build")||!seen_text("2023-11-14")||!seen_text("public")||!seen_text("legacy"))return 1;
+        shell.confirm_appid=1006;shell.confirm_kind=APP_CONFIRM_BRANCH;v->state=BRANCH_CONFIRM;
+        v->index=shell.branch_index=1;v->known=1;v->download=1048576;nav_open(&nav,NAV_CONFIRM);
+        f=capture_frame(&clock);char size[32],line[160];app_shell_size_text(v->download,size);
+        I18N_FORMAT(line,sizeof(line),I18N_BRANCH_SIZE,I18N_ARG_STR("size",size));
+        if(check(&f,"confirm-branch")||!seen_text(line)||!seen_text(i18n_text(I18N_BRANCH_APPLY)))return 2;
+    }
+    printf("{\"branches\":true}\n");return 0;
+}
 static int family_labels(const char *dir)
 {
     uint64_t clock=1000;
@@ -2697,6 +2719,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "hints")) rc = hints();
     else if (!strcmp(argv[1], "updates")) rc = updates_screens();
     else if (!strcmp(argv[1], "attention")) rc = attention_labels(argc>2?argv[2]:NULL);
+    else if (!strcmp(argv[1], "branches")) rc = branch_labels();
     else if (!strcmp(argv[1], "family")) rc = family_labels(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1], "badges")) rc = badges();
     else if (!strcmp(argv[1], "transitions")) rc = transitions_check();

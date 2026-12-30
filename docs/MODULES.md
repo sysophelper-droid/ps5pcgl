@@ -211,7 +211,7 @@ Moduły: 191.
 
 | Moduł | Opis | Nagłówek | Zależności (nagłówki projektu) | Testy |
 |---|---|---|---|---|
-| [`src/app_shell.c`](../src/app_shell.c) | Spoina nawigacji i usług: zamienia stan UI na akcje aplikacji (czysta logika) | `app_shell.h` | app_version, game_id, game_profile, i18n, library_sort, prospero_env | `test_app_shell`, `test_epic_only_stack`, `test_i18n`, `test_network_playtime` (+3 innych) |
+| [`src/app_shell.c`](../src/app_shell.c) | Spoina nawigacji i usług: zamienia stan UI na akcje aplikacji (czysta logika) | `app_shell.h` | app_version, game_details, game_id, game_profile, i18n, library_sort, prospero_env | `test_app_shell`, `test_epic_only_stack`, `test_i18n`, `test_network_playtime` (+3 innych) |
 | [`src/draw_cpu.c`](../src/draw_cpu.c) | Rasteryzator CPU listy rysowania (renderer zapasowy, podglądy na hoście) | `draw_cpu.h` | font_atlas | `test_draw_list`, `test_draw_vk`, `test_runtime_progress`, `test_ui_render` (+1 innych) |
 | [`src/draw_list.c`](../src/draw_list.c) | Nagrywanie niezależnej od backendu listy rysowania 2D (kształty, glify, obrazy, przycięcia) | `draw_list.h` | font_atlas, memory_budget | `test_draw_list`, `test_draw_vk`, `test_ps5_build`, `test_runtime_progress` (+2 innych) |
 | [`src/draw_vk.c`](../src/draw_vk.c) | Backend Vulkan (RADV) listy rysowania, domyślny renderer GPU | `draw_vk.h` | diagnostics, font_atlas, memory_budget | `test_draw_vk`, `test_runtime_progress`, `test_ui_render`, `test_ui_screens` |

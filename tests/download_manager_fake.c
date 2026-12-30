@@ -69,11 +69,44 @@ int steam_native_app_info(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out
   unsigned depot,dlc,from,arch;unsigned long long gid,size,download;char lang[32],flag[32]="";
   if(sscanf(line,"%31s %u %u %llu %llu %llu %u %u %31s %u %31s",w,&a,&depot,&gid,&size,&download,&dlc,&from,lang,&arch,flag)>=10&&!strcmp(w,"depot")&&a==appid&&out->depot_count<STEAM_APPINFO_DEPOTS){
    SteamDepotInfo *d=&out->depots[out->depot_count++];d->depot_id=depot;d->manifest_gid=gid;d->size=size;d->download=download;d->dlc_appid=dlc;d->depot_from_app=from;
-   d->os_windows=1;d->arch=(uint8_t)arch;if(strcmp(lang,"-"))snprintf(d->language,sizeof(d->language),"%s",lang);d->lowviolence=!strcmp(flag,"lowviolence");}
+   d->needs_owner=from&&from!=appid&&!gid;d->shared_install=!strcmp(flag,"shared");
+   d->os_other=!strcmp(flag,"linux");d->os_windows=!d->os_other;d->arch=(uint8_t)arch;if(strcmp(lang,"-"))snprintf(d->language,sizeof(d->language),"%s",lang);d->lowviolence=!strcmp(flag,"lowviolence");}
  }
  fclose(f);
  if(!found){if(eresult)*eresult=1;return STEAM_IO_NOT_FOUND;}
  return 0;
+}
+static int fake_branch(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,const char *branch,SteamBranchList *list,int owner){
+ int rc=steam_native_app_info(s,appid,out,eresult);if(rc)return rc;
+ int beta=branch&&*branch;char line[512];FILE *f=config();if(!f)return STEAM_IO_ERROR;
+ if(list){list->count=1;strcpy(list->rows[0].name,"public");}
+ SteamDepotInfo fallback[STEAM_APPINFO_DEPOTS];
+ if(owner)memcpy(fallback,out->depots,sizeof(fallback));
+ if(beta)for(unsigned i=0;i<out->depot_count;++i){
+  SteamDepotInfo *d=out->depots+i;d->manifest_gid=d->size=d->download=0;}
+ int found=0;
+ while(fgets(line,sizeof(line),f)){
+  unsigned id,build,depot;unsigned long long gid,size,download;
+  if(sscanf(line,"beta %u %u",&id,&build)==2&&id==appid){
+   if(list){list->count=2;strcpy(list->rows[1].name,"legacy");}
+   if(beta&&!strcmp(branch,"legacy")){strcpy(out->branch,branch);out->build_id=build;found=1;}}
+  if(beta&&sscanf(line,"encrypted %u %u",&id,&depot)==2&&id==appid)
+   for(unsigned i=0;i<out->depot_count;++i)if(out->depots[i].depot_id==depot)out->depots[i].encrypted=1;
+  if(beta&&sscanf(line,"manifest %u %llu %llu %llu",&depot,&gid,&size,&download)==4)
+   for(unsigned i=0;i<out->depot_count;++i)if(out->depots[i].depot_id==depot){SteamDepotInfo *d=out->depots+i;
+    if(!d->needs_owner){d->manifest_gid=gid;d->size=size;d->download=download;}}
+ }
+ fclose(f);
+ if(owner&&beta)for(unsigned i=0;i<out->depot_count;++i){
+  SteamDepotInfo *d=out->depots+i;
+  if(!d->manifest_gid&&!d->encrypted){*d=fallback[i];d->public_manifest=1;}}
+ return beta&&!found&&!owner?STEAM_BRANCH_UNAVAILABLE:0;
+}
+int steam_native_app_branch(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,int *eresult,int reuse,const char *branch,SteamBranchList *list){
+ (void)reuse;return fake_branch(s,appid,out,eresult,branch,list,0);
+}
+int steam_native_depot_owner(SteamNative *s,uint32_t appid,SteamAppInstallInfo *out,const char *branch){
+ return fake_branch(s,appid,out,NULL,appid==STEAM_REDIST_APP?NULL:branch,NULL,1);
 }
 int steam_native_app_info_text(SteamNative *s,uint32_t appid,unsigned char **text,size_t *size){
  (void)s;*text=NULL;*size=0;int er=0;int rc=begin_call(OP_APPTEXT,&er);if(rc)return rc;
@@ -125,6 +158,8 @@ int steam_native_manifest_code(SteamNative *s,uint32_t appid,uint32_t depot,uint
  (void)s;(void)gid;(void)branch;*code=0;int rc=begin_call(OP_CODE,eresult);if(rc)return rc;
  FILE *f=config();if(!f)return STEAM_IO_ERROR;char line[512];unsigned long long first=4242;int refused=0;
  while(fgets(line,sizeof(line),f)){char w[32];unsigned long long c;unsigned d,a;if(sscanf(line,"%31s %llu",w,&c)==2&&!strcmp(w,"code"))first=c;
+  if(sscanf(line,"betacode %llu",&c)==1&&c==gid&&(!branch||strcmp(branch,"legacy")))refused=1;
+  if(sscanf(line,"publiccode %llu",&c)==1&&c==gid&&branch)refused=1;
   if(sscanf(line,"%31s %u %u",w,&d,&a)==3&&!strcmp(w,"codeapp")&&d==depot&&a!=appid)refused=1;
   if(sscanf(line,"%31s %u",w,&d)==2&&!strcmp(w,"codedeny")&&d==depot)refused=1;}
  fclose(f);
@@ -153,7 +188,9 @@ int steam_depot_select(const SteamAppInstallInfo *info,const char *language,int 
  if(!info||(!out&&capacity)||info->depot_count>STEAM_APPINFO_DEPOTS)return -1;
  unsigned char base[STEAM_APPINFO_DEPOTS]={0};const char *wanted=language&&language[0]?language:"english";int wanted_found=0,has64=0;
  for(uint32_t i=0;i<info->depot_count;++i){const SteamDepotInfo *d=&info->depots[i];
-  if(!(d->os_windows||!d->os_other)||d->lowviolence||d->optional||d->other_realm||d->shared_install||(!d->manifest_gid&&!d->depot_from_app))continue;
+  if(!(d->os_windows||!d->os_other)||d->lowviolence||d->optional||d->other_realm||
+     (d->shared_install&&!(d->depot_from_app==STEAM_REDIST_APP&&d->depot_id>=STEAM_REDIST_VC_FIRST&&d->depot_id<=STEAM_REDIST_VC_LAST))||
+     (!d->manifest_gid&&!d->encrypted&&!d->needs_owner))continue;
   if(d->dlc_appid&&!(owned_dlc&&owned_dlc(ctx,d->dlc_appid)>0))continue;
   base[i]=1;if(d->language[0]&&key_eq(d->language,wanted))wanted_found=1;}
  if(!wanted_found)wanted="english";

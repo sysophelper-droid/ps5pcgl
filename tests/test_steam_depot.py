@@ -133,10 +133,13 @@ class SteamDepotTests(unittest.TestCase):
         l.test_advance.argtypes = [C.c_uint64]; l.test_cell.argtypes = [C.c_uint32]; l.test_cancel.argtypes = [C.c_void_p]; l.test_session_steamid.argtypes = [C.c_uint64]
         l.memory_stats.argtypes = [C.POINTER(Stats)]; l.memory_free.argtypes = [C.c_void_p]
         l.steam_appinfo_parse.argtypes = [C.c_char_p, C.c_size_t, C.c_uint32, C.c_void_p]
+        l.steam_appinfo_branch.argtypes = [*l.steam_appinfo_parse.argtypes, C.c_char_p, C.c_void_p]
         l.steam_depot_select.argtypes = [C.c_void_p, C.c_char_p, OWNED, C.c_void_p, C.POINTER(C.c_uint32), C.c_uint]
         l.steam_native_app_info.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.POINTER(C.c_int)]
         l.steam_native_app_info_text.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(C.c_void_p), C.POINTER(C.c_size_t)]
         l.steam_native_app_info_ex.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.POINTER(C.c_int), C.c_int]
+        l.steam_native_app_branch.argtypes = [*l.steam_native_app_info_ex.argtypes, C.c_char_p, C.c_void_p]
+        l.steam_native_depot_owner.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_char_p]
         l.steam_native_app_info_text_ex.argtypes = [C.c_void_p, C.c_uint32, C.POINTER(C.c_void_p), C.POINTER(C.c_size_t), C.c_int]
         l.steam_native_owns_depot.argtypes = [C.c_void_p, C.c_uint32]
         l.steam_native_owns_app.argtypes = [C.c_void_p, C.c_uint32]
@@ -188,6 +191,53 @@ class SteamDepotTests(unittest.TestCase):
         self.assertEqual((info['has_cloud'], info['quota'], info['maxfiles']), (1, 100000000, 100))
         self.assertEqual([(c['root'], c['path'], c['pattern'], c['recursive'], c['win'], c['other']) for c in info['cloud']],
                          [('WinMyDocuments', 'My Games/Example/{64BitSteamID}', '*.sav', 1, 1, 0), ('MacHome', 'Library', '*', 0, 0, 1), ('gameinstall', 'saves', '*.dat', 0, 0, 0)])
+
+    def test_branches_filter_passwords_limits_and_same_public_result(self):
+        class Row(C.Structure):
+            _fields_ = [('name', C.c_char * 65), ('desc', C.c_char * 257), ('updated', C.c_uint32), ('build', C.c_uint32)]
+        class Listing(C.Structure):
+            _fields_ = [('count', C.c_uint), ('rows', Row * 40)]
+        text = (b'"appinfo" { "depots" { "4001" { "manifests" { "legacy" { "gid" "99" "download" "4" "size" "9" } "public" "123" } } '
+                b'"4002" { "manifests" { "public" "321" } } "4003" { "manifests" { "legacy" "345" } } '
+                b'"branches" { "locked" { "buildid" "1" "pwdrequired" "1" } "legacy" { "timeupdated" "1700000000" '
+                b'"description" "Older   game" "pwdrequired" "0" "buildid" "45" } "public" { "buildid" "88" } '
+                b'"../escape" {} "bad..name" {} "unknown" { "pwdrequired" "yes" } } } }')
+        listing = Listing()
+        rc, public, old = self.info(text)
+        buf = C.create_string_buffer(len(old))
+        def parse(name, data=text):
+            return self.lib.steam_appinfo_branch(data, len(data), 4000, buf, name, C.byref(listing))
+        self.assertEqual((rc, parse(b'public'), buf.raw), (0, 0, old.raw))
+        self.assertEqual([x.name for x in listing.rows[:listing.count]], [b'public', b'legacy'])
+        row = listing.rows[1]
+        self.assertEqual((row.desc, row.updated, row.build), (b'Older game', 1700000000, 45))
+        self.assertEqual(parse(b'legacy'), 0)
+        out = C.create_string_buffer(8192)
+        self.lib.test_info_json(buf, out, len(out))
+        info = json.loads(out.value)
+        self.assertEqual((info['build'], [d['gid'] for d in info['depots']]), (45, [99, 0, 345]))
+        self.assertEqual((info['depots'][0]['download'], info['depots'][0]['size']), (4, 9))
+        self.assertEqual(self.select(buf), [0, 2])
+        ref = text.replace(b'"4002" {', b'"4002" { "depotfromapp" "900" ')
+        self.assertEqual(parse(b'legacy', ref), 0)
+        self.assertEqual(self.select(buf), [0, 2])  # own public manifest, no inheritance
+        self.assertEqual(parse(b'legacy', ref.replace(b'"manifests" { "public" "321" }', b'')), 0)
+        self.assertEqual(self.select(buf), [0, 1, 2])  # pure reference, resolved by the worker
+        for name in (b'locked', b'missing', b'unknown'):
+            self.assertEqual(parse(name), -24)
+        for name in (b'../a', b'.', b'a..b', b'x' * 65):
+            self.assertEqual(parse(name), PROTOCOL)
+        locked = text.replace(b'"manifests"', b'"encryptedmanifests" { "legacy" {} } "manifests"', 1)
+        self.assertEqual(parse(b'legacy', locked), -24)
+        self.assertEqual((parse(b'public', locked), listing.count), (0, 1))
+        linux = locked.replace(b'"4001" {', b'"4001" { "config" { "oslist" "linux" } ')
+        self.assertEqual((parse(b'legacy', linux), listing.count, self.select(buf)), (0, 2, [2]))
+        self.assertEqual(parse(b'legacy', text.replace(b'"size" "9"', b'"size" "18446744073709551615"')), PROTOCOL)
+        extra = b' '.join(b'"%d" {}' % i for i in range(64))
+        self.assertEqual(parse(b'legacy', text.replace(b'"4001"', extra + b' "4001"')), PROTOCOL)
+        many = b' '.join(b'"test%d" {}' % i for i in range(90))
+        self.assertEqual(parse(b'test89', text.replace(b'"locked"', many + b' "locked"')), 0)
+        self.assertEqual(listing.count, 40)
 
     def test_appinfo_ufs_without_quota_or_locations_is_no_cloud(self):
         # Wave 4: "ufs" { "quota" "0" "maxnumfiles" "0" } (Cloud off) showed "not supported" instead of "no Cloud".
@@ -319,6 +369,30 @@ class SteamDepotTests(unittest.TestCase):
     def app_info_calls(self, text=APPINFO, change=77):
         self.enqueue(8905, v(2, 4000), b(3, v(1, 4000) + v(2, 555)))
         self.enqueue(8903, b(2, v(1, 4000) + v(2, 555)), b(1, v(1, 4000) + v(2, change) + b(5, text)))
+
+    def test_explicit_public_uses_the_same_pics_requests_and_response(self):
+        old = C.create_string_buffer(self.lib.test_info_size())
+        explicit = C.create_string_buffer(len(old))
+        self.app_info_calls()
+        self.assertEqual(self.lib.steam_native_app_info(self.s, 4000, old, None), 0)
+        self.app_info_calls()
+        self.assertEqual(self.lib.steam_native_app_branch(self.s, 4000, explicit, None, 0, b'public', None), 0)
+        self.assertEqual(self.lib.test_remaining(), 0)
+        self.assertEqual(explicit.raw, old.raw)
+
+    def test_shared_manifests_use_one_pics_answer_and_keep_their_source(self):
+        text = (b'"appinfo" { "depots" { "4001" { "manifests" { "legacy" "77" "public" "99" } } '
+                b'"4002" { "manifests" { "public" { "gid" "123" "size" "15" "download" "9" } } } '
+                b'"4003" { "manifests" { "public" "88" } "encryptedmanifests" { "legacy" {} } } } }')
+        self.app_info_calls(text)
+        buf = C.create_string_buffer(self.lib.test_info_size())
+        self.assertEqual(self.lib.steam_native_depot_owner(self.s, 4000, buf, b'legacy'), 0)
+        self.assertEqual(self.lib.test_remaining(), 0)
+        out = C.create_string_buffer(8192)
+        self.lib.test_info_json(buf, out, len(out))
+        depots = json.loads(out.value)['depots']
+        self.assertEqual([(d['gid'], d['public'], d['encrypted']) for d in depots], [(77, 0, 0), (123, 1, 0), (0, 0, 1)])
+        self.assertEqual((depots[1]['size'], depots[1]['download']), (15, 9))
 
     def test_app_info_end_to_end(self):
         self.app_info_calls(); buf = C.create_string_buffer(self.lib.test_info_size()); er = C.c_int(-1)

@@ -18,6 +18,7 @@
 #include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "steam_appinfo.h"
 #include "steam_manifest.h"
 #include "storage_targets.h"
 #define INSTALL_RECORD_VERSION 1u
@@ -230,6 +231,16 @@ int install_commit_clear(const char *game_dir);
  * count 0 removes the file. At most INSTALL_MAX_DEPOTS entries. */
 int install_skipped_load(const char *game_dir,uint32_t *build,uint32_t *depots,unsigned capacity,unsigned *count);
 int install_skipped_save(const char *game_dir,uint32_t build,const uint32_t *depots,unsigned count);
+
+/* Beta installs keep their branch and the source of each shared manifest.
+ * A missing file (1) is normal for public or older installs. */
+typedef struct {uint32_t depot_id,owner;uint8_t public_manifest;} InstallDepotSource;
+typedef struct {
+    char name[STEAM_BRANCH_BYTES];
+    InstallDepotSource shared[INSTALL_MAX_DEPOTS];
+} InstallBranch;
+int install_branch_load(const char *game_dir,InstallBranch *out);
+int install_branch_save(const char *game_dir,const InstallBranch *branch);
 
 /* Per-install Steam options (night 2026-11-15 L2, docs/STEAM_INSTALL_L2.md): ".ps5steam/options.bin" (CRC-protected, atomic
  * replace; moves copy it). steam_path: INSTALL_STEAM_PATH_* - the game starts from

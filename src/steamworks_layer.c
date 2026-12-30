@@ -412,7 +412,8 @@ static int write_settings(const char *settings,const SteamworksIdentity *id,cons
   if(id->encrypted_ticket&&id->encrypted_ticket_size){puts_(&t,"ticket=");base64(&t,id->encrypted_ticket,id->encrypted_ticket_size);puts_(&t,"\n");}
   puts_(&t,"\n[user::saves]\nlocal_save_path=" STEAMWORKS_USERDATA_WINDOWS "\\");putf(&t,"%llu",id->steamid&0xffffffffu);puts_(&t,"\n");FILE_OUT("configs.user.ini");}
  if(sorted_ids(id->owned_dlc,id->owned_dlc_count,STEAMWORKS_DLC_MAX,&ids,&n))goto done;
- puts_(&t,"[app::general]\nbranch_name=public\n\n[app::dlcs]\nunlock_all=0\n");for(size_t i=0;i<n;++i){if(ids[i]==id->appid)continue;putf(&t,"%llu=",ids[i]);putf(&t,"DLC %llu\n",ids[i]);}
+ puts_(&t,"[app::general]\nbranch_name=");puts_(&t,id->branch&&*id->branch?id->branch:"public");
+ puts_(&t,"\n\n[app::dlcs]\nunlock_all=0\n");for(size_t i=0;i<n;++i){if(ids[i]==id->appid)continue;putf(&t,"%llu=",ids[i]);putf(&t,"DLC %llu\n",ids[i]);}
  {Text dirs={0};unsigned k=0;for(size_t i=0;i<id->cloud_count&&id->cloud;++i)k+=(unsigned)cloud_dir(&id->cloud[i],&dirs,k+1);
   puts_(&t,"\n[app::cloud_save::general]\ncreate_default_dir=0\ncreate_specific_dirs=");puts_(&t,k?"1\n":"0\n");if(k){puts_(&t,"\n[app::cloud_save::win]\n");if(dirs.error)t.error=1;else put(&t,dirs.p,dirs.n);}text_free(&dirs);}
  FILE_OUT("configs.app.ini");
@@ -446,6 +447,7 @@ static int finish(SteamworksResult *r,int status,int error,const char *rel){
 }
 static int valid_identity(const SteamworksIdentity *id){
  return id&&id->appid&&id->steamid&&(!id->owned_dlc_count||id->owned_dlc)&&(!id->depot_count||id->depots)&&id->owned_dlc_count<=STEAMWORKS_DLC_MAX&&id->depot_count<=STEAMWORKS_DEPOTS_MAX&&(!id->cloud_count||id->cloud)&&id->cloud_count<=STEAM_APPINFO_CLOUD&&(!id->owned_app_count||id->owned_apps)&&id->owned_app_count<=STEAMWORKS_OWNED_APPS_MAX
+  &&(!id->branch||!*id->branch||steam_branch_valid(id->branch))
   &&(!id->input||id->input->count<=STEAM_INPUT_SETS_MAX)&&(!id->ownership_ticket_size||id->ownership_ticket)&&(!id->encrypted_ticket_size||id->encrypted_ticket)&&id->ownership_ticket_size<=STEAMWORKS_TICKET_MAX&&id->encrypted_ticket_size<=STEAMWORKS_TICKET_MAX;
 }
 typedef struct {char dll[STEAMWORKS_PATH_MAX],orig[STEAMWORKS_PATH_MAX],settings[STEAMWORKS_PATH_MAX],emu[STEAMWORKS_PATH_MAX],added[STEAMWORKS_PATH_MAX];const char *name;int arch;} Paths;

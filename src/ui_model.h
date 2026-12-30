@@ -3,6 +3,7 @@
 #define PS5PCGL_UI_MODEL_H
 #include <stdint.h>
 #include "game_updates.h"
+#include "steam_appinfo.h"
 #include "ui_theme.h"
 #include "ui_online.h"
 #include "library_search.h"
@@ -238,6 +239,8 @@ typedef struct {
     /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): installed Steam game's "Ścieżka Steam" (INSTALL_STEAM_PATH_*: 1 on,
      * 0/2 off) from its options.bin. */
     uint8_t steam_path;
+    char branch[STEAM_BRANCH_BYTES];
+    uint8_t branch_missing;
     uint8_t public_local_title;  /* current name comes from a public match, not a local alias or folder */
     IssueReportProfile report_profile;
 } UiGameDetail;
@@ -882,6 +885,8 @@ typedef struct {
     int notice;          /* UI_NOTICE_* */
     uint64_t notice_at;  /* ms clock of the notice */
     int windows_reset_feature;   /* UI_FEATURE_*: "Resetuj Windows…" (ops.windows_reset; docs/WINDOWS_RESET.md) */
+    int branch_feature;
+    SteamBranchView branches;
     int dlc_feature;             /* UI_FEATURE_*: L2 "DLC…" and "Ścieżka Steam" of installed Steam games (ops.dlc_*; docs/STEAM_INSTALL_L2.md) */
     UiDlcList dlc;               /* L2: the last DLC list asked for */
     int preset_feature;          /* UI_FEATURE_*: L3 "Moje presety" (ops.preset_run; docs/GAME_PRESETS.md) */
@@ -972,6 +977,7 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_ONLINE,
        UI_INTENT_PREF_FAMILY, /* 1 show, 0 hide */
        UI_INTENT_CONFIG,           /* UI_CONFIG_VALUE(command, row) */
+       UI_INTENT_BRANCH_LIST, UI_INTENT_BRANCH_PREVIEW, UI_INTENT_BRANCH_SET,
        UI_INTENT_COUNT };
 #define UI_CONFIG_VALUE(cmd,row) ((uint32_t)(cmd)|((uint32_t)(row)<<8))
 #define UI_COVER_RESTORE 0xffffffffu

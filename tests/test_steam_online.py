@@ -388,6 +388,14 @@ class OnlineLaunch(unittest.TestCase):
         self.assertFalse((self.root / 'pending-220').exists())
         self.assertFalse((self.root / 'ids-220').exists())
 
+    def test_selected_branch_in_both_manifest_configs(self):
+        self.setup_game()
+        acf = self.common.parent / 'appmanifest_220.acf'
+        self.assertEqual(self.launch()['prepare']['rc'], 0)
+        self.assertNotIn('"betakey"', acf.read_text())
+        self.assertEqual(self.launch(branch='legacy')['prepare']['rc'], 0)
+        self.assertEqual(acf.read_text().count('"betakey" "legacy"'), 2)
+
     def test_bad_library_and_bad_registry_are_distinct(self):
         self.setup_game()
         self.assertEqual(self.launch()['prepare']['rc'], 0)

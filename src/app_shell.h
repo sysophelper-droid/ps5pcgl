@@ -31,7 +31,7 @@ enum { APP_MENU_NONE, APP_MENU_LIBRARY, APP_MENU_DETAIL, APP_MENU_MANAGE,
         * one preset (AppShell.preset_index), the drive of an export, the files of an import */
        APP_MENU_PRESETS, APP_MENU_PRESET, APP_MENU_PRESET_EXPORT, APP_MENU_PRESET_IMPORT,
        /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Runtime" and "Aktualizacja aplikacji" actions (no game) */
-       APP_MENU_RUNTIME, APP_MENU_UPDATE, APP_MENU_OFFLINE, APP_MENU_ONLINE };
+       APP_MENU_RUNTIME, APP_MENU_UPDATE, APP_MENU_OFFLINE, APP_MENU_ONLINE, APP_MENU_BRANCH };
 #define APP_MENU_IS_SYSTEM(kind) ((kind) == APP_MENU_RUNTIME || (kind) == APP_MENU_UPDATE)
 #define APP_MENU_IS_PRESET(kind) ((kind) >= APP_MENU_PRESETS && (kind) <= APP_MENU_PRESET_IMPORT)
 enum {
@@ -108,6 +108,7 @@ enum {
     APP_ITEM_ONLINE, APP_ITEM_ONLINE_ROW,
     APP_ITEM_VALVE_ROW, APP_ITEM_VALVE_AUTO, APP_ITEM_VALVE_CHECK, APP_ITEM_VALVE_CANCEL,
     APP_ITEM_SET_FAMILY,
+    APP_ITEM_BRANCH, APP_ITEM_BRANCH_ROW, APP_ITEM_BRANCH_STATUS,
     APP_ITEM_COUNT
 };
 /* Groups of Ustawienia (NAV_SETTINGS rows; NAV_SETTINGS_GROUP shows AppShell.settings_group). Accounts live on Konta only. */
@@ -192,7 +193,7 @@ enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_
         * notes), roll back to the backup, restart after an install / rollback (opens by itself once per AppShell.update_seen) */
        APP_CONFIRM_RUNTIME, APP_CONFIRM_RUNTIME_AUTO, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART,
        APP_CONFIRM_VALVE, APP_CONFIRM_VALVE_FALLBACK, APP_CONFIRM_VALVE_WORK,
-       APP_CONFIRM_CONFIG_DELETE, APP_CONFIRM_CONFIG_RESTORE, APP_CONFIRM_CONFIG_ORIGINAL };
+       APP_CONFIRM_CONFIG_DELETE, APP_CONFIRM_CONFIG_RESTORE, APP_CONFIRM_CONFIG_ORIGINAL, APP_CONFIRM_BRANCH };
 #define APP_CONFIRM_IS_CONFIG(k) ((k)>=APP_CONFIRM_CONFIG_DELETE&&(k)<=APP_CONFIRM_CONFIG_ORIGINAL)
 #define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_VALVE_WORK)
 /* A game cannot start without a runtime the app can download (UiModel.system): the start asks to download it instead. */
@@ -239,6 +240,7 @@ typedef struct {
     int menu_kind;            /* APP_MENU_* of NAV_CONTEXT */
     AppMenuItem items[APP_MENU_MAX];
     unsigned item_count;      /* rows of the current NAV_GAME / NAV_CONTEXT list */
+    unsigned branch_index;
     int confirm_kind;         /* APP_CONFIRM_* */
     uint32_t confirm_appid;
     OfflineRow offline_pick;     /* nonzero ID while choosing an offline install target */

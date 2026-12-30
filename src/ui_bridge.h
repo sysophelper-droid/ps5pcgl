@@ -408,6 +408,9 @@ typedef struct {
     void (*dlc_status)(void *context, UiDlcList *out);
     int (*dlc_set)(void *context, uint32_t appid, uint32_t dlc, int enabled);
     int (*steam_path_set)(void *context, uint32_t appid, int on);
+    /* Game version. LIST, PREVIEW (row) and SET (preview token) are all non-blocking. */
+    int (*branch_command)(void *context, const UiIntent *in);
+    void (*branch_status)(void *context, SteamBranchView *out);
     /* Night 2026-11-15 L3 "Moje presety" (docs/GAME_PRESETS.md). Worker (ui-io), blocking file IO: runs one command
      * (game_preset_run) for job->appid; profile = the editor's copy of that game (SAVE / UPDATE / EXPORT_GAME; NULL: the
      * stored profile). Always fills *out with the presets as stored afterwards (and the scan for SCAN) and *report.

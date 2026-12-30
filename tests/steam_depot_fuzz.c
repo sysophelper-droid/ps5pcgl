@@ -40,6 +40,7 @@ int main(int argc,char **argv){
   ++runs;
   if(!which){
    size_t nodes=0;(void)steam_vdf_walk((SteamSlice){buf,m},64+next()%4096,count_visit,&nodes);
+   SteamBranchList list={0};(void)steam_appinfo_branch(buf,m,4000,info,"beta",&list);if(list.count>STEAM_BRANCH_MAX)return 1;
    if(!steam_appinfo_parse(buf,m,4000,info)){++parsed;if(info->depot_count>STEAM_APPINFO_DEPOTS||info->launch_count>STEAM_APPINFO_LAUNCH||info->cloud_count>STEAM_APPINFO_CLOUD)return 1;
     if(!memchr(info->name,0,sizeof(info->name))||!memchr(info->install_dir,0,sizeof(info->install_dir)))return 1;
     int k=steam_depot_select(info,(i&2)?"polish":NULL,(i&4)?owned:NULL,NULL,picked,64);if(k>(int)info->depot_count)return 1;}

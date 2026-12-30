@@ -155,15 +155,40 @@ i podpowiedzią „Zaloguj się…”, aż konto będzie gotowe (wtedy ruszają 
 pierwszy gotowy wpis w kolejności kolejki (`download_move_up` zmienia kolejność; trwające zadanie
 nie jest przerywane).
 
+### Zmiana wersji gry Steam
+
+[Wersja gry](STEAM_DEPOTS.md) zapisuje do 512 wyborów innych niż domyślny według AppID
+w prywatnym pliku pomocniczym `steam-branches.bin` (CRC-32, zapis atomowy). Działa też
+przed utworzeniem profilu gry. Odinstalowanie usuwa wybór. Format profilu gry pozostaje bez zmian.
+Zadanie dostaje kopię nazwy gałęzi przy dodaniu do kolejki. Zachowuje ją po wstrzymaniu,
+ponowieniu i restarcie. Kolejka z betą używa wersji 2. Wpisy wersji 1 nadal oznaczają `public`.
+
+Menedżer odczytuje wybory przed uruchomieniem wątku i ponawia nieudany odczyt. Uszkodzony plik
+odkłada jako `steam-branches.bin.bad`. Zainstalowana beta zapisuje nazwę gałęzi i źródło każdego
+współdzielonego manifestu w `.ps5steam/branch.bin`. Pozwala to uruchomić grę z właściwej
+pamięci podręcznej już przy starcie aplikacji. Jeśli brakuje prywatnego wpisu lub różni się on
+od tej kopii, „Wersja gry” pokazuje `?`. Ponowny wybór bety lub świadome przejście na `public`
+naprawia wpis. Automatyczne aktualizacje czekają na wybór. Pozostałe gry działają normalnie.
+
+Dla zainstalowanej gry wątek pobierania najpierw oblicza plan aktualizacji bez wprowadzania zmian.
+Może zaczekać na trwające pobieranie. Okno potwierdzenia pokazuje szacowany rozmiar pobierania,
+jeśli jest znany. Wcześniej zrób kopię zapisów gry. Starsza wersja może nie odczytać nowszych
+zapisów. Po potwierdzeniu do kolejki trafia zwykła aktualizacja, która wykorzystuje pasujące
+fragmenty plików. Nowy wybór obowiązuje po jej powodzeniu. Weryfikacja i naprawa używają
+identyfikatorów zainstalowanych manifestów, również przy ponownym pobieraniu utraconego manifestu.
+Kontrole dostępu Rodziny Steam i DLC pozostają w mocy. Bety pomijają listę `skipped.bin` wersji
+publicznej. Dane startowe z pamięci podręcznej muszą odpowiadać wybranej wersji. Steam Online
+dostaje nazwę gałęzi, a emulator pole `branch_name` w `configs.app.ini`.
+
 ## 4. Przebieg zadań
 
 **Instalacja / aktualizacja** (faza w nawiasie):
 1. (APPINFO) appinfo przez CM; własność DLC per depot: najpierw katalog licencji
    (`network_owns_app`), potem `steam_native_owns_depot`; gid depotów z `depotfromapp`
-   z appinfo aplikacji-właściciela (≤ 4 zapytania). Pusta nazwa wpisu → nazwa z appinfo.
+   z appinfo aplikacji-właściciela (do 4 aplikacji). Pusta nazwa wpisu → nazwa z appinfo.
 2. (DEPOTS) `steam_depot_select` (Windows, język gry — wybór gracza albo język konsoli — z powrotem do angielskiego,
    64-bit przed 32-bit, tylko posiadane DLC, bez lowviolence/optional/shared) i tylko depoty
-   z publicznym gid. Brak → `DL_ERR_NO_DEPOTS`. Zgodny rekord `INSTALLED` → gotowe bez zmian.
+   z gid wybranej wersji. Brak depotów publicznych → `DL_ERR_NO_DEPOTS`. Brak podstawy bety → `DL_ERR_BRANCH`. Zgodny rekord `INSTALLED` → gotowe bez zmian.
    **Depoty bez licencji (Trine 2 na konsoli: odmowa klucza jednego depotu, EResult 15, przerywała
    całą instalację):** depot „podstawowy” = bez DLC, nie opcjonalny, bez języka, z tej samej aplikacji.
    (a) Gdy listy `depotids` posiadanych pakietów obejmują grę (wymieniają któryś depot podstawowy),
@@ -399,11 +424,12 @@ Plik `downloads.bin` w katalogu stanu (domyślnie `app_paths_private_root()`), p
 | Offset | Pole |
 | --- | --- |
 | 0 | `"PS5DLQ1\0"` |
-| 8 / 12 / 16 / 20 | wersja (1) / rozmiar nagłówka (32) / rozmiar wpisu (128) / liczba wpisów (≤ 32) |
+| 8 / 12 / 16 / 20 | wersja (1 albo 2) / rozmiar nagłówka (32) / rozmiar wpisu (128 albo 193) / liczba wpisów (≤ 32) |
 | 24 / 28 | CRC-32 wpisów / CRC-32 bajtów 0..27 |
 | wpis +0 | appid (u32), op (u8), stan (u8), błąd (u8), podpowiedź (u8) |
-| wpis +8 / +12 / +16 / +24 | nośnik (u32) / cel przeniesienia (u32) / dodano UTC (u64) / flaga sprzątania (u8), 7 B zer |
+| wpis +8 / +12 / +16 / +24 | nośnik (u32) / cel przeniesienia (u32) / dodano UTC (u64) / flaga sprzątania (u8), potwierdzenie zmiany wersji (u8), 6 B zer |
 | wpis +32 | nazwa (96 B UTF-8, NUL) |
+| wpis +128 | tylko wersja 2, gałąź Steam (65 B, NUL, pusta dla public) |
 
 Bez danych konta, kluczy, kodów i ścieżek. Uszkodzony plik → pusta kolejka, `persist_error =
 EBADMSG`, nadpisany przy następnym zapisie. Wersja nowsza → `ENOTSUP`, plik nigdy nie jest
@@ -499,7 +525,7 @@ Moduły fali 1 emitują własne kody (`depot.stage` 1–8 i 20, `install.*`, `st
 
 ## 12. Znane braki
 
-- Brak tokenu CDN dla 403, gałęzi beta, `encryptedmanifests` i `FreeToDownload` (aplikacja
+- Brak tokenu CDN dla 403, gałęzi chronionych hasłem, `encryptedmanifests` i `FreeToDownload` (aplikacja
   zawierająca to zawsze `depotfromapp`).
 - Ten sam fragment występujący wielokrotnie w depocie jest pobierany dla każdego wystąpienia
   (ograniczenie `install_store`).

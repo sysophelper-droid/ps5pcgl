@@ -89,10 +89,37 @@ trailing NULs allowed, case-insensitive keys, value limit 4 KiB, depth 32).
 | `common/name` | `name` | as in the catalog (`steam_vdf_clean_name`); invalid UTF-8 → empty |
 | `config/installdir` | `install_dir` | a single component: strict UTF-8, `<>:"/\|?*` and control characters → `_`, no trailing spaces/dots, `.`/`..` → empty (the game folder is `steam-<appid>` anyway) |
 | `config/launch/<n>/{executable,arguments,workingdir,description,type}` + `config/{oslist,osarch,betakey}` | `launch[]` | an entry without `executable` is skipped; fields too long → entry skipped and `truncated=1` (we never truncate paths/arguments); `is_default` = no `type` or `default` |
-| `depots/<number>/…` | `depots[]` | `dlcappid`, `depotfromapp` (invalid number → depot skipped, `truncated=1`), `sharedinstall`, `systemdefined`, `optional` (depot level; together with `config/optionaldlc` → `optional`), `config/{oslist,osarch,language,lowviolence,optionaldlc,realm}` (`realm` whose comma list lacks `steamglobal` → `other_realm=1`; empty = global), `manifests/public/{gid,size,download}` or the old format `manifests/public "<gid>"`; duplicate depot number → `PROTOCOL`; language too long → `"?"` (never “all languages”) |
-| `depots/branches/public/buildid` | `public_build_id` | |
+| `depots/<number>/…` | `depots[]` | `dlcappid`, `depotfromapp` (invalid number → depot skipped, `truncated=1`), `sharedinstall`, `systemdefined`, `optional` (depot level; together with `config/optionaldlc` → `optional`), `config/{oslist,osarch,language,lowviolence,optionaldlc,realm}` (`realm` whose comma list lacks `steamglobal` → `other_realm=1`; empty = global), `manifests/<branch>/{gid,size,download}` or the old format `manifests/<branch> "<gid>"`; duplicate depot number → `PROTOCOL`; language too long → `"?"` (never “all languages”) |
+| `depots/branches/<branch>/buildid` | `build_id` | Selected version |
 | `ufs` (+`quota`, `maxnumfiles`, `savefiles/<n>/{root,path,pattern,recursive,platforms}`) | `cloud[]`, `has_cloud` | platform `Windows`/`All` → `os_windows`, other → `os_other`; missing = all; `rootoverrides` — in the raw text for WP-G |
 | > 64 depots / 16 options / 16 rules | `truncated=1` | |
+
+### Steam game versions
+
+The game menu offers **Game version** before installation and after it. Use the D-pad to
+highlight a row and read its description, then press Cross to review the change. Circle cancels.
+Steam supplies the names, descriptions and dates (UTC from `timeupdated`). Missing fields stay blank.
+The default `public` comes first. The list has room for 40 versions including `public`.
+Names use 1–64 ASCII letters, digits, underscores, hyphens or dots, excluding `.` and any `..`.
+Descriptions are cleaned and limited to 256 UTF-8 bytes. The picker hides password-protected branches and
+those with encrypted base content. The planner checks `encryptedmanifests` for the depots the
+player needs after filtering. There is no password entry or private beta request.
+The planner rejects beta builds with more than 64 depots to avoid acting on incomplete data.
+
+`steam_native_app_branch` uses the same account's PICS response as `steam_native_app_info`.
+Preview, installation and update checks use the selected build and the same depot rules.
+
+- A game or DLC depot with no manifest on that branch is absent from the version. Switching
+  removes its files just like disabling a DLC, preserving files needed by other depots.
+- For a `depotfromapp` reference without manifests of its own, use the owner's manifest on
+  the selected branch, then the owner's `public` manifest if missing. Steamworks Common
+  Redistributables (228980) always use a single lookup of `public`.
+- Sizes come from the chosen manifest. Each `GetManifestRequestCode` request, including
+  refresh and repair, uses the branch that supplied the GID. For `public`, field 4 is omitted.
+- A beta needs Windows base content. A withdrawn or locked branch, a required encrypted
+  manifest or an empty base selection stops the plan with `DL_ERR_BRANCH`. The selection
+  stays in place until the player chooses another version. See [Downloads](DOWNLOADS.md).
+- An installed game whose version was withdrawn still starts, from the data kept at its last successful online start.
 
 ## 4. Depot selection (`steam_depot_select`)
 
@@ -100,7 +127,7 @@ trailing NULs allowed, case-insensitive keys, value limit 4 KiB, depth 32).
    not of another Steam realm (1.1.8, item 23b of research/PEERS_2026-11-16.md, idea from
    Playden's `RealmIsGlobal`: `config/realm` must be empty or name `steamglobal` — a `steamchina` depot is the Chinese build of
    the same files; installed beside the global one it overwrote Magicraft's files; `steam_depot_global_realm`),
-   not `sharedinstall` (redistributables 228980 etc. are supplied by the runtime), has a public `gid` **or**
+   excludes `sharedinstall` except Visual C++ redistributables, has a manifest on the selected branch **or**
    `depotfromapp` (the caller then fetches the gid from that application's appinfo), DLC only when
    `owned_dlc(ctx, dlcappid) > 0` (`NULL` = base game only).
 2. Language: depots without a language + depots with the selected language; when no candidate has the selected language — `english`.

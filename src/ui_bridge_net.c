@@ -741,6 +741,20 @@ static int net_windows_reset(void *context, uint32_t appid)
     return game_launch_reset_windows(appid);
 }
 /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): DLC of an installed Steam game and its "Ścieżka Steam" (UI thread, no IO). */
+static int net_branch_command(void *context, const UiIntent *in)
+{
+    NetOps *o = context;
+    if (in->kind == UI_INTENT_BRANCH_LIST) return download_query_branches(o->downloads, in->appid);
+    if (in->kind == UI_INTENT_BRANCH_PREVIEW) return download_preview_branch(o->downloads, in->appid, in->value);
+    return download_set_branch(o->downloads, in->appid, in->value);
+}
+static void net_branch_status(void *context, SteamBranchView *out)
+{
+    NetOps *o = context;
+    unsigned previous = out->state;
+    download_branch_status(o->downloads, out);
+    if (out->state == BRANCH_SAVED && previous != BRANCH_SAVED && o->size_queried == out->appid) o->size_queried = 0;
+}
 static int net_dlc_query(void *context, uint32_t appid)
 {
     NetOps *o = context;
@@ -1655,6 +1669,11 @@ static void net_detail(void *context, uint32_t appid, UiGameDetail *d)
     if (!o->downloads || !appid) return;
     DownloadAppState st;
     if (download_app_state(o->downloads, appid, &st)) return;
+    if (game_id_steam_appid(appid)) {
+        if (strcmp(d->branch, st.branch)) { d->required_bytes = 0; o->size_queried = 0; }
+        memcpy(d->branch, st.branch, sizeof(d->branch));
+        d->branch_missing = st.branch_missing;
+    }
     if (st.size_known) { d->required_bytes = st.install_size; d->size_pending = 0; }
     /* Epic: the size comes with the manifest at install time (no query before it): "Rozmiar nieznany". */
     else if (GAME_ID_PROVIDER(appid) == PROVIDER_EPIC || GAME_ID_PROVIDER(appid) == PROVIDER_GOG) { d->size_pending = 0; d->size_unknown = 1; }
@@ -2053,6 +2072,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .data_scan = downloads ? net_data_scan : NULL, .data_clean = downloads ? net_data_clean : NULL,
         .data_status = downloads ? net_data_status : NULL,
         /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md) */
+        .branch_command = downloads ? net_branch_command : NULL, .branch_status = downloads ? net_branch_status : NULL,
         .dlc_query = downloads ? net_dlc_query : NULL, .dlc_status = downloads ? net_dlc_status : NULL,
         .dlc_set = downloads ? net_dlc_set : NULL, .steam_path_set = downloads ? net_steam_path_set : NULL,
         /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md) */

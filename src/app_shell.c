@@ -3,6 +3,7 @@
 #include "app_shell.h"
 #include "app_version.h"
 #include "game_id.h"
+#include "game_details.h"
 #include "game_profile.h"
 #include "i18n.h"
 #include "library_sort.h"
@@ -171,6 +172,9 @@ static void push_install_items(AppShell *s,const UiModel *m,uint32_t appid,int w
                                 (UI_GOG_INSTALL_READY||GAME_ID_PROVIDER(appid)!=PROVIDER_GOG));   /* part B switch (ui_model.h) */
         break;
     }
+    if(m->branch_feature==UI_FEATURE_READY&&game_id_steam_appid(appid)&&!dlc&&!(g&&g->no_access)&&
+       (state==UI_INSTALL_NONE||state==UI_INSTALL_UNKNOWN||state==UI_INSTALL_BROKEN||state==UI_INSTALL_INSTALLED||state==UI_INSTALL_UPDATE))
+        push(s,APP_ITEM_BRANCH,1);
 }
 /* "Runtime": download (when it is not ready) and the full repair (both asked first); while a job runs only its interruption
  * (off from the commit on); "Uruchom ponownie teraz" always last while a restart is pending (asked first too). */
@@ -288,6 +292,13 @@ static void build_items(AppShell *s,const Navigation *n,const UiModel *m)
         if(m->windows_reset_feature==UI_FEATURE_READY)push(s,APP_ITEM_WINDOWS_RESET,1);   /* docs/WINDOWS_RESET.md (no op: no row) */
         /* L2 (docs/STEAM_INSTALL_L2.md): Steam games only; a build without the ops shows no rows. */
         if(m->dlc_feature==UI_FEATURE_READY&&GAME_ID_PROVIDER(appid)==PROVIDER_STEAM){push(s,APP_ITEM_DLC,ready);push(s,APP_ITEM_STEAM_PATH,ready&&m->detail.game.appid==appid);}
+        if(m->branch_feature==UI_FEATURE_READY&&game_id_steam_appid(appid))push(s,APP_ITEM_BRANCH,ready);
+    }else if(n->view==NAV_CONTEXT&&s->menu_kind==APP_MENU_BRANCH&&appid){
+        const SteamBranchView *v=&m->branches;
+        if(v->appid!=appid||!v->list.count||v->state==BRANCH_LOADING||v->state==BRANCH_FAILED)
+            push(s,APP_ITEM_BRANCH_STATUS,0);
+        else for(unsigned i=0;i<v->list.count&&i<STEAM_BRANCH_MAX;++i)
+            push_at(s,APP_ITEM_BRANCH_ROW,v->state!=BRANCH_ESTIMATING&&v->state!=BRANCH_SAVING,i);
     }else if(n->view==NAV_CONTEXT&&APP_MENU_IS_PRESET(s->menu_kind)&&appid){
         /* L3 "Moje presety" (docs/GAME_PRESETS.md): rows wait (disabled) while a command runs or the list is not this game's. */
         const UiPresets *p=&m->presets;int here=p->appid==appid,ready=here&&p->state==UI_PRESETS_READY&&!p->busy&&!p->damaged&&
@@ -479,9 +490,23 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         I18N_FPS_ROW_DEFAULT,I18N_PERF_ROW_CORNER,I18N_PERF_ROW_SIZE,
         NO_TEXT /* APP_ITEM_SET_GROUP: the group's name */,I18N_SETTINGS_ROW_GAME_UPDATES,I18N_SETTINGS_ROW_SWITCH_KEYS,I18N_SETTINGS_ROW_CLOUD,I18N_CDN_TITLE,
         I18N_REPORT_PROBLEM,I18N_REPORT_WORKS,I18N_SHELL_RT_REFRESH,I18N_CRASH_MEMORY_FIX_YES,I18N_CRASH_MEMORY_FIX_NO,I18N_SETTINGS_LIGHTBAR,I18N_SETTINGS_ROW_LANWEB,I18N_SETTINGS_THEME,I18N_ONLINE_TITLE,I18N_ONLINE_WORKING,
-        I18N_VALVE_ROW,I18N_VALVE_AUTO,I18N_VALVE_CHECK,I18N_VALVE_CANCEL,I18N_FAMILY_SHOW};
+        I18N_VALVE_ROW,I18N_VALVE_AUTO,I18N_VALVE_CHECK,I18N_VALVE_CANCEL,I18N_FAMILY_SHOW,
+        I18N_BRANCH_TITLE,NO_TEXT,NO_TEXT};
     _Static_assert(sizeof(labels)/sizeof(labels[0])==APP_ITEM_COUNT,"one label per item");
     const char *label=it->item<APP_ITEM_COUNT?tx(labels[it->item]):"";
+    if(m&&it->item==APP_ITEM_BRANCH&&m->detail.game.appid==s->game_appid&&m->detail.branch[0]){
+        if(value&&capacity)snprintf(value,capacity,"%s",m->detail.branch);
+        return label;
+    }
+    if(m&&it->item==APP_ITEM_BRANCH_STATUS)
+        return tx(m->branches.appid==s->game_appid&&m->branches.state==BRANCH_LOADING?I18N_BRANCH_LOADING:I18N_BRANCH_FAILED);
+    if(m&&it->item==APP_ITEM_BRANCH_ROW){
+        const SteamBranchView *v=&m->branches;
+        if(v->appid!=s->game_appid||it->index>=v->list.count||it->index>=STEAM_BRANCH_MAX)return tx(I18N_BRANCH_FAILED);
+        const SteamBranch *row=&v->list.rows[it->index];
+        if(value&&capacity&&row->updated){char date[32];if(!game_details_date(row->updated,date))snprintf(value,capacity,"%.10s",date);}
+        return row->name;
+    }
     if(m&&it->item==APP_ITEM_ONLINE_ROW){
         if(it->index>=ONLINE_ROWS)return tx(I18N_ONLINE_CANCEL);
         const UiOnlineRow *r=&m->steam_panel.rows[it->index];
@@ -940,9 +965,9 @@ uint32_t app_shell_game(const AppShell *s,const Navigation *n)
     if(n->view==NAV_GAME||n->view==NAV_INSTALL)return s->offline_pick.id&&n->view==NAV_INSTALL?0:s->game_appid;
     if(n->view==NAV_REPORT)return s->report_mode==ISSUE_REPORT_BUG?0:s->game_appid;
     if(n->view==NAV_CONFIRM&&(s->confirm_kind==APP_CONFIRM_UNINSTALL||s->confirm_kind==APP_CONFIRM_TILE_REMOVE||s->confirm_kind==APP_CONFIRM_SIGN_IN||
-                              s->confirm_kind==APP_CONFIRM_WINDOWS_RESET))
+                              s->confirm_kind==APP_CONFIRM_WINDOWS_RESET||s->confirm_kind==APP_CONFIRM_BRANCH))
         return s->confirm_appid?s->confirm_appid:s->game_appid;
-    if(n->view==NAV_CONTEXT&&(s->menu_kind==APP_MENU_MANAGE||s->menu_kind==APP_MENU_LIBRARY||s->menu_kind==APP_MENU_DLC||s->menu_kind==APP_MENU_ONLINE||APP_MENU_IS_PRESET(s->menu_kind)))
+    if(n->view==NAV_CONTEXT&&(s->menu_kind==APP_MENU_MANAGE||s->menu_kind==APP_MENU_LIBRARY||s->menu_kind==APP_MENU_DLC||s->menu_kind==APP_MENU_BRANCH||s->menu_kind==APP_MENU_ONLINE||APP_MENU_IS_PRESET(s->menu_kind)))
         return s->game_appid;
     if(profile_view(n->view)||n->view==NAV_COVER||n->view==NAV_META)return s->game_appid;
     /* Any other dialog over a game's screen (Options menu, a confirmation): the screen under it still shows that game -
@@ -1508,6 +1533,13 @@ static void run_item(AppShell *s,Navigation *n,const NetworkStatus *net,const Ui
     case APP_ITEM_TILE_REMOVE:s->confirm_kind=APP_CONFIRM_TILE_REMOVE;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);break;
     case APP_ITEM_WINDOWS_RESET:close_menu(n);s->confirm_kind=APP_CONFIRM_WINDOWS_RESET;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);break;
     /* L2 (docs/STEAM_INSTALL_L2.md): the DLC menu replaces "Zarządzaj…" (circle goes back to the game); a row toggles its DLC. */
+    case APP_ITEM_BRANCH:add_intent(a,UI_INTENT_BRANCH_LIST,appid,0);close_menu(n);open_menu(s,n,APP_MENU_BRANCH,appid);break;
+    case APP_ITEM_BRANCH_ROW:
+        if(m&&m->branches.appid==appid&&s->run_index<m->branches.list.count&&s->run_index<STEAM_BRANCH_MAX){
+            if(!strcmp(m->branches.current,m->branches.list.rows[s->run_index].name)){close_menu(n);break;}
+            s->branch_index=s->run_index;add_intent(a,UI_INTENT_BRANCH_PREVIEW,appid,s->branch_index);
+            s->confirm_kind=APP_CONFIRM_BRANCH;s->confirm_appid=appid;nav_open(n,NAV_CONFIRM);}
+        break;
     case APP_ITEM_DLC:add_intent(a,UI_INTENT_DLC_LIST,appid,0);close_menu(n);open_menu(s,n,APP_MENU_DLC,appid);break;
     case APP_ITEM_STEAM_PATH:add_intent(a,UI_INTENT_STEAM_PATH,appid,m&&m->detail.steam_path==1?0u:1u);break;
     /* L3 "Moje presety" (docs/GAME_PRESETS.md): the sub-menus replace the list in place (circle goes back to it). */
@@ -2186,6 +2218,12 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                 else if(s->offline_pick.id){add_intent(a,UI_INTENT_OFFLINE_INSTALL,s->offline_pick.id,t->id);nav_back(n);}
                 else{add_intent(a,s->install_local?UI_INTENT_LOCAL_MOVE:s->install_move?UI_INTENT_MOVE:UI_INTENT_INSTALL,s->game_appid,t->id);nav_back(n);}
             }
+        }else if(b->view==NAV_CONFIRM&&n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_BRANCH&&b->exit_choice==1){
+            const SteamBranchView *v=&m->branches;
+            if(v->appid==s->confirm_appid&&v->state==BRANCH_CONFIRM&&v->index==s->branch_index){
+                add_intent(a,UI_INTENT_BRANCH_SET,s->confirm_appid,v->token);nav_back(n);close_menu(n);}
+            else if(v->state==BRANCH_ESTIMATING)a->notice=UI_NOTICE_BUSY;
+            else nav_back(n);
         }else if(b->view==NAV_CONFIRM&&n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_DATA_CLEAN&&b->exit_choice==1&&
                  !(m&&m->data_clean.state==UI_DATA_READY&&m->data_clean.games)){
             /* Still scanning: the dialog waits for "N gier, X GB"; nothing found / the scan failed: it closes. */

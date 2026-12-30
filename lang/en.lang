@@ -3028,3 +3028,17 @@ family.blocked = Steam blocked this play session. Close the other session and tr
 family.checking = Checking Steam Family games… Your own games are ready.
 family.unconfirmed = Couldn’t confirm Steam Family games. The list may be out of date.
 family.removed = No Steam license. Files and saves kept.
+
+# Steam game versions
+branch.title = Game version
+branch.loading = Loading versions from Steam…
+branch.failed = Could not check game versions
+branch.missing = Choose an available version again in Game version.
+branch.current = Selected version · {name}
+branch.estimating = Calculating download size…
+branch.change = Change game version?
+branch.install = Steam will use this version the next time you install the game.
+branch.size = About {size} to download.
+branch.unknown = Download size unknown.
+branch.warning = This will replace changed files. Older versions may not load saves from newer versions.
+branch.apply = Change version

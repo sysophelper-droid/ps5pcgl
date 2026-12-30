@@ -211,7 +211,7 @@ Modules: 191.
 
 | Module | Purpose | Header | Depends on (project headers) | Tests |
 |---|---|---|---|---|
-| [`src/app_shell.c`](../../src/app_shell.c) | Glue between navigation and the services: turns UI state into app actions (pure) | `app_shell.h` | app_version, game_id, game_profile, i18n, library_sort, prospero_env | `test_app_shell`, `test_epic_only_stack`, `test_i18n`, `test_network_playtime` (+3 more) |
+| [`src/app_shell.c`](../../src/app_shell.c) | Glue between navigation and the services: turns UI state into app actions (pure) | `app_shell.h` | app_version, game_details, game_id, game_profile, i18n, library_sort, prospero_env | `test_app_shell`, `test_epic_only_stack`, `test_i18n`, `test_network_playtime` (+3 more) |
 | [`src/draw_cpu.c`](../../src/draw_cpu.c) | CPU rasteriser of the draw list (fallback renderer, host previews) | `draw_cpu.h` | font_atlas | `test_draw_list`, `test_draw_vk`, `test_runtime_progress`, `test_ui_render` (+1 more) |
 | [`src/draw_list.c`](../../src/draw_list.c) | Backend-neutral 2D draw list recording (shapes, glyphs, images, clip stacks) | `draw_list.h` | font_atlas, memory_budget | `test_draw_list`, `test_draw_vk`, `test_ps5_build`, `test_runtime_progress` (+2 more) |
 | [`src/draw_vk.c`](../../src/draw_vk.c) | Vulkan (RADV) backend of the draw list, the default GPU renderer | `draw_vk.h` | diagnostics, font_atlas, memory_budget | `test_draw_vk`, `test_runtime_progress`, `test_ui_render`, `test_ui_screens` |

@@ -313,6 +313,9 @@ class UiScreensTests(unittest.TestCase):
     def test_attention_cards_and_windows_language_picker_pl_en(self):
         self.assertTrue(self.run_harness("attention")["attention"])
 
+    def test_branch_date_description_and_confirmation_pl_en(self):
+        self.assertTrue(self.run_harness("branches")["branches"])
+
     def test_family_badge_details_revocation_and_conditional_setting_pl_en(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertTrue(self.run_harness("family",d)["family"])

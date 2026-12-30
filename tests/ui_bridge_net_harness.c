@@ -274,6 +274,10 @@ int download_app_state(DownloadManager *d, uint32_t appid, DownloadAppState *out
 int download_query_size(DownloadManager *d, uint32_t appid) { (void)d; (void)appid; ++size_queries; return 0; }
 /* Night 2026-11-15 L2 (docs/STEAM_INSTALL_L2.md): a scripted DLC list; the last choice is kept for the checks. */
 static DownloadDlcStatus dlc_status_fake; static int dlc_queries, dlc_sets, steam_path_sets; static uint32_t dlc_last; static int dlc_last_on, steam_path_last;
+int download_query_branches(DownloadManager *d, uint32_t id) { (void)d; (void)id; return 0; }
+int download_preview_branch(DownloadManager *d, uint32_t id, unsigned i) { (void)d; (void)id; (void)i; return 0; }
+int download_set_branch(DownloadManager *d, uint32_t id, uint32_t token) { (void)d; (void)id; (void)token; return 0; }
+void download_branch_status(DownloadManager *d, SteamBranchView *v) { (void)d; memset(v,0,sizeof(*v)); }
 int download_query_dlc(DownloadManager *d, uint32_t appid) { (void)d; ++dlc_queries; dlc_status_fake.appid = appid; return 0; }
 void download_dlc_status(DownloadManager *d, DownloadDlcStatus *out) { (void)d; *out = dlc_status_fake; }
 int download_set_dlc(DownloadManager *d, uint32_t appid, uint32_t dlc, int enabled) { (void)d; (void)appid; ++dlc_sets; dlc_last = dlc; dlc_last_on = enabled; return 0; }

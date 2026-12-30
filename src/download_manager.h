@@ -42,7 +42,7 @@
 #define DOWNLOAD_GOG_BUFFER_BUDGET (memory_limit()/2u<192u*1024u*1024u?memory_limit()/2u:192u*1024u*1024u)
 #define DOWNLOAD_COVER_SLOTS 16u              /* cover RAM slots kept while chunks are fetched */
 #define DOWNLOAD_STATE_FILE "downloads.bin"   /* in the private root */
-#define DOWNLOAD_STATE_VERSION 1u
+#define DOWNLOAD_STATE_VERSION 2u
 
 /* Local-game jobs (docs/LOCAL_GAMES.md section 11): only on the player's explicit action, never persisted in downloads.bin
  * (an interrupted copy leaves a staging folder that is removed later, the source is untouched until its copy is verified). */
@@ -85,6 +85,7 @@ typedef enum {
     DL_ERR_INNO_FORMAT, DL_ERR_INNO_VERSION, DL_ERR_INNO_CHECKSUM, DL_ERR_INNO_ENCRYPTED, DL_ERR_INNO_BZIP2, DL_ERR_INNO_LIMIT,
     DL_ERR_ACCESS_LOST,DL_ERR_ACCESS_UNKNOWN,
     DL_ERR_ZIP_INVALID,DL_ERR_ZIP_SPLIT,DL_ERR_ZIP_METHOD,DL_ERR_ZIP_PATH,DL_ERR_ZIP_LIMIT,DL_ERR_ZIP_CRC,DL_ERR_ZIP_NOT_GAME,
+    DL_ERR_BRANCH,
     DL_ERR_COUNT
 } DownloadError;
 /* Short advice shown under an error (download_hint_key / download_hint_text). */
@@ -141,6 +142,8 @@ typedef struct {
     uint64_t download_size;               /* compressed download, 0 unknown */
     uint32_t epic_eos;                    /* Epic games: EPIC_EOS_* flags of the installed files (epic_launch.h); GOG games: GOG_INFO_GALAXY; 0 none/unknown */
     uint8_t steam_path;                   /* L2, Steam games: INSTALL_STEAM_PATH_* of ".ps5steam/options.bin" (UNSET = off) */
+    char branch[STEAM_BRANCH_BYTES];      /* Steam: empty for public */
+    uint8_t branch_missing;               /* withdrawn/locked branch or installed choice needs confirmation */
 } DownloadAppState;
 
 typedef struct DownloadManager DownloadManager;
@@ -236,6 +239,12 @@ void download_manager_destroy(DownloadManager *dm);
  * ENODEV unknown target. name: display name (copied, may be NULL; filled
  * from appinfo when empty). Entries run in queue order. */
 int download_enqueue_install(DownloadManager *dm,uint32_t appid,uint32_t target_id,const char *name);
+/* List -> preview (row index) -> confirm (preview token). One chooser, no IO on the UI thread.
+ * An installed choice is committed by the successful update. */
+int download_query_branches(DownloadManager *dm,uint32_t appid);
+void download_branch_status(DownloadManager *dm,SteamBranchView *out);
+int download_preview_branch(DownloadManager *dm,uint32_t appid,unsigned index);
+int download_set_branch(DownloadManager *dm,uint32_t appid,uint32_t token);
 int download_enqueue_update(DownloadManager *dm,uint32_t appid);
 int download_enqueue_verify(DownloadManager *dm,uint32_t appid);
 int download_enqueue_uninstall(DownloadManager *dm,uint32_t appid);

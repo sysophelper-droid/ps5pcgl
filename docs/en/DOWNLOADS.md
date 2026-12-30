@@ -159,15 +159,39 @@ and the hint “Sign in…” until the account is ready (then they start immedi
 first ready entry in queue order is started (`download_move_up` changes the order; a running job
 is not interrupted).
 
+### Steam version changes
+
+[Game version](STEAM_DEPOTS.md) saves up to 512 non-default choices by AppID in the
+private sidecar `steam-branches.bin` (CRC-32, atomic write). It also works before the game
+has a profile. Uninstall clears the choice. This leaves the game profile format unchanged.
+A job takes a copy of the branch when queued. Pause, retry and restart retain it.
+Queues containing a beta use version 2. Version 1 entries still mean `public`.
+
+The manager reads choices before starting its worker and retries a failed read. It sets aside
+a corrupt file as `steam-branches.bin.bad`. Each installed beta keeps its branch and the source
+of each shared manifest in `.ps5steam/branch.bin`. This lets the game launch from its
+matching cache even during startup. If the private choice is missing or disagrees with that
+copy, Game version shows `?`. Choose the beta again or explicitly switch to `public` to repair
+the preference. Automatic updates wait for that choice. Other games keep working.
+
+For an installed game the download worker first runs the update planner without applying changes.
+It may wait for a running transfer. The confirmation shows the estimated download when available.
+Back up saves first. An older build may fail to read newer saves. Confirming queues an ordinary
+update that reuses matching chunks. The new choice takes effect on success. Verification and
+repair use the installed manifest IDs, including when a lost manifest must be fetched again.
+Steam Families and DLC keep their usual access checks. Betas bypass the public `skipped.bin` list.
+The offline launch cache must match the selected version. Steam Online receives the branch and
+the emulator gets `branch_name` in `configs.app.ini`.
+
 ## 4. Job flow
 
 **Install / update** (phase in parentheses):
 1. (APPINFO) appinfo via CM; per-depot DLC ownership: first the license catalog
    (`network_owns_app`), then `steam_native_owns_depot`; depot gids from `depotfromapp`
-   from the appinfo of the owning application (≤ 4 queries). Empty entry name → name from appinfo.
+   from the appinfo of the owning application (up to 4 owners). Empty entry name → name from appinfo.
 2. (DEPOTS) `steam_depot_select` (Windows, game language — player's choice or console language — falling back to English,
    64-bit before 32-bit, only owned DLC, no lowviolence/optional/shared) and only depots
-   with a public gid. None → `DL_ERR_NO_DEPOTS`. A matching `INSTALLED` record → done without changes.
+   with a gid for the chosen version. No public depots → `DL_ERR_NO_DEPOTS`. No beta base → `DL_ERR_BRANCH`. A matching `INSTALLED` record → done without changes.
    **Depots without a license (Trine 2 on the console: a key refusal for one depot, EResult 15, aborted
    the whole installation):** a "base" depot = no DLC, not optional, no language, from the same application.
    (a) When the `depotids` lists of owned packages cover the game (they name some base depot),
@@ -399,11 +423,12 @@ The file `downloads.bin` in the state directory (by default `app_paths_private_r
 | Offset | Field |
 | --- | --- |
 | 0 | `"PS5DLQ1\0"` |
-| 8 / 12 / 16 / 20 | version (1) / header size (32) / entry size (128) / entry count (≤ 32) |
+| 8 / 12 / 16 / 20 | version (1 or 2) / header size (32) / entry size (128 or 193) / entry count (≤ 32) |
 | 24 / 28 | CRC-32 of entries / CRC-32 of bytes 0..27 |
 | entry +0 | appid (u32), op (u8), state (u8), error (u8), hint (u8) |
-| entry +8 / +12 / +16 / +24 | storage device (u32) / move destination (u32) / added UTC (u64) / cleanup flag (u8), 7 B of zeros |
+| entry +8 / +12 / +16 / +24 | storage device (u32) / move destination (u32) / added UTC (u64) / cleanup flag (u8), confirmed version change (u8), 6 B of zeros |
 | entry +32 | name (96 B UTF-8, NUL) |
+| entry +128 | version 2 only, Steam branch (65 B, NUL, empty for public) |
 
 No account data, keys, codes or paths. A corrupted file → empty queue, `persist_error =
 EBADMSG`, overwritten on the next save. A newer version → `ENOTSUP`, the file is never
@@ -499,7 +524,7 @@ Wave 1 modules emit their own codes (`depot.stage` 1–8 and 20, `install.*`, `s
 
 ## 12. Known gaps
 
-- No CDN token for 403, beta branches, `encryptedmanifests` or `FreeToDownload` (the containing
+- No CDN token for 403, password-protected branches, `encryptedmanifests` or `FreeToDownload` (the containing
   application is always `depotfromapp`).
 - The same chunk occurring multiple times in a depot is downloaded for each occurrence
   (an `install_store` limitation).

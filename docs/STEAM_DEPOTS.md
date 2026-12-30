@@ -89,10 +89,38 @@ dozwolone końcowe NUL, klucze bez wielkości liter, limit wartości 4 KiB, gł�
 | `common/name` | `name` | jak w katalogu (`steam_vdf_clean_name`); błędny UTF-8 → puste |
 | `config/installdir` | `install_dir` | jeden komponent: UTF-8 ścisły, `<>:"/\|?*` i sterujące → `_`, bez spacji/kropek na końcu, `.`/`..` → puste (folder gry i tak to `steam-<appid>`) |
 | `config/launch/<n>/{executable,arguments,workingdir,description,type}` + `config/{oslist,osarch,betakey}` | `launch[]` | wpis bez `executable` pomijany; za długie pola → wpis pomijany i `truncated=1` (nigdy nie obcinamy ścieżek/argumentów); `is_default` = brak `type` lub `default` |
-| `depots/<liczba>/…` | `depots[]` | `dlcappid`, `depotfromapp` (błędna liczba → depot pomijany, `truncated=1`), `sharedinstall`, `systemdefined`, `optional` (poziom depotu; razem z `config/optionaldlc` → `optional`), `config/{oslist,osarch,language,lowviolence,optionaldlc,realm}` (`realm` bez `steamglobal` na liście po przecinkach → `other_realm=1`; pusty = globalny), `manifests/public/{gid,size,download}` lub stary format `manifests/public "<gid>"`; zduplikowany numer depotu → `PROTOCOL`; język za długi → `"?"` (nigdy „wszystkie języki”) |
-| `depots/branches/public/buildid` | `public_build_id` | |
+| `depots/<liczba>/…` | `depots[]` | `dlcappid`, `depotfromapp` (błędna liczba → depot pomijany, `truncated=1`), `sharedinstall`, `systemdefined`, `optional` (poziom depotu; razem z `config/optionaldlc` → `optional`), `config/{oslist,osarch,language,lowviolence,optionaldlc,realm}` (`realm` bez `steamglobal` na liście po przecinkach → `other_realm=1`; pusty = globalny), `manifests/<branch>/{gid,size,download}` lub stary format `manifests/<branch> "<gid>"`; zduplikowany numer depotu → `PROTOCOL`; język za długi → `"?"` (nigdy „wszystkie języki”) |
+| `depots/branches/<branch>/buildid` | `build_id` | Wybrana wersja |
 | `ufs` (+`quota`, `maxnumfiles`, `savefiles/<n>/{root,path,pattern,recursive,platforms}`) | `cloud[]`, `has_cloud` | platforma `Windows`/`All` → `os_windows`, inna → `os_other`; brak = wszystkie; `rootoverrides` — w surowym tekście dla WP-G |
 | > 64 depotów / 16 opcji / 16 reguł | `truncated=1` | |
+
+### Wersje gier Steam
+
+W opcjach gry przed instalacją i po niej wybierz **Wersja gry**. Krzyżakiem wskaż wiersz,
+aby przeczytać opis. Krzyżykiem przejdź do potwierdzenia, kółkiem wróć bez zmian.
+Nazwy, opisy i daty (UTC z `timeupdated`) pochodzą ze Steam. Brakujące pola pozostają puste.
+Domyślna gałąź `public` jest pierwsza. Lista mieści 40 wersji łącznie z `public`.
+Nazwa może mieć 1–64 litery ASCII, cyfry, podkreślenia, myślniki lub kropki, z wykluczeniem
+`.` i każdego `..`. Po oczyszczeniu opis zajmuje do 256 bajtów UTF-8. Lista pomija wersje chronione
+hasłem i te z zaszyfrowaną zawartością podstawową. Po zastosowaniu filtrów planowanie uwzględnia
+`encryptedmanifests` tylko dla potrzebnych depotów. Aplikacja nie pyta o hasło ani nie żąda
+prywatnych wersji beta. Przy ponad 64 depotach odrzuca plan bety, aby nie pominąć plików
+na podstawie niepełnych danych.
+
+`steam_native_app_branch` korzysta z odpowiedzi PICS tego samego konta co `steam_native_app_info`.
+Podgląd, instalacja i sprawdzanie aktualizacji używają wybranej kompilacji i tych samych zasad.
+
+- Depot gry lub DLC bez manifestu na wybranej gałęzi nie należy do tej wersji. Zmiana wersji
+  usuwa jego pliki tak jak wyłączenie DLC, zachowując pliki potrzebne innym depotom.
+- Dla `depotfromapp` bez własnych manifestów wybieramy manifest z tej samej gałęzi aplikacji
+  udostępniającej depot. Gdy go brakuje, używamy jej manifestu `public`. Dla Steamworks Common
+  Redistributables (228980) wystarcza zawsze jedno zapytanie o `public`.
+- Rozmiary pochodzą z wybranego manifestu. Każde żądanie `GetManifestRequestCode`, także przy
+  odświeżaniu i naprawie, podaje gałąź, z której pochodzi GID. Dla `public` pomija pole 4.
+- Beta wymaga podstawowej zawartości gry dla Windows. Wycofana lub zablokowana gałąź, szyfrowanie
+  potrzebnego manifestu lub brak zawartości podstawowej zatrzymują plan z błędem `DL_ERR_BRANCH`.
+  Wybór obowiązuje, aż gracz sam wybierze inną wersję. Zobacz [Pobieranie](DOWNLOADS.md).
+- Zainstalowana gra z wycofaną wersją nadal startuje, na danych zapisanych przy ostatnim udanym starcie online.
 
 ## 4. Wybór depotów (`steam_depot_select`)
 
@@ -100,7 +128,7 @@ dozwolone końcowe NUL, klucze bez wielkości liter, limit wartości 4 KiB, gł�
    nie z innego regionu Steam (1.1.8, poz. 23b z research/PEERS_2026-11-16.md, pomysł z
    `RealmIsGlobal` Playdena: `config/realm` musi być pusty albo wymieniać `steamglobal` — depot `steamchina` to chińska
    kompilacja tych samych plików; zainstalowany obok globalnego nadpisał pliki Magicraft; `steam_depot_global_realm`),
-   nie `sharedinstall` (redystrybucje 228980 itp. dostarcza runtime), ma `gid` publiczny **lub**
+   bez `sharedinstall` poza bibliotekami Visual C++, ma manifest wybranej wersji **lub**
    `depotfromapp` (gid pobiera wtedy wywołujący z appinfo tamtej aplikacji), DLC tylko gdy
    `owned_dlc(ctx, dlcappid) > 0` (`NULL` = tylko gra bazowa).
 2. Język: depoty bez języka + depoty z wybranym językiem; gdy żaden kandydat nie ma wybranego języka — `english`.
