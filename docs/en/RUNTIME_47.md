@@ -215,7 +215,9 @@ Dashes mark outputs pending a new build or handoff. The `pw_child.elf` row gives
 | Ale & Tale Tavern | A new offline game works. After loading a save the largest block fell from 528 to 64 MiB and the old guard closed the game. This is the reason for patch 0184 |
 | 18+ (OpenGL), Asterix & Obelix XXL (OpenGL), Death Squared (DXVK) | Work with default settings |
 
-**Still to check:** a DEATHLOOP change to another level (the log showed no full reload), loading a save in Ale & Tale Tavern with the 0184 guard, the 0185 masking in a log, Top Spin 4 (nine `TS4 view` records) and Metal Gear Solid V with its original signed library. Fixes 0183 and 1323 are not confirmed on those games yet. For comparisons use `PW_DEATHLOOP_CS=0` (no shared pool) and, separately, `PW_DEATHLOOP_HEAP=0` (the old allocator), each as the only manual profile row.
+**Results with 0184–0186, app 1.6.0.** In Ale & Tale Tavern two saves were loaded. The lowest reading was 470 MiB of usable memory. A moment later the largest block was 48 MiB with 818 MiB usable, and the game went on. The guard only warned. A measurement took up to 0.4 ms. No warnings in Plague Inc: Evolved and the other trials.
+
+**Still to check:** a DEATHLOOP change to another level (the log showed no full reload), the 0185 masking in a log, Top Spin 4 (nine `TS4 view` records) and Metal Gear Solid V with its original signed library. Fixes 0183 and 1323 are not confirmed on those games yet. For comparisons use `PW_DEATHLOOP_CS=0` (no shared pool) and, separately, `PW_DEATHLOOP_HEAP=0` (the old allocator), each as the only manual profile row.
 
 For a private install, restore app 1.5.1 with its matching .46 host and pins. For standalone rollback, the capability set is unchanged. With the app closed and the old package available, review the dry run first.
 
