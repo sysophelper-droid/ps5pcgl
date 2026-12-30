@@ -92,6 +92,7 @@ class TopSpin(unittest.TestCase):
                 *fork_patches(182)])
         env = dict(OFFLINE, GIT_CEILING_DIRECTORIES=str(cls.work))
         subprocess.run(['git', 'apply', '--whitespace=error', next(PATCHES.glob('0183-*'))], cwd=fork, env=env, check=True)
+        subprocess.run(['git', 'apply', '--whitespace=error', next(PATCHES.glob('0184-*'))], cwd=fork, env=env, check=True)
         series = sorted((fork / 'wine/patches').glob('*.patch'))
         if (hashlib.sha256(b''.join(p.read_bytes() for p in series[:-2])).hexdigest() !=
                 LOCK['wine_ps5']['wine_series']['previous'][PREVIOUS]['sha256'] or [p.name[:4] for p in series[-2:]] != ['1321', '1322']):

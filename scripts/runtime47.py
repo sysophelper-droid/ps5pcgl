@@ -3,7 +3,8 @@
 """Prepare .47 once, then record verified outputs before runtime_build.py pin.
 
 prepare --driver-only accepts reviewed edits to RADV 0026 and heap 0001 only.
-Both record modes check the complete Wine, DXVK and private component builds.
+record --title-only requires already pinned .47 components and template.
+All record modes check the complete Wine, DXVK and private component builds.
 """
 import argparse
 import copy
@@ -23,6 +24,7 @@ OLD_LOCK = '7cd3ae6e993348a27838dbc840b21b060267c83e684d730c6ff118e48815503d'
 SERIES = 'f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97'
 MODULES = ('x86_64-unix/ntdll.prx', 'x86_64-unix/ntdll.prx.elf', 'x86_64-unix/wineserver.prx')
 CORE, DRIVER = 'd3d12core.dll', 'libvulkan-deathloop.prx'
+GUARD = '0184-title-guard-usable-direct-memory.patch'
 DXVK = 'dxvk/0008-deathloop-dxgi-samples.patch'
 VKD3D = 'deathloop/vkd3d-0008-trim-idle-scratch.patch'
 RADV = 'deathloop/radv-0026-physical-and-sparse-accounting.patch'
@@ -129,7 +131,7 @@ def inputs_digest(doc):
     return digest(data)
 
 
-SETTLED = 'edaf602a35479195e470dc7ae2b686c8f61ab07645aeeb99e3f03465329c1441'
+SETTLED = 'c4680507f9284f3c63d15f38c5f16a77284856b0203e3d2f7ae0ec1ed8bbf931'
 
 
 def check_inputs(doc):
@@ -137,7 +139,7 @@ def check_inputs(doc):
         raise ValueError('expected the reviewed .47 inputs and .46 history')
     errors = rr.problems(doc, build.PATCH_DIR, build.rm.CAPABILITIES, pinned=False)
     if errors or rr.new_patches(doc, build.PATCH_DIR):
-        raise ValueError(f'expected fork through 0183: {errors}')
+        raise ValueError(f'expected fork through 0184: {errors}')
     for entry in doc['wine_ps5']['upstream_patches']:
         if output(build.UPSTREAM_PATCH_DIR / entry['file']) != entry['sha256']:
             raise ValueError('changed upstream patch: ' + entry['file'])
@@ -177,9 +179,15 @@ def verify_wine(doc, folder):
     wine = doc['wine_ps5']
     provenance = (folder / 'PROVENANCE.txt').read_text().splitlines()
     patches = wine['upstream_patches'] + doc['fork']['patches']
-    if [line for line in provenance if line.startswith('  ') and '.patch ' in line] != [
-            f"  {p['file']} {p['sha256']}" for p in patches]:
-        raise ValueError('wrong Wine provenance, rebuild through 0183')
+    expected = [f"  {p['file']} {p['sha256']}" for p in patches]
+    actual = [line for line in provenance if line.startswith('  ') and '.patch ' in line]
+    # 0184 touches only the native title. Accept the exact 0183 receipt
+    # only for reuse of already pinned binaries, including after repacking.
+    # Never edit PROVENANCE.txt or accept an earlier Wine/driver revision.
+    reuse = (patches[-1]['file'] == GUARD and actual == expected[:-1]
+             and all(wine['modules_sha256'][name] for name in wine['ship']))
+    if actual != expected and not reuse:
+        raise ValueError('wrong Wine provenance, rebuild through 0184')
     if (folder / 'checks.txt').read_text().splitlines()[:2] != [
             'variant: patched', f'series: 322 patches, sha256 {SERIES}']:
         raise ValueError('wrong Wine series, expected 1322')
@@ -244,12 +252,18 @@ def verify_pair(doc, folder):
         kit['files'][name]['sha256'] = value
 
 
-def record(doc, wine_dir, source, driver_only=False):
+def record(doc, wine_dir, source, driver_only=False, *, title_only=False):
     check_inputs(doc)
     dx, kit = (doc['components'][k] for k in ('dxvk', 'deathloop'))
-    if driver_only and not all([kit['files'][CORE]['sha256'], *dx['dlls'].values(),
-                                *doc['wine_ps5']['modules_sha256'].values()]):
+    if (driver_only or title_only) and not all([kit['files'][CORE]['sha256'], *dx['dlls'].values(),
+                                                *doc['wine_ps5']['modules_sha256'].values()]):
         raise ValueError('record a full .47 build first')
+    if title_only:
+        template = doc['build']['template']['zip_sha256']
+        if not (kit['files'][DRIVER]['sha256'] and doc['fork']['child_loader_sha256'] and template):
+            raise ValueError('title-only needs the pinned .47 driver, child and template')
+        if output(build.OUT / 'template-build' / build.rm.template_zip_name(NEW)) != template:
+            raise ValueError('template changed since the full .47 build')
     verify_wine(doc, wine_dir)
     verify_dxvk(dx, source / dx['from'])
     verify_pair(doc, source / kit['from'])
@@ -259,14 +273,18 @@ def record(doc, wine_dir, source, driver_only=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('step', choices=('prepare', 'record'))
-    parser.add_argument('--driver-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--driver-only', action='store_true')
+    mode.add_argument('--title-only', action='store_true')
     args = parser.parse_args()
+    if args.title_only and args.step != 'record':
+        parser.error('--title-only is a reuse check for record')
     try:
         doc, before, ascii_only = rr.load(build.PW_LOCK)
         if args.step == 'prepare':
             doc = prepare(doc, args.driver_only)
         else:
-            record(doc, build.OUT / 'wine-ps5/patched', pe.OUT, args.driver_only)
+            record(doc, build.OUT / 'wine-ps5/patched', pe.OUT, args.driver_only, title_only=args.title_only)
         after = rr.dumps(doc, ascii_only)
         if before != after:
             rr.write_atomic(build.PW_LOCK, after)

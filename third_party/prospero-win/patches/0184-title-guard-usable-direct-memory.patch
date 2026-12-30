@@ -1,0 +1,474 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 30 Dec 2026 02:10:00 +0100
+Subject: [PATCH] title: guard usable direct memory and contiguous headroom
+
+Count whole aligned pieces only with an affirmative RADV meter and a
+complete bounded walk. Keep the largest block for unsplittable grants.
+Only shorten the hold and exit grace at or below the usable stop,
+on a rapid fall or after three seconds of critical readings.
+Keep 0158's BeamNG policy, including partial results and placement.
+PW_GUARD_PIECES=0 restores ordinary titles' largest-only decisions.
+LGPL-2.1-or-later as prospero-win.
+---
+diff --git a/native/pw_guard_direct.h b/native/pw_guard_direct.h
+new file mode 100644
+index 0000000..ec6dd19
+--- /dev/null
++++ b/native/pw_guard_direct.h
+@@ -0,0 +1,78 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_GUARD_DIRECT_H
++#define PW_GUARD_DIRECT_H
++
++#include "../wine/ps5/pw_direct_ranges.h"
++#include "../src/pw_memory_guard.h"
++
++enum { PW_POOL_UNREAD = 4, PW_POOL_NO_PIECES, PW_POOL_DISABLED };
++
++/* 0184, ordinary titles only. Seed the search with the guard's page query.
++ * Keep using page alignment: the kernel may report an unaligned length
++ * with a 2 MiB aligned start. This avoids the second probe per hole and
++ * the partial results allowed by 0158. Ignore subtrees too small to hold
++ * one piece. Confirm the original largest range again before using ANY
++ * of the pieces. Like 0158 this is a sample, not a reservation. */
++static inline PwDirectPool pw_guard_walk(PwDirectQuery query, int64_t total, int64_t root, size_t largest,
++                                         uint64_t (*clock_ns)(void))
++{
++    PwDirectPool p = { .largest = largest };
++    PwFreeRange todo[64], span = {0, total};
++    unsigned pending = 0;
++    int64_t at = root;
++    size_t bytes = largest;
++    const uint64_t start = clock_ns ? clock_ns() : 0;
++    if (!start || !query || total <= 0 || total % PW_POOL_PAGE) {
++        p.status = PW_POOL_ERROR;
++        return p;
++    }
++    for (;;) {
++        if (at < span.lo || at >= span.hi || at % PW_POOL_PAGE || bytes % PW_POOL_PAGE ||
++            bytes > (uint64_t)(span.hi - at) || bytes > largest) {
++            p.status = PW_POOL_MOVED;
++            return p;
++        }
++        if (bytes >= PW_POOL_PIECE) {
++            const size_t skip = (PW_POOL_PIECE - at % PW_POOL_PIECE) % PW_POOL_PIECE;
++            const size_t whole = (bytes - skip) / PW_POOL_PIECE;
++            if (whole) {
++                /* RADV_PS5_MAX_CHUNKS per buffer. Never use a partial sum. */
++                if (++p.holes > 256) { p.status = PW_POOL_BUDGET; return p; }
++                p.pieces += whole * PW_POOL_PIECE;
++            }
++            PwFreeRange a = {span.lo, at}, b = {at + (int64_t)bytes, span.hi};
++            /* Shorter half next, so the stack grows at most logarithmically. */
++            if (a.hi - a.lo > b.hi - b.lo) { PwFreeRange swap = b; b = a; a = swap; }
++            if (pending > 62) { p.status = PW_POOL_BUDGET; return p; }
++            if (b.hi - b.lo >= PW_POOL_PIECE) todo[pending++] = b;
++            if (a.hi - a.lo >= PW_POOL_PIECE) todo[pending++] = a;
++        }
++        if (p.calls >= PW_POOL_CALLS || clock_ns() - start >= PW_POOL_NS) {
++            p.status = PW_POOL_BUDGET;
++            return p;
++        }
++        const int check = !pending;
++        span = check ? (PwFreeRange){0, total} : todo[--pending];
++        at = span.lo;
++        bytes = 0;
++        ++p.calls;
++        int rc = query(span.lo, span.hi, PW_POOL_PAGE, &at, &bytes);
++        if (!check && (uint32_t)rc == 0x8002000cu) { at = span.lo; bytes = 0; }
++        else if (rc) { p.status = PW_POOL_ERROR; return p; }
++        if (check) {
++            if (at != root || bytes != largest) p.status = PW_POOL_MOVED;
++            else if (clock_ns() - start >= PW_POOL_NS) p.status = PW_POOL_BUDGET;
++            return p;
++        }
++    }
++}
++
++/* Once the largest alone clears both profile marks and hysteresis, a
++ * walk cannot change the level. Start early enough to observe a fall. */
++static inline int pw_guard_needs_walk(const PwGuardMarks *m, uint32_t largest)
++{
++    return largest != PW_GUARD_UNKNOWN && (m->direct_warn || m->direct_stop) &&
++           (largest <= 1024 || largest <= m->direct_warn + PW_GUARD_HYSTERESIS_MIB || largest <= m->direct_stop);
++}
++
++#endif
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index aaae3b3..6a4dc9d 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -38,7 +38,7 @@
+ #include "pw_children.h"
+ #include "pw_children_ps5.h"
+ #include "pw_children_run.h"
+-#include "../wine/ps5/pw_direct_ranges.h"
++#include "pw_guard_direct.h"
+ #include "pw_cef_budget.h"
+ #include "pw_cef_frames.h"
+ #include "pw_children_helper.h"
+@@ -1710,7 +1710,8 @@ static void children_stop(const char *reason)
+ /* ---- the memory and frame guard (PS5 PC Game Launcher 0.2.0-ps5steam.19, memory_guard) ----------------
+  * About once a second the title reads the game's memory (src/pw_memory_guard.h) and whether frames still come.
+  * A warning shows the console's notification once; a stop mark held for stop_after_s, or no frame for
+- * no_frame_s, asks the game to close as Options+Create does and says why in the session-state file
++ * no_frame_s, requests a close. Verified direct exhaustion can shorten both the hold and exit grace
++ * (0184). The reason is recorded in the session-state file
+  * (native/pw_session_state.h) at the profile's [guard] state, which the caller reads afterwards. The frame
+  * watch counts a swapchain's flips; a GDI game, whose still screen sends no frames, is watched only until its
+  * first frame. The log carries codes and amounts only. */
+@@ -1719,6 +1720,8 @@ static PwGuard guard;
+ static int cef_leaving;
+ static PwCefWatch cef_watch;
+ static int guard_on, guard_state_failed;
++static int guard_pieces = 1;
++static unsigned (*guard_wine)(uint64_t *, unsigned);
+ static PwGuardModel guard_model = PW_GUARD_MODEL_PS5;
+ static const PwGameGuard *guard_profile;
+ static uint64_t guard_started_ns, guard_frames, guard_samples;
+@@ -1803,19 +1806,41 @@ static long long direct_kib(uint64_t bytes)
+     return bytes == UINT64_MAX ? -1 : (long long)(bytes >> 10);
+ }
+ 
++/* One line per warning, close or ordinary 30-s sample. Shares are
++ * independent meters. BOs and heap are subsets, never extra headroom. */
++static int guard_report(PwGuardVerdict verdict)
++{
++    return verdict != PW_GUARD_FINE || guard_samples % 30 == 1;
++}
++
++static void guard_pool_log(PwGuardVerdict verdict, uint32_t usable, uint32_t largest, const PwDirectPool *p,
++                           uint64_t us, uint64_t wine, uint64_t prx)
++{
++    PS5LOG_LOG("PW_WINE64 guard pool usable_mib=%d largest_mib=%d ranges=%d wine_kib=%lld prx_kib=%lld "
++               "calls=%u us=%llu status=%u urgent=%d verdict=%d",
++               usable == PW_GUARD_UNKNOWN ? -1 : (int)usable, largest == PW_GUARD_UNKNOWN ? -1 : (int)largest,
++               p->status == PW_POOL_OK ? (int)p->holes : -1, direct_kib(wine), direct_kib(prx),
++               p->calls, (unsigned long long)us, p->status, guard.urgent, (int)verdict);
++}
++
+ /* No allocator calls, new module loads or waiting for the children. The
+  * pool line keeps the largest block; the guard may decide on more (PW_CEF pieces, 0158).
+  * Samples share an id; no mixing component peaks or counting BOs twice. */
+ static void beam_direct_sample(const VulkanFrames *vf, int64_t total, const PwGuardSample *s,
+-                               uint32_t largest_mib, PwGuardVerdict verdict)
++                               uint32_t largest_mib, PwGuardVerdict verdict, const PwDirectPool *pieces,
++                               uint64_t pieces_us)
+ {
+     if (verdict == PW_GUARD_FINE && largest_mib > 1024 && guard_samples % 5 != 1) return;
+     const unsigned long long id = guard_samples;
+     uint64_t v[7] = {0}, w[45] = {0};
+     PwCefDirect cef = {0};
+     int gpu = vf->direct && vf->direct(v, 7, largest_mib <= 2048) == 7;
++    /* Preserve 0148's placement changes even on ticks with no logging. */
++    if (!guard_report(verdict)) return;
+     unsigned nw = children_start && children_start->memory_stats ? children_start->memory_stats(w, 45) : 0;
+     int wine = nw >= 24;
++    guard_pool_log(verdict, s->direct_free_mib, largest_mib, pieces, pieces_us,
++                   wine ? w[21] : UINT64_MAX, gpu ? v[0] : UINT64_MAX);
+     int helpers = pw_children_run_direct(&cef);
+     uint64_t reserve = pw_children_ps5_reserve_bytes();
+     const uint64_t before = now_ns();
+@@ -1876,22 +1901,42 @@ static void beam_pieces(const char *when)
+                (unsigned long long)v[13], (unsigned long long)v[3], (unsigned long long)(v[8] >> 10), when);
+ }
+ 
+-/* No range walk on the frame loop. Reuse the guard sample and try-read
+- * existing meters. PRX includes owned BOs and pending retirements. */
+ static int deathloop_samples;
+-static unsigned (*deathloop_wine)(uint64_t *, unsigned);
+ 
+-static void deathloop_memory(const VulkanFrames *vf, uint32_t largest_mib)
++/* A driver may export the old seven counters. Only the eighth opts
++ * into 0158. The third argument also changes RADV allocation policy:
++ * always zero outside BeamNG, including on diagnostic-only samples. */
++static uint32_t guard_measure(const VulkanFrames *vf, int64_t total, int64_t at, size_t largest,
++                              uint32_t largest_mib, PwDirectPool *walk, uint64_t *us)
++{
++    uint64_t v[8] = {0};
++    if (!guard_pieces) walk->status = PW_POOL_DISABLED;
++    else if (!vf->direct || vf->direct(v, 8, 0) != 8 || v[7] != 1) walk->status = PW_POOL_NO_PIECES;
++    else if (largest_mib != PW_GUARD_UNKNOWN) {
++        const uint64_t before = now_ns();
++        *walk = pw_guard_walk(guard_direct, total, at, largest, now_ns);
++        *us = (now_ns() - before) / 1000;
++        if (walk->status == PW_POOL_OK && walk->pieces > largest)
++            return (uint32_t)(walk->pieces >> 20);
++    }
++    return largest_mib;
++}
++
++static void guard_memory(const VulkanFrames *vf, PwGuardVerdict verdict, uint32_t usable, uint32_t largest_mib,
++                         const PwDirectPool *walk, uint64_t us)
+ {
+-    if (!deathloop_samples || (largest_mib > 512 && guard_samples % 5 != 1)) return;
+     uint64_t v[14] = {0}, w[28] = {0};
+-    const int gpu = vf->direct && vf->direct(v, 14, 0) == 14;
+-    const int wine = deathloop_wine && deathloop_wine(w, 28) == 28;
++    const unsigned gpu = vf->direct ? vf->direct(v, 14, 0) : 0;
++    const unsigned wine = guard_wine ? guard_wine(w, 28) : 0;
++    guard_pool_log(verdict, usable, largest_mib, walk, us,
++                   wine >= 24 ? w[21] : UINT64_MAX, gpu >= 7 ? v[0] : UINT64_MAX);
++    if (!deathloop_samples) return;
+     PS5LOG_LOG("PW_DL pool largest_mib=%d wine_kib=%lld vm_kib=%lld heap_kib=%lld prx_kib=%lld bo_kib=%lld "
+                "split_fail=%lld reason=%lld",
+-               largest_mib == PW_GUARD_UNKNOWN ? -1 : (int)largest_mib, wine ? direct_kib(w[21]) : -1ll,
+-               wine ? direct_kib(w[0]) : -1ll, wine ? direct_kib(w[27]) : -1ll, gpu ? direct_kib(v[0]) : -1ll,
+-               gpu ? direct_kib(v[2]) : -1ll, gpu ? (long long)v[11] : -1ll, gpu ? (long long)v[12] : -1ll);
++               largest_mib == PW_GUARD_UNKNOWN ? -1 : (int)largest_mib, wine >= 24 ? direct_kib(w[21]) : -1ll,
++               wine >= 8 ? direct_kib(w[0]) : -1ll, wine >= 28 ? direct_kib(w[27]) : -1ll,
++               gpu >= 7 ? direct_kib(v[0]) : -1ll, gpu >= 7 ? direct_kib(v[2]) : -1ll,
++               gpu == 14 ? (long long)v[11] : -1ll, gpu == 14 ? (long long)v[12] : -1ll);
+ }
+ 
+ /* One sample, at most once a second: frames is the frame watch's count. */
+@@ -1947,7 +1992,9 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+         PS5LOG_LOG("PW_CEF reserve before_mib=%u after_mib=%u", before, sample.direct_free_mib);
+     }
+     const uint32_t largest_mib = sample.direct_free_mib;
+-    deathloop_memory(vf, largest_mib);
++    PwDirectPool walk = { .status = PW_POOL_UNREAD };
++    uint64_t walk_us = 0;
++    uint32_t contiguous = PW_GUARD_UNKNOWN;
+     /* 0158: the driver fills a large buffer with 2 MiB pieces, so they are free memory too. The console's own pressure
+      * is still watched: the marks do not change, and a driver without that keeps the largest block. */
+     if (cef_budget > 0 && !guard_close_pending && largest_mib <= 1024 && vf->direct) {
+@@ -1955,16 +2002,20 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+         uint64_t v[8] = { 0 };
+         radv_direct = vf->direct;
+         if (vf->direct(v, 8, 1) == 8 && v[7]) {
+-            PwDirectPool walk;
++            const uint64_t before = now_ns();
+             sample.direct_free_mib = (uint32_t)(pw_direct_usable(guard_direct, total, (uint64_t)largest_mib << 20,
+                                                                  now_ns, &walk) >> 20);
++            walk_us = (now_ns() - before) / 1000;
+             if (shown == PW_GUARD_UNKNOWN || sample.direct_free_mib / 64 != shown / 64) {
+                 shown = sample.direct_free_mib;
+                 PS5LOG_LOG("PW_CEF pieces usable_mib=%u largest_mib=%u ranges=%u calls=%u status=%u shifted=%u", shown,
+                            largest_mib, walk.holes, walk.calls, walk.status, walk.shifted);
+             }
+             beam_pieces("sample");
+-        }
++        } else walk.status = PW_POOL_NO_PIECES;
++    } else if (!cef_budget && !guard_close_pending && pw_guard_needs_walk(&guard.marks, largest_mib)) {
++        sample.direct_free_mib = guard_measure(vf, total, at, largest, largest_mib, &walk, &walk_us);
++        if (walk.status == PW_POOL_OK) contiguous = largest_mib;
+     }
+     sample.flexible_free_mib = sceKernelAvailableFlexibleMemorySize(&flexible) == 0 ? (uint32_t)(flexible >> 20) :
+                                PW_GUARD_UNKNOWN;
+@@ -1976,8 +2027,17 @@ static void guard_tick(uint64_t now, uint64_t frames, const VulkanFrames *vf)
+                    sample.direct_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.direct_free_mib,
+                    sample.flexible_free_mib == PW_GUARD_UNKNOWN ? -1 : (int)sample.flexible_free_mib,
+                    (unsigned long long)frames, (unsigned long long)(sample.now_ms - guard.frame_at_ms));
+-    PwGuardVerdict verdict = pw_guard_sample(&guard, &sample, &reason);
+-    if (cef_budget > 0 && !guard_close_pending) beam_direct_sample(vf, total, &sample, largest_mib, verdict);
++    PwGuardVerdict verdict = pw_guard_sample_ranges(&guard, &sample, contiguous, &reason);
++    if (cef_budget > 0 && !guard_close_pending)
++        beam_direct_sample(vf, total, &sample, largest_mib, verdict, &walk, walk_us);
++    else if (!cef_budget && !guard_close_pending && guard_report(verdict)) {
++        /* Above the pressure band only take a diagnostic walk on a report.
++         * Never feed these sparse samples into the falling-rate test. */
++        uint32_t usable = sample.direct_free_mib;
++        if (walk.status == PW_POOL_UNREAD && largest_mib != PW_GUARD_UNKNOWN)
++            usable = guard_measure(vf, total, at, largest, largest_mib, &walk, &walk_us);
++        guard_memory(vf, verdict, usable, largest_mib, &walk, walk_us);
++    }
+     switch (verdict) {
+     case PW_GUARD_WARN: {
+         const int rc = title_notify(guard_profile && guard_profile->warn_text[0] ? guard_profile->warn_text :
+@@ -2388,6 +2448,14 @@ static void install_early_fault_report(PwWineStart *start)
+ 
+ static int set_env(const char *name, const char *value)
+ {
++    /* Consume the title-only switch in its existing slot. Alan Wake 2
++     * already uses five rows. Its explicit combined rollback restores
++     * the displaced helper default. A separate PW_CHILDREN always wins. */
++    if (!strcmp(name, "PW_GUARD_PIECES")) {
++        const int children = !strcmp(value, "0+children");
++        guard_pieces = !children && strcmp(value, "0") != 0;
++        return children ? setenv(PW_CHILDREN_ENV, "1", 0) : 0;
++    }
+     return setenv(name, value, 1);
+ }
+ 
+@@ -3309,13 +3377,14 @@ int main(int argc, char **argv)
+         }
+         status = pw_wine_start_environment(&start, &config, &ops);
+         PS5LOG_LOG("PW_WINE64 environment status=%d", status);
++        if (status == PW_OK && !cef_budget)
++            guard_wine = (unsigned (*)(uint64_t *, unsigned))
++                (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_try_memory_stats");
+         if (status == PW_OK && deathloop_defaults) {
+             /* The native driver cannot check a Windows basename. */
+             if (setenv("PS5PCGL_DL_PROBE", "1", 1))
+                 PS5LOG_LOG("PW_DL probe_error=1");
+             deathloop_samples = 1;
+-            deathloop_wine = (unsigned (*)(uint64_t *, unsigned))
+-                (uintptr_t)pw_prx_lookup(start.descriptor, "__wine_ps5_try_memory_stats");
+             PS5LOG_LOG("PW_DEATHLOOP defaults dxvk_config=%d load=%d memory=%d", !has_dxvk_config, !has_load, dl_memory);
+         }
+         if (status == PW_OK && getenv("PW_SYSCALL_STATS") && !strcmp(getenv("PW_SYSCALL_STATS"), "1")) {
+@@ -4391,7 +4460,9 @@ int main(int argc, char **argv)
+                        hold_to_close ? "stall-options" : guard_close_pending ? "guard" : overlay_exit ? "overlay" : "deadline");
+             if (overlay_on && set_menu) set_menu(NULL);   /* the menu goes with the game */
+         }
+-        if (close_requested && now - close_requested >= (uint64_t)PW_WINE64_CLOSE_WAIT_S * 1000000000u) {
++        /* Five seconds can consume another GiB on a steep fall. */
++        const uint64_t close_wait_ms = guard.urgent ? PW_GUARD_URGENT_MS : PW_WINE64_CLOSE_WAIT_S * 1000u;
++        if (close_requested && now - close_requested >= close_wait_ms * 1000000u) {
+             PS5LOG_LOG("PW_WINE64 close timeout: leaving the game");
+             leave_game("close-timeout");
+             break;
+diff --git a/src/pw_memory_guard.c b/src/pw_memory_guard.c
+index b9ba7fc..9973531 100644
+--- a/src/pw_memory_guard.c
++++ b/src/pw_memory_guard.c
+@@ -21,7 +21,7 @@ void pw_guard_init(PwGuard *guard, const PwGuardMarks *marks)
+     if (!guard) return;
+     memset(guard, 0, sizeof(*guard));
+     if (marks) guard->marks = *marks;
+-    guard->direct_free_min = guard->flexible_free_min = PW_GUARD_UNKNOWN;
++    guard->previous_usable = guard->direct_free_min = guard->flexible_free_min = PW_GUARD_UNKNOWN;
+ }
+ 
+ const char *pw_guard_reason_name(PwGuardReason reason)
+@@ -59,6 +59,33 @@ static int level_free(uint32_t value, uint32_t warn, uint32_t stop, uint32_t hys
+ }
+ 
+ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGuardReason *reason)
++{
++    return pw_guard_sample_ranges(guard, sample, PW_GUARD_UNKNOWN, reason);
++}
++
++/* A steep load can recover. Only shorten the hold and exit grace at
++ * the usable stop itself. A missing walk or a long gap breaks both tests. */
++static int direct_urgent(PwGuard *g, uint32_t usable, uint64_t elapsed)
++{
++    const uint32_t last = g->previous_usable, stop = g->marks.direct_stop;
++    const uint32_t critical = stop < PW_GUARD_CRITICAL ? stop : PW_GUARD_CRITICAL;
++    const int consecutive = usable != PW_GUARD_UNKNOWN && last != PW_GUARD_UNKNOWN && elapsed && elapsed <= 2000;
++    const uint32_t drop = consecutive && last > usable ? last - usable : 0;
++    /* Bursty loads can alternate 100 and 310 MiB per tick. Measure
++     * the two-interval rate, requiring a material drop in both. */
++    const int rapid = drop >= PW_GUARD_HYSTERESIS_MIB && g->drop_mib >= PW_GUARD_HYSTERESIS_MIB &&
++                      ((uint64_t)drop + g->drop_mib) * 1000 >= PW_GUARD_RATE * (elapsed + g->drop_ms);
++    /* Count only intervals with both endpoints in the critical band. */
++    g->critical_ms = stop && consecutive && last <= critical && usable <= critical ?
++                     g->critical_ms + (uint32_t)elapsed : 0;
++    g->previous_usable = usable;
++    g->drop_mib = drop;
++    g->drop_ms = drop ? (uint32_t)elapsed : 0;
++    return stop && usable <= stop && (rapid || g->critical_ms >= PW_GUARD_CRITICAL_MS);
++}
++
++PwGuardVerdict pw_guard_sample_ranges(PwGuard *guard, const PwGuardSample *sample, uint32_t largest_mib,
++                                      PwGuardReason *reason)
+ {
+     PwGuardReason unused, stop = PW_GUARD_REASON_NONE, warn = PW_GUARD_REASON_NONE;
+     const PwGuardMarks *m;
+@@ -86,6 +113,7 @@ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGu
+         guard->stopping = 0;
+         guard->clearing = 0;
+     }
++    const uint64_t elapsed = now - guard->last_ms;
+     guard->last_ms = now;
+     if (sample->frames != guard->last_frames) {
+         if (now - guard->frame_at_ms > guard->longest_frame_gap_ms) guard->longest_frame_gap_ms = now - guard->frame_at_ms;
+@@ -96,6 +124,22 @@ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGu
+ 
+     levels[0] = level_used(sample->resident_mib, m->resident_warn, m->resident_stop, PW_GUARD_HYSTERESIS_MIB);
+     levels[1] = level_free(sample->direct_free_mib, m->direct_warn, m->direct_stop, PW_GUARD_HYSTERESIS_MIB);
++    if (largest_mib != PW_GUARD_UNKNOWN) {
++        /* Only RADV can combine pieces. Wine and unsplittable driver
++         * requests keep their own floor, including warning hysteresis. */
++        const int contiguous = level_free(largest_mib,
++            m->direct_warn < PW_GUARD_RANGE_WARN ? m->direct_warn : PW_GUARD_RANGE_WARN,
++            m->direct_stop < PW_GUARD_RANGE_STOP ? m->direct_stop : PW_GUARD_RANGE_STOP,
++            PW_GUARD_HYSTERESIS_MIB);
++        if (contiguous > levels[1]) levels[1] = contiguous;
++    }
++    guard->urgent = direct_urgent(guard, largest_mib == PW_GUARD_UNKNOWN ? PW_GUARD_UNKNOWN : sample->direct_free_mib,
++                                  elapsed);
++    if (guard->urgent) {
++        guard->closed = 1;
++        guard->closed_reason = *reason = PW_GUARD_REASON_DIRECT;
++        return PW_GUARD_CLOSE;
++    }
+     levels[2] = level_free(sample->flexible_free_mib, m->flexible_warn, m->flexible_stop,
+                            PW_GUARD_FLEXIBLE_HYSTERESIS_MIB);
+     for (int i = 0; i < 3; i++) {
+@@ -111,9 +155,15 @@ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGu
+         if (levels[i] == 2 && stop == PW_GUARD_REASON_NONE) stop = pool;
+         if (levels[i] >= 1 && !(guard->warned & (1u << pool)) && warn == PW_GUARD_REASON_NONE) warn = pool;
+     }
++    /* .46 times one reason at a time, direct before flexible. If pieces
++     * lift a direct stop, do not join flexible holds across a change of
++     * the reason that .46 would have timed. */
++    const int flexible_masked = stop == PW_GUARD_REASON_FLEXIBLE && largest_mib != PW_GUARD_UNKNOWN &&
++                                m->direct_stop && largest_mib <= m->direct_stop;
+     if (stop == PW_GUARD_REASON_NONE) guard->stopping = 0;
+-    else if (!guard->stopping || guard->stop_reason != stop) {
++    else if (!guard->stopping || guard->stop_reason != stop || guard->flexible_masked != flexible_masked) {
+         guard->stopping = 1;
++        guard->flexible_masked = flexible_masked;
+         guard->stop_since_ms = now;
+         guard->stop_reason = stop;
+     }
+diff --git a/src/pw_memory_guard.h b/src/pw_memory_guard.h
+index df26f33..9e59b87 100644
+--- a/src/pw_memory_guard.h
++++ b/src/pw_memory_guard.h
+@@ -8,15 +8,17 @@
+  *
+  *   - three pools: the title's resident flexible memory (the console counts it
+  *     as system memory: sceKernelGetResidentFmemCount), the direct memory
+- *     still free (the largest free block) and the flexible memory still free
++ *     still free (largest block, or usable with a separate contiguous floor)
++ *     and the flexible memory still free
+  *     (sceKernelAvailableFlexibleMemorySize). A pool reading
+  *     PW_GUARD_UNKNOWN decides nothing;
+  *   - a warning when a pool reaches its warning mark, said once until the
+  *     pool has been back past the mark by its hysteresis for
+  *     PW_GUARD_REARM_MS without a break (a game loading a map crosses the
+  *     mark several times within seconds: one warning, not five);
+- *   - a close when a pool stays at its stop mark for stop_after_ms, or when no
+- *     frame came for no_frame_ms; said once, the guard then stays quiet.
++ *   - close at a sustained stop mark or after no_frame_ms without a
++ *     frame. A complete ordinary-title walk can also trigger an urgent
++ *     direct stop (0184). Said once, the guard then stays quiet.
+  *
+  * Time comes from the samples. A gap of more than PW_GUARD_GAP_MS between two
+  * samples is a suspension (rest mode, the title in the background): the frame
+@@ -44,6 +46,12 @@ enum {
+     PW_GUARD_PRO_DIRECT_MIB = 12288,        /* more direct memory than this: a PS5 Pro */
+     PW_GUARD_HYSTERESIS_MIB = 64,           /* resident and direct: back past the warning by this */
+     PW_GUARD_FLEXIBLE_HYSTERESIS_MIB = 8,   /* flexible: the same */
++    PW_GUARD_RANGE_WARN = 256,              /* Unix heap headroom */
++    PW_GUARD_RANGE_STOP = 32,               /* twice Wine's 16 MiB small-section limit */
++    PW_GUARD_CRITICAL = 64,                 /* usable MiB, capped by direct_stop */
++    PW_GUARD_CRITICAL_MS = 3000,            /* consecutive complete measurements */
++    PW_GUARD_RATE = 160,                    /* MiB/s */
++    PW_GUARD_URGENT_MS = 250,               /* shortened Alt+F4 grace */
+     PW_GUARD_REARM_MS = 30000,              /* back past the warning this long before it is said again */
+ };
+ 
+@@ -77,6 +85,8 @@ typedef struct PwGuard {
+     uint64_t clear_since_ms[PW_GUARD_REASON_FLEXIBLE + 1];
+     PwGuardReason stop_reason, closed_reason, last_warning;
+     int sampled, closed, stopping;
++    uint32_t previous_usable, drop_mib, drop_ms, critical_ms;
++    int urgent, flexible_masked;
+     /* For the session state and the log: extremes and counts since init. */
+     uint32_t resident_peak, direct_free_min, flexible_free_min;
+     uint32_t warnings, suspensions;
+@@ -91,6 +101,9 @@ void pw_guard_init(PwGuard *guard, const PwGuardMarks *marks);
+ /* One sample (one older than the last is ignored). PW_GUARD_WARN or
+  * PW_GUARD_CLOSE with *reason set, once each as described above. */
+ PwGuardVerdict pw_guard_sample(PwGuard *guard, const PwGuardSample *sample, PwGuardReason *reason);
++/* Only for complete ordinary-title walks. The sample holds usable MiB.
++ * PW_GUARD_UNKNOWN for largest_mib selects the original single metric. */
++PwGuardVerdict pw_guard_sample_ranges(PwGuard *, const PwGuardSample *, uint32_t largest_mib, PwGuardReason *);
+ /* "none", "memory_resident", "memory_direct", "memory_flexible", "no_frame". */
+ const char *pw_guard_reason_name(PwGuardReason reason);
+ const char *pw_guard_model_name(PwGuardModel model);

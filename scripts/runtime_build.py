@@ -2013,7 +2013,7 @@ def sources_text(pw: dict, doc: dict, package_sources: str) -> str:
         if kit.get("heap_source"):
             lines += ["", *deathloop_sources(kit)]
             for item in components["dxvk"]["patches"] + pw["fork"]["patches"]:
-                if item["file"].startswith(("dxvk/", "0181-", "0182-", "0183-")):
+                if item["file"].startswith(("dxvk/", "0181-", "0182-", "0183-", "0184-")):
                     lines.append(f"  {item['file']}  {item['origin']}")
     lines += ["", "The package's own source notes (pw-<version>/SOURCES.txt):", "", package_sources.rstrip(), ""]
     return "\n".join(lines)

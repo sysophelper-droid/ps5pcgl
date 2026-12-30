@@ -134,17 +134,25 @@ class Runtime47(unittest.TestCase):
         game.local_dir = game.local_game(exe='Deathloop.exe')
         for row in ('PW_DEATHLOOP_CS=0', 'PW_DEATHLOOP_HEAP=0', 'PW_DEATHLOOP_MEM=0', 'PW_DEATHLOOP_MEM=budget',
                     'PW_DEATHLOOP_MEM=dedicated', 'PW_DEATHLOOP_LOAD=0', 'DXVK_CONFIG=dxgi.maxDeviceMemory=5120',
-                    'PW_SHOW_PS5STEAM=1', 'PW_TS4_DMEM=0'):
+                    'PW_SHOW_PS5STEAM=1', 'PW_TS4_DMEM=0', 'PW_GUARD_PIECES=0'):
             self.assertEqual(game.h('override', appid=launch.LOCAL_ID, sud=1, env_a=row)['rc'], 0)
             self.assertCountEqual(game.remedy_prepare('Deathloop.exe')[1], [row, 'PW_SUD=1', 'PW_VK_DRIVER=deathloop',
                                                                           'VKD3D_DEATHLOOP_TIER2=1', 'PW_SUD_FAST=31'])
+        for exe, row, last in [('CONTROLResonant.exe', 'PW_GUARD_PIECES=0', 'PW_CHILDREN=1'),
+                               ('AlanWake2.exe', 'PW_GUARD_PIECES=0+children', 'VKD3D_DISABLE_EXTENSIONS=VK_EXT_mesh_shader')]:
+            game.fresh()
+            game.remedy_kit()
+            game.local_dir = game.local_game(exe=exe)
+            self.assertEqual(game.h('override', appid=launch.LOCAL_ID, env_a=row)['rc'], 0)
+            self.assertCountEqual(game.remedy_prepare(exe)[1], [row, 'PW_VK_DRIVER=remedy', 'VKD3D_INDIRECT_ROOT=1',
+                                                               game.MEMORY, last])
 
     def test_fork_and_guard(self):
         work = self.work()
         replay(work, ROOT / '.local/fork', LOCK['revision'], [],
                fork_patches(181))
         title = (work / TITLE).read_text()
-        # Retain the original range tests. The .47 diagnostic must use no range queries.
+        # 0181's original diagnostic used no range queries. test_runtime47_guard covers 0184.
         ranges = (work / 'tests/test_pw_direct_ranges.c').read_text()
         ctest(ranges.replace('#include "../', f'#include "{work}/') + f'''
 #include "{work}/src/pw_memory_guard.c"
@@ -209,6 +217,8 @@ int main(void){
     original_tests();
     check(APP,-1);check(APP "[runtime]\nthread_scheduling = false\n",-1);
     check(APP "[runtime]\nthread_scheduling = 1\n",1);
+    check(APP "[debug]\nenv = PW_GUARD_PIECES=0\n",-1);
+    check(APP "[debug]\nenv = PW_GUARD_PIECES=0+children\n",-1);
     check(DL,1);check(DL "[runtime]\nshared_input = true\n",1);
     check(DL "[runtime]\nthread_scheduling = 0\nshared_input = true\n",0);
     check(DL "[runtime]\nthread_scheduling = FALSE\n",0);

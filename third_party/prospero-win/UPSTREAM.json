@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "e765687ee4f46d832e83caae28765e937267786a0418ebd8907493d73a38ea6b",
-    "eboot_build_id": "e9b46439a96c85fa4e6ec0c5511ec8c6f19dafd8",
+    "eboot_sha256": "",
+    "eboot_build_id": "",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -1218,6 +1218,12 @@
         "file": "0183-wine-top-spin-4-shared-arena.patch",
         "sha256": "3608a737774a080a33882adaf835e7c0576e88066a1d5fab263fd73b1ddf8ed0",
         "origin": "PC5, bornaradusin/PC5 ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b, 0270 / Wine 1129 (GPL-3.0), adapted as Wine 1322",
+        "capabilities": []
+      },
+      {
+        "file": "0184-title-guard-usable-direct-memory.patch",
+        "sha256": "3340f688b00f590190ea32171e19372e7933bfb198b2b79c695ae32bc670be16",
+        "origin": "PS5 PC Game Launcher (sysophelper), LGPL-2.1-or-later: title: guard usable direct memory and contiguous headroom",
         "capabilities": []
       }
     ],
