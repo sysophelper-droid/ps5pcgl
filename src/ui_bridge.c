@@ -28,7 +28,7 @@ enum { JOB_SAVE = 1, JOB_LOAD = 2, JOB_STORAGE = 4, JOB_PROFILES = 8,
        JOB_CLOUD_MODE = 16777216, JOB_PERF_READ = 33554432,
        /* 1.4.5: the result screen's memory fix answer (docs/GAME_PROFILES.md "Poprawka pamięci po awarii") */
        JOB_ONLINE = 67108864, JOB_ABANDON = 134217728,
-       JOB_MEMORY_FIX = 536870912 };
+       JOB_CONFIG = 268435456, JOB_MEMORY_FIX = 536870912 };
 /* Jobs that write game profiles (a cloud mode read before they land is stale: cloud_mode_fresh). */
 #define JOB_PROFILE_WRITES (JOB_EDIT_SAVE | JOB_EDIT_RESET | JOB_PRESET)
 #define PERF_RETRY_MS 30000u   /* ui-perf.bin unreadable: the next read (prefs_poll) */
@@ -40,7 +40,7 @@ _Static_assert(sizeof(((UiGameDetail *)0)->last_name) == sizeof(((UiProfileSumma
 _Static_assert(UI_PATH_BYTES == GAME_PROFILE_PATH && UI_ARGS_BYTES == GAME_PROFILE_ARGUMENTS && UI_ENV_MAX == GAME_PROFILE_ENV &&
                UI_ENV_BYTES == GAME_PROFILE_ENV_ENTRY && UI_WINE_CHANNELS_BYTES == GAME_WINE_CHANNELS, "UiProfileEdit mirrors GameProfile");
 /* Jobs that still run when the bridge stops: pending writes reach the disk. */
-#define JOB_WRITES (JOB_ABANDON | JOB_SAVE | JOB_PREFS_SAVE | JOB_EDIT_SAVE | JOB_SGDB_SAVE | JOB_SGDB_REMOVE | JOB_LANG_SAVE)
+#define JOB_WRITES (JOB_CONFIG | JOB_ABANDON | JOB_SAVE | JOB_PREFS_SAVE | JOB_EDIT_SAVE | JOB_SGDB_SAVE | JOB_SGDB_REMOVE | JOB_LANG_SAVE)
 enum { FAV_NONE, FAV_LOADING, FAV_LOADED, FAV_READONLY };
 
 typedef struct {
@@ -226,6 +226,8 @@ struct UiBridge {
     UiPresetJob preset_job; GameProfile *preset_profile; int preset_has_profile, preset_done, preset_command;
     UiPresets preset_work, preset_out; UiPresetReport preset_report;
     /* ---- "Profil gry" ---- */
+    GameConfig *config; GameConfigJob config_job;
+    int config_done, config_rc, config_closing;
     uint32_t files_appid;                       /* worker: game whose files are listed (under the lock) */
     UiProfileFiles *files_out;                  /* worker result (under the lock), copied to the model by files_poll */
     int files_done, files_rc;
@@ -429,6 +431,15 @@ static void *worker(void *context)
             pthread_mutex_lock(&b->lock);
             jobs &= ~JOB_ABANDON;
             if(!jobs)continue;
+        }
+        if (jobs & JOB_CONFIG) {
+            pthread_mutex_unlock(&b->lock);
+            int rc = b->ops.config_run(b->ops.context, b->config, &b->config_job);
+            pthread_mutex_lock(&b->lock);
+            ui_secure_wipe(b->config_job.text, sizeof(b->config_job.text));
+            b->config_rc = rc; b->config_done = 1;
+            jobs &= ~JOB_CONFIG;
+            if (!jobs) continue;
         }
         if (jobs & JOB_ONLINE) {
             uint32_t app=b->online_app,cmd=b->online_cmd;
@@ -845,6 +856,7 @@ void ui_bridge_destroy(UiBridge *b)
     for (unsigned i = 0; i < UI_LARGE_SLOTS; ++i) memory_free(b->large[i].pixels);
     for (unsigned i = 0; i < UI_PICK_COVERS; ++i) memory_free(b->pick_pixels[i]);
     ui_secure_wipe(b->sgdb_out, sizeof(b->sgdb_out));
+    if (b->config) { ui_secure_wipe(b->config, sizeof(*b->config)); memory_free(b->config); }
     memory_free(b->save_buffer); memory_free(b->load_buffer); memory_free(b->tile_cover); memory_free(b->files_out);
     memory_free(b->view); memory_free(b->favorites); memory_free(b->local);
     GameProfile *profiles[] = {b->edit, b->edit_out, b->edit_in, b->worker_edit, b->preset_profile};
@@ -2360,10 +2372,63 @@ static int sgdb_key_text(UiBridge *b, const char *text)
     b->sgdb_busy = 1; b->model.sgdb_key = UI_SGDB_KEY_BUSY;
     return 0;
 }
+static void config_close(UiBridge *b)
+{
+    UiModel *m = &b->model;
+    m->config = NULL; m->config_files = m->config_lines = 0;
+    b->config_closing = m->config_busy;
+    if (!m->config_busy && b->config) {
+        ui_secure_wipe(b->config, sizeof(*b->config)); memory_free(b->config); b->config = NULL;
+    }
+}
+static void config_poll(UiBridge *b)
+{
+    UiModel *m = &b->model;
+    if (!m->config_busy) return;
+    pthread_mutex_lock(&b->lock);
+    if (b->config_done) {
+        m->config_busy = b->config_done = 0; m->config_status = b->config_rc; ++m->config_epoch;
+        if (!b->config_closing) {
+            m->config = b->config;
+            m->config_files = b->config->count;
+            m->config_lines = b->config->opened ? b->config->doc.count : 0;
+        }
+    }
+    pthread_mutex_unlock(&b->lock);
+    if (!m->config_busy && b->config_closing) config_close(b);
+}
+static int config_begin(UiBridge *b, uint32_t appid, unsigned cmd, unsigned row, const char *text)
+{
+    UiModel *m = &b->model;
+    if (cmd == CONFIG_CLOSE) { config_close(b); return 0; }
+    if (m->config_busy) { notice(b, UI_NOTICE_BUSY); return 1; }
+    if (!b->ops.config_run || !b->thread_started || !game_id_valid(appid) || appid != m->profile.appid ||
+        !cmd || cmd > CONFIG_ORIGINAL || ((cmd == CONFIG_EDIT || cmd == CONFIG_ADD) != (text != NULL)) ||
+        (text && strlen(text) >= GAME_CONFIG_TEXT)) { m->config_status = CONFIG_IO; return 1; }
+    if (cmd == CONFIG_SCAN) config_close(b);
+    if (cmd == CONFIG_OPEN && b->config) { b->config->opened = 0; m->config_lines = 0; }
+    if (!b->recovered || launch_running(m) || m->steam_panel.busy || b->winreset_busy ||
+        (m->cloud.appid == appid && (m->cloud.state == UI_CLOUD_RUNNING || m->cloud.state == UI_CLOUD_DECISION))) {
+        m->config_status = CONFIG_BUSY; return 1;
+    }
+    if (cmd == CONFIG_SCAN) b->config = memory_calloc(1, sizeof(*b->config));
+    if (!b->config || (cmd != CONFIG_SCAN && b->config->appid != appid)) { m->config_status = CONFIG_IO; return 1; }
+    m->config = NULL; m->config_busy = 1; m->config_status = CONFIG_OK;
+    pthread_mutex_lock(&b->lock);
+    b->config_job = (GameConfigJob){.appid = appid, .command = cmd, .row = row};
+    if (text) memcpy(b->config_job.text, text, strlen(text));
+    b->jobs |= JOB_CONFIG; pthread_cond_signal(&b->condition);
+    pthread_mutex_unlock(&b->lock);
+    return 0;
+}
 int ui_bridge_profile_text(UiBridge *b, uint32_t appid, unsigned field, const char *text, uint64_t now)
 {
     if (!b || !text) { errno = EINVAL; return -1; }
     b->now = now; b->sync_forced = 1;
+    if (field >= UI_PTEXT_CONFIG_EDIT && field < UI_PTEXT_CONFIG_ADD + GAME_CONFIG_LINES) {
+        int add = field >= UI_PTEXT_CONFIG_ADD;
+        return config_begin(b, appid, add ? CONFIG_ADD : CONFIG_EDIT, field - (add ? UI_PTEXT_CONFIG_ADD : UI_PTEXT_CONFIG_EDIT), text);
+    }
     if (field == UI_PTEXT_SGDB_KEY) return sgdb_key_text(b, text);
     if (field == UI_PTEXT_UPDATE_INSTALL) {   /* 2026-12-13: the confirmed install, "<version> <sha256>" of the question */
         char version[16], sha[65]; const char *space = strchr(text, ' ');
@@ -2455,6 +2520,7 @@ static void cloud_poll(UiBridge *b)
  * running at the read: the worker could complete it before cloud_sync acquires the manager lock. */
 static int cloud_start(UiBridge *b, uint32_t appid, int phase)
 {
+    if (b->model.config_busy && b->config_job.appid == appid) return 1;
     if (b->cloud_manual) {
         cloud_poll(b);
         if (b->cloud_manual) return 1;
@@ -2667,7 +2733,7 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name, int autom
     if (l->state >= UI_LAUNCH_PREFLIGHT && l->state <= UI_LAUNCH_WAITING) { errno = EBUSY; return -1; }
     /* 2026-12-13: no game while a runtime / update job runs (EBUSY) or before the restart they need (EAGAIN). */
     if (ui_system_blocks_launch(&b->model.system)) { errno = b->model.system.busy && !b->model.system.restart_pending ? EBUSY : EAGAIN; return -1; }
-    if(b->model.steam_panel.busy){errno=EBUSY;return -1;}
+    if(b->model.steam_panel.busy||b->model.config_busy){errno=EBUSY;return -1;}
     if(l->state==UI_LAUNCH_FAILED)abandon(b,l->appid);
     after_keep(b);
     memset(l, 0, sizeof(*l)); b->launch_cloud_wait = 0;
@@ -3140,6 +3206,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     m->dlc_feature = b->ops.dlc_query && b->ops.dlc_status && b->ops.dlc_set && b->ops.steam_path_set ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     if (m->dlc_feature == UI_FEATURE_READY) { b->ops.dlc_status(b->ops.context, &m->dlc); if (m->dlc.count > UI_DLC_MAX) m->dlc.count = UI_DLC_MAX; }
     else memset(&m->dlc, 0, sizeof(m->dlc));
+    m->config_feature = b->ops.config_run && b->thread_started ? UI_FEATURE_READY : UI_FEATURE_MISSING;
     m->preset_feature = b->ops.preset_run && b->thread_started ? UI_FEATURE_READY : UI_FEATURE_MISSING;   /* L3: m->presets is the UI copy */
     m->renderer_backend = b->renderer_backend; m->gpu_build = b->gpu_build;
     prefs_poll(b);
@@ -3169,6 +3236,7 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     winreset_poll(b);
     memfix_poll(b);
     preset_poll(b);
+    config_poll(b);
     tile_status_poll(b);
     cache_poll(b, n);
     titles_poll(b, n);
@@ -3313,6 +3381,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         if (!in->appid) { errno = EINVAL; return -1; }
         return edit_reset(b, in->appid);
     case UI_INTENT_PROFILE_CLOSE:
+        config_close(b);
         if (m->profile.state == UI_PROFILE_READY && m->profile.dirty) { b->edit_close_after_save = 1; edit_save(b); }
         else if (m->profile.state == UI_PROFILE_SAVING) b->edit_close_after_save = 1;
         else if (m->profile.state != UI_PROFILE_LOADING || !in->appid || in->appid == m->profile.appid) memset(&m->profile, 0, sizeof(m->profile));
@@ -3413,6 +3482,7 @@ int ui_bridge_intent(UiBridge *b, const UiIntent *in, uint64_t now)
         m->detail.steam_path = (uint8_t)(in->value ? 1 : 2);   /* shown at once; the next detail refresh confirms it */
         notice(b, UI_NOTICE_STEAM_PATH);
         return 0;
+    case UI_INTENT_CONFIG: return config_begin(b, in->appid, in->value & 255u, in->value >> 8, NULL);
     case UI_INTENT_PRESET: {   /* L3 (docs/GAME_PRESETS.md): value = UI_PRESET_VALUE(command, row, drive) */
         unsigned cmd = in->value & 0xffu, row = in->value >> 8 & 0xffu, target = in->value >> 16;
         if (!in->appid || !cmd || cmd >= UI_PRESET_CMD_COUNT || cmd == UI_PRESET_CMD_SAVE || cmd == UI_PRESET_CMD_RENAME) { errno = EINVAL; return -1; }

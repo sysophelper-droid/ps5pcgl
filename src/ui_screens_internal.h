@@ -38,6 +38,7 @@ void ui_scr_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int ove
 void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_game_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_runtime(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
+void ui_scr_config(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay, int lines);
 void ui_scr_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);
 void ui_scr_cover_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay);

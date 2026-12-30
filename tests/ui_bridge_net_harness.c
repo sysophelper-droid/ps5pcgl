@@ -260,6 +260,15 @@ void download_cdn_status(DownloadManager *d,unsigned provider,CdnView *out){
 int download_cdn_select(DownloadManager *d,unsigned provider,unsigned row){(void)d;server_provider=provider;server_row=row;return 0;}
 int download_cdn_test(DownloadManager *d,unsigned provider){(void)d;server_provider=provider;++server_tests;return 0;}
 void download_storage_refresh(DownloadManager *d) { (void)d; ++calls[C_REFRESH]; }
+static const char *config_root;
+static int reserved, config_blocked, game_running;
+int runtime_journal_pending(RuntimeJournal *j) { (void)j; return game_running ? 0 : 1; }
+int download_online_reserve(DownloadManager *d,int acquire)
+{
+    (void)d;
+    if (acquire && config_blocked) return -1;
+    CHECK(reserved != acquire); reserved = acquire; return 0;
+}
 void download_status(DownloadManager *d, DownloadStatus *out) { (void)d; *out = queue; }
 int download_app_state(DownloadManager *d, uint32_t appid, DownloadAppState *out) { (void)d; *out = app_state; out->appid = appid; return 0; }
 int download_query_size(DownloadManager *d, uint32_t appid) { (void)d; (void)appid; ++size_queries; return 0; }
@@ -276,7 +285,7 @@ void download_storage_targets(DownloadManager *d, StorageTargetList *out)
     (void)d; memset(out, 0, sizeof(*out)); out->count = 1; out->ready = 1;
     StorageTarget *t = &out->targets[0];
     t->id = STORAGE_ID_INTERNAL; t->kind = STORAGE_KIND_INTERNAL; t->status = (uint8_t)target_status;
-    snprintf(t->mount, sizeof(t->mount), "/data"); snprintf(t->games, sizeof(t->games), "/data/ps5steam/games");
+    snprintf(t->mount, sizeof(t->mount), "/data"); snprintf(t->games, sizeof(t->games), "%s", config_root ? config_root : "/data/ps5steam/games");
 }
 int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel){
  (void)dm;(void)appid;(void)player;(void)cancel;*owner=0;*family=0;return 0;
@@ -358,7 +367,7 @@ int runtime_launch_recover(const RuntimeLaunchBackend *b, const RuntimeReturnArg
 }
 
 /* ---------- stores ---------- */
-const char *app_paths_private_root(void) { return "/tmp/none"; }
+const char *app_paths_private_root(void) { return config_root ? config_root : "/tmp/none"; }
 static int root_kind = APP_ROOT_DATA;
 int app_paths_root_kind(void) { return root_kind; }
 /* <app0> with or without psfwd/eboot.bin (the tile template shipped with the app). */
@@ -840,6 +849,25 @@ int main(void)
     in.kind = UI_INTENT_PROFILE; in.appid = 501; CHECK(!ui_bridge_intent(b, &in, 1550));
     for (int i = 0; i < 200 && m->profile.state != UI_PROFILE_READY; ++i) { usleep(2000); ui_bridge_sync(b, &status, &d, 1560 + (uint64_t)i); }
     CHECK(m->profile.state == UI_PROFILE_READY && m->profile.appid == 501 && m->profile.existed);
+    /* The real editor behind the worker and queue guard, with a temporary game folder. */
+    config_root = getenv("CONFIG_TEST_DIR");
+    CHECK(config_root && m->config_feature == UI_FEATURE_READY);
+    app_state.target_id = STORAGE_ID_INTERNAL;
+    for (unsigned step = 0; step < 7; ++step) {
+        game_running = step == 5; config_blocked = step == 3; app_state.queued = step == 0 || step == 4 ? 1 : -1;
+        UiIntent request = {UI_INTENT_CONFIG, 501, step < 2 ? CONFIG_SCAN : CONFIG_OPEN};
+        if (step < 3) CHECK(!ui_bridge_intent(b, &request, 1760 + step));
+        else CHECK(!ui_bridge_profile_text(b, 501, UI_PTEXT_CONFIG_EDIT, "Width=900", 1760 + step));
+        CHECK(m->config_busy && !m->config);
+        for (int i = 0; i < 500 && m->config_busy; ++i) { usleep(2000); ui_bridge_sync(b, &status, &d, 1760 + step); }
+        CHECK(!m->config_busy && !reserved && m->config);
+        if (!step || (step >= 3 && step <= 5)) CHECK(m->config_status == CONFIG_BUSY);
+        if (step == 1) CHECK(m->config_files == 1);
+        if (step >= 2) CHECK(m->config_lines == 1 && !strcmp(game_config_line(&m->config->doc, 0), step == 6 ? "Width=900" : "Width=800"));
+        if (step == 6) CHECK(m->config_status == CONFIG_SAVED && m->config->previous);
+    }
+    CHECK(!ui_bridge_intent(b, &(UiIntent){UI_INTENT_CONFIG, 501, CONFIG_CLOSE}, 1770) && !m->config);
+    config_root = NULL;
     in.kind = UI_INTENT_PROFILE_SET; in.value = UI_PROFILE_VALUE(UI_PFIELD_PRESET, 3); CHECK(!ui_bridge_intent(b, &in, 1800) && m->profile.preset == 3);
     in.kind = UI_INTENT_PROFILE_CLOSE; CHECK(!ui_bridge_intent(b, &in, 1801));
     for (int i = 0; i < 200 && m->profile.state != UI_PROFILE_NONE; ++i) { usleep(2000); ui_bridge_sync(b, &status, &d, 1802 + (uint64_t)i); }

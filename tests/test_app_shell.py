@@ -142,3 +142,4 @@ class AppShellTests(unittest.TestCase):
     def test_auto_runtime_local_only_successful_github_check(self):self.check(105)
     def test_auto_runtime_local_only_no_successful_github_check(self):self.check(106)
     def test_auto_runtime_cached_gog_waits_for_successful_sync(self):self.check(107)
+    def test_configuration_files_keyboard_find_and_confirmation(self):self.check(108)

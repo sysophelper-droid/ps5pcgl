@@ -9,6 +9,7 @@
 #include "prospero_env.h"
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 void app_shell_init(AppShell *s){memset(s,0,sizeof(*s));s->start_sync=-1;}
 /* Texts come from the catalogue (docs/I18N.md; UI thread only): tx() of a key table entry, NO_TEXT = "". */
 #define NO_TEXT I18N_KEY_COUNT
@@ -74,7 +75,8 @@ static void expect_catalog(AppShell *s,const Navigation *n,const NetworkStatus *
 /* "Profil gry" and its sub-screens: leaving the group saves the edits (PROFILE_CLOSE). */
 static int profile_view(unsigned view)
 {
-    return view==NAV_GAME_PROFILE||view==NAV_PROFILE||view==NAV_KEYS||view==NAV_PICK||view==NAV_RUNTIME||view==NAV_TEXT;
+    return view==NAV_GAME_PROFILE||view==NAV_PROFILE||view==NAV_KEYS||view==NAV_PICK||view==NAV_RUNTIME||view==NAV_TEXT||
+           view==NAV_CONFIG_FILES||view==NAV_CONFIG_LINES;
 }
 static int game_view(unsigned view)
 {
@@ -718,6 +720,8 @@ unsigned app_shell_list_count(const AppShell *s,const Navigation *n,const UiMode
     if(n->view==NAV_PROFILE)return edit?app_shell_profile_rows(m):0;
     if(n->view==NAV_GAME_PROFILE)return edit?app_shell_game_profile_rows(m):0;
     if(n->view==NAV_RUNTIME)return edit?app_shell_runtime_rows(m):0;
+    if(n->view==NAV_CONFIG_FILES)return m?m->config_files:0;
+    if(n->view==NAV_CONFIG_LINES)return m?m->config_lines:0;
     if(n->view==NAV_PICK)return edit?app_shell_pick_count(m,s->pick_kind):0;
     if(n->view==NAV_COVER)return app_shell_cover_rows(m);
     if(n->view==NAV_META)return app_shell_meta_rows(s,m);
@@ -1136,6 +1140,7 @@ int app_shell_game_profile_shown(const UiModel *m,unsigned row)
     case APP_GP_STEAM:return provider==PROVIDER_STEAM||(provider==PROVIDER_LOCAL&&(p->steam_api||p->steam_mode));   /* gbe: Steam copies */
     case APP_GP_CLOUD:return provider!=PROVIDER_LOCAL;   /* local games have no cloud (the launch skips it) */
     case APP_GP_PRESETS:return m->preset_feature==UI_FEATURE_READY;
+    case APP_GP_CONFIG:return m->config_feature==UI_FEATURE_READY;
     default:return 1;
     }
 }
@@ -1156,7 +1161,8 @@ unsigned app_shell_game_profile_visible(const UiModel *m,unsigned row)
 const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value,size_t capacity)
 {
     static const unsigned short labels[APP_GP_ROWS]={I18N_SHELL_GP_EXECUTABLE,I18N_SHELL_GP_ARGUMENTS,I18N_SHELL_GP_WORKDIR,I18N_SHELL_GP_GRAPHICS,
-        I18N_SHELL_GP_DDRAW,I18N_SHELL_GP_CONTROLS,I18N_SHELL_GP_RUNTIME,I18N_SHELL_GP_CLOUD,I18N_SHELL_GP_STEAM,I18N_SHELL_GP_LANGUAGE,I18N_SHELL_GP_PRESETS};
+        I18N_SHELL_GP_DDRAW,I18N_SHELL_GP_CONTROLS,I18N_SHELL_GP_RUNTIME,I18N_SHELL_GP_CLOUD,I18N_SHELL_GP_STEAM,I18N_SHELL_GP_LANGUAGE,I18N_SHELL_GP_PRESETS,
+        I18N_SYS_CONFIG_TITLE};
     if(value&&capacity)value[0]=0;
     if(row>=APP_GP_ROWS)return "";
     if(!m||!value||!capacity)return tx(labels[row]);
@@ -1205,6 +1211,7 @@ const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value
         else I18N_FORMAT(value,capacity,I18N_SHELL_AUTO_VALUE,I18N_ARG_STR("value",i18n_text(p->steam_detected?I18N_SHELL_GP_STEAM_CLIENT_LOWER:I18N_SHELL_GP_STEAM_API_LOWER)));
         break;
     case APP_GP_CONTROLS:(void)app_shell_profile_row(m,APP_PROFILE_MODE,value,capacity);break;
+    case APP_GP_CONFIG:put(value,capacity,I18N_SYS_CONFIG_FORMATS);break;
     case APP_GP_PRESETS:{   /* the preset the game uses (known once the menu listed them), else "Własne ustawienia" */
         const UiPresets *ps=&m->presets;const char *used="";
         for(uint32_t i=0;ps->appid==p->appid&&ps->linked&&i<ps->count&&i<UI_PRESET_MAX;++i)if(ps->entries[i].id==ps->linked)used=ps->entries[i].name;
@@ -1381,6 +1388,7 @@ unsigned app_shell_pick_current(const UiModel *m,int kind)
 const char *app_shell_text_error(const AppShell *s)
 {
     if(!s||!s->text.error)return "";
+    if(s->text.error==APP_TEXT_FIND_ERROR)return i18n_text(I18N_SYS_CONFIG_NOT_FOUND);
     if(s->text.error==APP_TEXT_KEY_ERROR)return i18n_text(I18N_SHELL_TEXT_ERROR_SGDB_KEY);
     if(s->text.error==APP_TEXT_CODE_ERROR)return i18n_text(I18N_SHELL_TEXT_ERROR_EPIC_CODE);
     if(s->text.error==APP_TEXT_EMPTY_ERROR)return i18n_text(I18N_SHELL_TEXT_ERROR_EMPTY);
@@ -1843,6 +1851,9 @@ static void game_profile_row(AppShell *s,Navigation *n,const UiModel *m,unsigned
     }
     case APP_GP_CONTROLS:if(!dir)nav_open(n,NAV_PROFILE);return;
     case APP_GP_RUNTIME:if(!dir)nav_open(n,NAV_RUNTIME);return;
+    case APP_GP_CONFIG:
+        if(dir||m->config_busy)return;
+        nav_open(n,NAV_CONFIG_FILES);add_intent(a,UI_INTENT_CONFIG,p->appid,CONFIG_SCAN);return;
     case APP_GP_PRESETS:   /* L3: the menu over the hub (the editor stays open); the list is read again */
         if(dir||m->preset_feature!=UI_FEATURE_READY)return;
         open_menu(s,n,APP_MENU_PRESETS,p->appid);add_intent(a,UI_INTENT_PRESET,p->appid,UI_PRESET_VALUE(UI_PRESET_CMD_LIST,0,0));return;
@@ -1897,11 +1908,55 @@ static void runtime_row(AppShell *s,Navigation *n,const UiModel *m,unsigned row,
     }
     add_intent(a,UI_INTENT_PROFILE_SET,p->appid,UI_PROFILE_VALUE(field,v));
 }
+/* The same keyboard and confirmation dialog as the other profile fields. */
+static void config_button(AppShell *s,Navigation *n,const UiModel *m,unsigned button,AppActions *a)
+{
+    const GameConfig *g=m->config;unsigned row=n->exit_choice;
+    if(!g||g->appid!=m->profile.appid)return;
+    if(button&(NAV_L2|NAV_R2)){
+        nav_focus(n,button&NAV_R2?row+8:row>=8?row-8:0);return;
+    }
+    if(n->view==NAV_CONFIG_FILES){
+        if((button&NAV_ACCEPT)&&row<g->count){
+            memset(s->config_find,0,sizeof(s->config_find));
+            nav_open(n,NAV_CONFIG_LINES);add_intent(a,UI_INTENT_CONFIG,g->appid,UI_CONFIG_VALUE(CONFIG_OPEN,row));
+        }
+        return;
+    }
+    if(!g->opened)return;
+    const GameConfigDoc *d=&g->doc;
+    if((button&NAV_OPTIONS)&&d->count){open_text(s,n,UI_PTEXT_CONFIG_FIND,s->config_find,sizeof(s->config_find)-1);return;}
+    if(g->readonly)return;
+    if((button&NAV_TRIANGLE)&&(!d->count||row<d->count))open_text(s,n,UI_PTEXT_CONFIG_ADD+row,"",TEXT_EDITOR_BYTES);
+    else if((button&NAV_ACCEPT)&&row<d->count&&strlen(game_config_line(d,row))<=TEXT_EDITOR_BYTES)
+        open_text(s,n,UI_PTEXT_CONFIG_EDIT+row,game_config_line(d,row),TEXT_EDITOR_BYTES);
+    else{
+        int kind=(button&NAV_SQUARE)&&row<d->count?APP_CONFIRM_CONFIG_DELETE:
+                 (button&NAV_L1)&&g->previous?APP_CONFIRM_CONFIG_RESTORE:(button&NAV_R1)&&g->original?APP_CONFIRM_CONFIG_ORIGINAL:0;
+        if(kind){s->config_row=row;s->confirm_kind=kind;s->confirm_appid=g->appid;nav_open(n,NAV_CONFIRM);}
+    }
+}
 /* NAV_TEXT "Zapisz": the runtime's rules (prospero_env.h) are checked here so the keyboard stays open with the reason. */
 static void text_apply(AppShell *s,Navigation *n,const UiModel *m,AppActions *a)
 {
     const UiProfileEdit *p=&m->profile;
     const char *t=s->text.draft;
+    if(s->text_field==UI_PTEXT_CONFIG_FIND){
+        size_t len=strlen(t);
+        if(!len||len>=sizeof(s->config_find)){s->text.error=APP_TEXT_EMPTY_ERROR;return;}
+        if(!m->config||!m->config->opened||!n->depth)return;
+        const GameConfigDoc *d=&m->config->doc;
+        for(unsigned i=1;i<=d->count;++i){
+            unsigned row=(n->history[n->depth-1].focus+i)%d->count;
+            for(const char *p=game_config_line(d,row);*p;++p)if(!strncasecmp(p,t,len)){
+                memcpy(s->config_find,t,len+1);nav_back(n);nav_focus(n,row);return;
+            }
+        }
+        s->text.error=APP_TEXT_FIND_ERROR;return;
+    }
+    if(s->text_field>=UI_PTEXT_CONFIG_EDIT&&s->text_field<UI_PTEXT_CONFIG_ADD+GAME_CONFIG_LINES){
+        a->text_field=s->text_field;a->text_appid=p->appid;memcpy(a->text,t,sizeof(a->text));nav_back(n);return;
+    }
     if(s->text_field==UI_PTEXT_EPIC_CODE){
         if(!app_shell_epic_code_valid(t)){s->text.error=APP_TEXT_CODE_ERROR;return;}
         a->text_field=s->text_field;a->text_appid=0;memcpy(a->text,s->text.draft,sizeof(a->text));
@@ -2072,6 +2127,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             else game_profile_row(s,n,m,app_shell_game_profile_logical(m,b->exit_choice),0,a);
         }else if(b->view==NAV_RUNTIME&&n->view==NAV_RUNTIME){
             runtime_row(s,n,m,app_shell_runtime_logical(m,b->exit_choice),0,a);
+        }else if((b->view==NAV_CONFIG_FILES||b->view==NAV_CONFIG_LINES)&&n->view==b->view){
+            config_button(s,n,m,NAV_ACCEPT,a);
         }else if(b->view==NAV_PICK&&n->view==NAV_PICK){
             if(m->profile.state==UI_PROFILE_READY&&b->exit_choice<app_shell_pick_count(m,s->pick_kind)){
                 if(s->pick_kind==APP_PICK_LANGUAGE)   /* row 0 Automatycznie, else the game's language of that row */
@@ -2130,6 +2187,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             else if(s->confirm_kind==APP_CONFIRM_CLEAR_CACHE)add_intent(a,UI_INTENT_CACHE_CLEAR,0,0);
             else if(s->confirm_kind==APP_CONFIRM_TILE_REMOVE)add_intent(a,UI_INTENT_TILE_REMOVE,s->confirm_appid,0);
             else if(s->confirm_kind==APP_CONFIRM_WINDOWS_RESET)add_intent(a,UI_INTENT_WINDOWS_RESET,s->confirm_appid,0);
+            else if(APP_CONFIRM_IS_CONFIG(s->confirm_kind)){
+                unsigned cmd=s->confirm_kind==APP_CONFIRM_CONFIG_DELETE?CONFIG_DELETE:
+                             s->confirm_kind==APP_CONFIRM_CONFIG_RESTORE?CONFIG_RESTORE:CONFIG_ORIGINAL;
+                add_intent(a,UI_INTENT_CONFIG,s->confirm_appid,UI_CONFIG_VALUE(cmd,s->config_row));
+            }
             else if(s->confirm_kind==APP_CONFIRM_PRESET_DELETE){
                 add_intent(a,UI_INTENT_PRESET,s->confirm_appid,UI_PRESET_VALUE(UI_PRESET_CMD_DELETE,s->preset_index,0));s->menu_kind=APP_MENU_PRESETS;}
             else if(s->confirm_kind==APP_CONFIRM_LOCAL_DELETE)add_intent(a,UI_INTENT_LOCAL_DELETE,s->confirm_appid,purge);
@@ -2229,6 +2291,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
         }else if((pressed&NAV_SQUARE)&&n->exit_choice<s->item_count&&s->items[n->exit_choice].item==APP_ITEM_SET_SGDB){
             if(m->sgdb_key==UI_SGDB_KEY_SAVED)settings_item(s,n,m,APP_ITEM_SET_SGDB_REMOVE,1,0,a);else a->notice=UI_NOTICE_UNAVAILABLE;
         }
+    }else if(pressed&&!accepted&&(n->view==NAV_CONFIG_FILES||n->view==NAV_CONFIG_LINES)){
+        config_button(s,n,m,pressed,a);
     }else if(pressed&&n->view==NAV_GAME_PROFILE){
         unsigned row=app_shell_game_profile_logical(m,n->exit_choice),dir=pressed&(NAV_LEFT|NAV_RIGHT);
         /* 1.4.3: a held left/right repeats only on the row (APP_GP_*) it started on: an edit can hide that row (Steam emulation
@@ -2278,6 +2342,8 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
     if(b->view==NAV_INSTALL&&n->view!=NAV_INSTALL)s->offline_pick.id=0;
     if(b->view==NAV_CONTEXT&&APP_MENU_IS_PRESET(s->menu_kind)&&s->menu_kind!=APP_MENU_PRESETS&&n->view==NAV_GAME_PROFILE&&n->depth<b->depth){
         s->menu_kind=APP_MENU_PRESETS;nav_open(n,NAV_CONTEXT);if(n->view==NAV_CONTEXT)nav_focus(n,0);}
+    if(b->view==NAV_CONFIG_FILES&&n->view!=NAV_CONFIG_FILES&&n->view!=NAV_CONFIG_LINES){
+        memset(s->config_find,0,sizeof(s->config_find));add_intent(a,UI_INTENT_CONFIG,m->profile.appid,CONFIG_CLOSE);}
     /* "Moje presety" menus, their keyboard and their delete question belong to "Profil gry": the editor stays open. */
     int presets_here=(n->view==NAV_CONTEXT&&APP_MENU_IS_PRESET(s->menu_kind))||(n->view==NAV_CONFIRM&&s->confirm_kind==APP_CONFIRM_PRESET_DELETE)||
                      (n->view==NAV_TEXT&&preset_text(s->text_field));
@@ -2285,7 +2351,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                      (b->view==NAV_TEXT&&preset_text(s->text_field));
     if(((profile_view(b->view)&&!(b->view==NAV_TEXT&&(s->text_field==UI_PTEXT_SGDB_KEY||s->text_field==UI_PTEXT_EPIC_CODE||local_text(s->text_field)||
                                                      s->text_field==UI_PTEXT_GOG_CODE||s->text_field==UI_PTEXT_SGDB_QUERY)))||presets_were)&&
-       !profile_view(n->view)&&!presets_here)
+       !profile_view(n->view)&&!presets_here&&!(n->view==NAV_CONFIRM&&APP_CONFIRM_IS_CONFIG(s->confirm_kind)))
         add_intent(a,UI_INTENT_PROFILE_CLOSE,m->profile.appid,0);   /* saves pending edits */
     /* The picker stays open behind its "Szukaj inną nazwą…" keyboard; it closes when either is left elsewhere. */
     if(b->view==NAV_COVER&&n->view!=NAV_COVER&&!(n->view==NAV_TEXT&&s->text_field==UI_PTEXT_SGDB_QUERY))add_intent(a,UI_INTENT_COVER_CLOSE,s->game_appid,0);

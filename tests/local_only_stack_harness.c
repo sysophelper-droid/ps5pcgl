@@ -51,6 +51,7 @@ static char games_root[1024];
 static uint32_t installed_appid;
 static unsigned dm_calls;
 static int installed(uint32_t appid){return installed_appid&&appid==installed_appid;}
+int download_online_reserve(DownloadManager *d,int acquire){(void)d;(void)acquire;return 0;}
 void download_status(DownloadManager *d,DownloadStatus *out){(void)d;memset(out,0,sizeof(*out));out->active=-1;out->ready=1;out->account_ready=0;}
 int download_app_state(DownloadManager *d,uint32_t appid,DownloadAppState *out){(void)d;memset(out,0,sizeof(*out));out->appid=appid;out->queued=-1;
     if(installed(appid)){out->install_state=INSTALL_INSTALLED;out->target_id=STORAGE_ID_INTERNAL;out->size_on_disk=4096;out->update=DL_UPDATE_NONE;}return 0;}

@@ -18,7 +18,7 @@ SOURCES = ["tests/ui_bridge_harness.c", "src/ui_bridge.c", "src/storage_targets.
 SOURCES += ["src/steam_input.c", "src/steam_vdf.c", "src/steam_wire.c"] if (ROOT / "src/steam_input.c").exists() else []   # PEERS 33: linked by steamworks_layer.c
 # The console glue harness stubs the profile store and game_profile_* itself.
 NET_SOURCES = [s for s in SOURCES[1:] if s not in ("src/game_profile.c", "src/private_store.c", "src/settings_platform.c")]
-NET_SOURCES += ["src/issue_report.c"]
+NET_SOURCES += ["src/issue_report.c", "src/game_config.c", "src/lan_fs.c"]
 ENV = {"ASAN_OPTIONS": "detect_leaks=0"}
 
 
@@ -93,9 +93,14 @@ class UiBridgeTests(unittest.TestCase):
                         "-I", str(ROOT / ".toolchain/mbedtls-3.6.7/include"), '-DMBEDTLS_CONFIG_FILE="tls_config.h"',
                         "-DUI_BRIDGE_NET_TEST", str(ROOT / "tests/ui_bridge_net_harness.c"), str(ROOT / "src/ui_bridge_net.c"),
                         *[str(ROOT / s) for s in NET_SOURCES], "-o", str(program)], check=True)
-        result = subprocess.run([str(program)], capture_output=True, text=True, env=ENV, timeout=120)
+        config_root = Path(self.tmp.name).resolve()
+        game = config_root / "steam-501"
+        game.mkdir()
+        (game / "settings.ini").write_bytes(b"Width=800\r\n")
+        result = subprocess.run([str(program)], capture_output=True, text=True, env={**ENV, "CONFIG_TEST_DIR": str(config_root)}, timeout=120)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(json.loads(result.stdout)["bridge_net"])
+        self.assertEqual((game / "settings.ini").read_bytes(), b"Width=900\r\n")
 
     # ---- WP-J2 (docs/UI_2.md section 5a) ----
     def test_i18n_app_language_applies_at_once_and_saves_ui_lang_txt(self):

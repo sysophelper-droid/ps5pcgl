@@ -794,6 +794,41 @@ Nazwane presety ustawień gry (grafika, sterowanie, opcje runtime, chmura, emula
 gry”) w `<prywatny korzeń>/presets/presets.bin`; gry używające presetu dostają każdą jego aktualizację do swojego profilu
 (format profilu v1–v11 bez zmian). Eksport/import do plików `.ps5pcgl`. Opis: [GAME_PRESETS.md](GAME_PRESETS.md).
 
+### Pliki konfiguracyjne
+
+W **Profilu gry → Pliki konfiguracyjne** wybierz plik, a potem wiersz. Krzyżyk otwiera klawiaturę, trójkąt
+dodaje wiersz poniżej zaznaczenia (lub pierwszy w pustym pliku), kwadrat prosi o potwierdzenie usunięcia.
+**Zapisz** na klawiaturze od razu zapisuje plik. Kółko anuluje wpisywanie. L2 i R2 przewijają po osiem pozycji.
+Options wyszukuje tekst do 64 bajtów od następnego wiersza, bez rozróżniania wielkości liter ASCII. Po ostatnim
+wierszu szukanie wraca na początek. Ponowne zatwierdzenie tego samego tekstu znajduje kolejne wystąpienie.
+
+- Lista obejmuje `.ini`, `.cfg`, `.txt` i `.conf` z folderu instalacji oraz z `drive_c/users/<user>/Documents`,
+  `drive_c/users/<user>/Saved Games` i `drive_c/users/<user>/AppData` w prefiksie tej gry. Pliki o nazwach
+  sugerujących ustawienia trafiają na początek. Skan pomija dowiązania, ukryte pliki, dane aplikacji, rejestr
+  i znane ustawienia emulatorów. Limity to 8192 wpisy instalacji i 4096 w prefiksie, do 8 poziomów podfolderów,
+  ścieżka względna do 383 bajtów i 128 wyników.
+- Plik może mieć do 64 KiB i 4096 wierszy. Klawiatura mieści 511 bajtów UTF-8. Dłuższy wiersz nie trafia
+  do klawiatury, pozostałe można edytować. Obsługiwane są UTF-8 z BOM lub bez niego oraz UTF-16LE z BOM
+  (bez BOM tylko przy rozpoznawalnym układzie bajtów ASCII). W starszych plikach 8-bitowych edytuj ASCII.
+  Podgląd pokazuje wyższe bajty jako Latin-1, a zapis wymaga zachowania ich kolejności. Edytor odrzuca dane
+  binarne i nieobsługiwane kodowania. Zachowuje bajty poza zmianą, w tym BOM, odstępy, zakończenia wierszy
+  i brak końcowego znaku nowego wiersza. Przy wstawianiu używa lokalnego zakończenia, domyślnie CRLF.
+  Jeśli zmiana zostawiłaby na końcu pusty wiersz i dodała końcowy znak nowego wiersza, edytor jej odmówi.
+  Przy usuwaniu ostatniego wiersza najpierw usuń poprzedzający go pusty wiersz.
+- Przed pierwszą zmianą aplikacja zachowuje oryginał w prywatnym katalogu `config-backups/`.
+  **L1** przywraca poprzednią wersję, **R1** oryginał. Obie operacje wymagają potwierdzenia i zachowują
+  bieżący plik jako poprzednią wersję. Kopie dotyczą danej gry, folderu źródłowego i ścieżki względnej.
+  Edytor nie zmienia formatu rekordu profilu.
+- Zamknij grę i poczekaj na zakończenie operacji na plikach. Zadania wykonuje wątek `ui-io`, który na czas
+  operacji rezerwuje kolejkę i wyklucza zapisy przez sieć. Pliku tylko do odczytu nie można zmienić.
+  Zapis wymaga sprawdzonej kopii i porównania pliku na dysku z otwartą wersją. W razie konfliktu otwórz plik
+  ponownie. Aplikacja zapisuje plik tymczasowy w tym samym katalogu, odczytuje go kontrolnie i podmienia atomowo.
+
+**„Sprawdź pliki” i aktualizacje.** Jeśli manifest instalacji obejmuje edytowany plik, weryfikacja może uznać
+zmianę za uszkodzenie i pobrać oryginalną wersję. Aktualizacja również może zastąpić plik. Aplikacja nie nakłada
+ponownie Twoich zmian. Te operacje nie naprawiają plików z folderów użytkownika w prefiksie, ale może je zmienić
+gra lub synchronizacja zapisów. Jeśli gra pozwala wybrać, użyj ustawień użytkownika.
+
 ## 3. Decyzje
 
 - Ścieżki w profilu są względne wobec katalogu gry (`/`); WP-F zamienia je na `Z:\…` (prospero-win).

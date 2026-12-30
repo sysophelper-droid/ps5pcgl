@@ -55,6 +55,7 @@
 #include "local_games.h"
 #include "game_profile.h"
 #include "game_preset.h"
+#include "game_config.h"
 #include "memory_budget.h"
 #include "private_store.h"
 #include "runtime_launch.h"
@@ -1010,6 +1011,28 @@ static void progress_reset(NetOps *o)
     memset(&o->progress, 0, sizeof(o->progress));
     pthread_mutex_unlock(&o->progress_lock);
 }
+/* Serialize with download jobs (including verify and local moves) and LAN writers only for the IO command. */
+static int net_config_run(void *context, GameConfig *editor, const GameConfigJob *job)
+{
+    NetOps *o = context;
+    RuntimeJournal pending;
+    /* Also cover an accepted launch after the UI timed out waiting for the title to close. */
+    if (runtime_journal_pending(&pending) != 1 || !o->downloads || download_online_reserve(o->downloads, 1)) return CONFIG_BUSY;
+    int rc = CONFIG_BUSY;
+    if (!lan_fs_try_write()) {
+        char game[STORAGE_PATH_MAX], prefix[APP_PATHS_MAX];
+        DownloadAppState state;
+        if (!download_app_state(o->downloads, job->appid, &state) && state.queued < 0) {
+            rc = CONFIG_MISSING;
+            if (!gl_locate(o, job->appid, game, sizeof(game)) &&
+                !app_paths_build(APP_PATH_PW_PREFIX, job->appid, NULL, prefix, sizeof(prefix)))
+                rc = game_config_run(editor, job, game, prefix, app_paths_private_root());
+        }
+        lan_fs_end_write();
+    }
+    (void)download_online_reserve(o->downloads, 0);
+    return rc;
+}
 /* "Profil gry" pickers (worker): .exe files and folders of the installed game. */
 _Static_assert(UI_PICK_MAX == GAME_LAUNCH_PICK_MAX, "picker sizes");
 static int net_profile_files(void *context, uint32_t appid, UiProfileFiles *out)
@@ -1944,7 +1967,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .dlc_query = downloads ? net_dlc_query : NULL, .dlc_status = downloads ? net_dlc_status : NULL,
         .dlc_set = downloads ? net_dlc_set : NULL, .steam_path_set = downloads ? net_steam_path_set : NULL,
         /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md) */
-        .preset_run = net_preset_run,
+        .preset_run = net_preset_run, .config_run = downloads ? net_config_run : NULL,
         /* 2026-12-13 (system_update.c) */
         .system_status = o->system ? net_system_status : NULL, .system_command = o->system ? net_system_command : NULL,
         .system_install = o->system ? net_system_install : NULL,

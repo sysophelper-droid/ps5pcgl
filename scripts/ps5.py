@@ -79,7 +79,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # and stay.
     "i18n_store.c",
     # "Moje presety" (docs/GAME_PRESETS.md, night 2026-11-15 L3): presets.bin through private_store, records of game_profile.
-    "game_preset.c",
+    "game_preset.c", "game_config.c",
     # App self-update (docs/NIGHT_PLAN_2026-12-13.md 1b): GitHub releases through release_fetch (Mbed TLS, sockets).
     "app_update.c",
     # Private runtime from a GitHub release (docs/NIGHT_PLAN_2026-12-13.md 1a): download/unzip (steam_transport, Mbed TLS,

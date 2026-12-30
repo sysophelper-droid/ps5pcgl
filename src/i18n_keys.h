@@ -2135,6 +2135,49 @@ enum {
     I18N_SYS_CLOUD_SYNCING,   /* sys.cloud.syncing */
     I18N_SYS_COMMON_NO_DATA,   /* sys.common.no_data */
     I18N_SYS_COMMON_SAVING,   /* sys.common.saving */
+    I18N_SYS_CONFIG_ADD,   /* sys.config.add */
+    I18N_SYS_CONFIG_BACKUP,   /* sys.config.backup */
+    I18N_SYS_CONFIG_BLANK,   /* sys.config.blank */
+    I18N_SYS_CONFIG_BUSY,   /* sys.config.busy */
+    I18N_SYS_CONFIG_CHANGED,   /* sys.config.changed */
+    I18N_SYS_CONFIG_DELETE,   /* sys.config.delete */
+    I18N_SYS_CONFIG_DELETE_BODY,   /* sys.config.delete_body */
+    I18N_SYS_CONFIG_EDIT,   /* sys.config.edit */
+    I18N_SYS_CONFIG_EMPTY,   /* sys.config.empty */
+    I18N_SYS_CONFIG_ENDING,   /* sys.config.ending */
+    I18N_SYS_CONFIG_FIND,   /* sys.config.find */
+    I18N_SYS_CONFIG_FIND_HELP,   /* sys.config.find_help */
+    I18N_SYS_CONFIG_FORMATS,   /* sys.config.formats */
+    I18N_SYS_CONFIG_HELP,   /* sys.config.help */
+    I18N_SYS_CONFIG_INSERT,   /* sys.config.insert */
+    I18N_SYS_CONFIG_INSTALL,   /* sys.config.install */
+    I18N_SYS_CONFIG_IO,   /* sys.config.io */
+    I18N_SYS_CONFIG_LEGACY,   /* sys.config.legacy */
+    I18N_SYS_CONFIG_LIMIT,   /* sys.config.limit */
+    I18N_SYS_CONFIG_LINE,   /* sys.config.line */
+    I18N_SYS_CONFIG_LIST,   /* sys.config.list */
+    I18N_SYS_CONFIG_LONG,   /* sys.config.long */
+    I18N_SYS_CONFIG_MISSING,   /* sys.config.missing */
+    I18N_SYS_CONFIG_NO_FILES,   /* sys.config.no_files */
+    I18N_SYS_CONFIG_NOT_FOUND,   /* sys.config.not_found */
+    I18N_SYS_CONFIG_ORIGINAL,   /* sys.config.original */
+    I18N_SYS_CONFIG_PARTIAL,   /* sys.config.partial */
+    I18N_SYS_CONFIG_PREFIX,   /* sys.config.prefix */
+    I18N_SYS_CONFIG_PREVIOUS,   /* sys.config.previous */
+    I18N_SYS_CONFIG_READONLY,   /* sys.config.readonly */
+    I18N_SYS_CONFIG_RESTORE,   /* sys.config.restore */
+    I18N_SYS_CONFIG_RESTORE_BODY,   /* sys.config.restore_body */
+    I18N_SYS_CONFIG_RESTORE_ORIGINAL,   /* sys.config.restore_original */
+    I18N_SYS_CONFIG_RESTORE_PREVIOUS,   /* sys.config.restore_previous */
+    I18N_SYS_CONFIG_RESTORED,   /* sys.config.restored */
+    I18N_SYS_CONFIG_SAVED,   /* sys.config.saved */
+    I18N_SYS_CONFIG_SAVING,   /* sys.config.saving */
+    I18N_SYS_CONFIG_TIP,   /* sys.config.tip */
+    I18N_SYS_CONFIG_TITLE,   /* sys.config.title */
+    I18N_SYS_CONFIG_UNSUPPORTED,   /* sys.config.unsupported */
+    I18N_SYS_CONFIG_WARNING,   /* sys.config.warning */
+    I18N_SYS_CONFIG_WORKING,   /* sys.config.working */
+    I18N_SYS_CONFIG_WRITE,   /* sys.config.write */
     I18N_SYS_CONNECTION_APPROVE_ON_MAC,   /* sys.connection.approve_on_mac */
     I18N_SYS_CONNECTION_BUTTON_ACCESS,   /* sys.connection.button.access */
     I18N_SYS_CONNECTION_BUTTON_PAIR,   /* sys.connection.button.pair */

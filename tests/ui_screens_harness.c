@@ -2422,6 +2422,32 @@ static int prov_frame(uint64_t *clock, const char *name)
     dl_text_capture(NULL, NULL);
     return check(&f, name);
 }
+static int config_frames(void)
+{
+    static GameConfig editor;
+    uint64_t clock = 1000;
+    for (unsigned en = 0; en < 2; ++en) {
+        setup(60); (void)i18n_set_language(en ? "en" : "pl");
+        profile_model(1006); shell.game_appid = editor.appid = 1006;
+        model.config = &editor; model.config_feature = UI_FEATURE_READY;
+        model.config_files = editor.count = 1; strcpy(editor.files[0].path, "My Game/settings.ini");
+        nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_CONFIG_FILES); nav_list(&nav, 1);
+        if (prov_frame(&clock, "config-files")) return 2;
+        editor.opened = editor.previous = editor.original = 1; model.config_lines = editor.doc.count = 64;
+        memset(editor.doc.text, 'a', 5000); strcpy(editor.doc.text + 5001, "Height=720"); editor.doc.lines[63].display = 5001;
+        nav_open(&nav, NAV_CONFIG_LINES); nav_list(&nav, 64); nav_focus(&nav, 63);
+        if (prov_frame(&clock, "config-lines")) return 2;
+        unsigned seen = 0;
+        for (unsigned i = 0; i < prov_seen_count; ++i) seen |= !strcmp(prov_seen[i], "Height=720");
+        if (!seen) return 3;
+        shell.confirm_kind = APP_CONFIRM_CONFIG_RESTORE; nav_open(&nav, NAV_CONFIRM);
+        if (prov_frame(&clock, "config-restore")) return 2;
+        nav_back(&nav); shell.text_field = UI_PTEXT_CONFIG_EDIT + 63;
+        text_editor_begin(&shell.text, "Height=720", TEXT_EDITOR_BYTES); nav_open(&nav, NAV_TEXT);
+        if (prov_frame(&clock, "config-edit")) return 2;
+    }
+    puts("{\"config\":true}"); return 0;
+}
 static unsigned prov_leaks(char base[][160], unsigned base_count, unsigned g)
 {
     unsigned leaks = 0;
@@ -2651,6 +2677,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "i18n-switch")) rc = i18n_switch();
     else if (!strcmp(argv[1], "offline-size")) rc = offline_size();
     else if (!strcmp(argv[1], "settings-labels")) rc = settings_labels();
+    else if (!strcmp(argv[1], "config")) rc = config_frames();
     else if (!strcmp(argv[1], "profile-providers")) rc = profile_providers();
     else if (!strcmp(argv[1], "login-clock")) {
         setup(0); nav_open(&nav, NAV_LOGIN);

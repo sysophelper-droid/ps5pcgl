@@ -1914,6 +1914,37 @@ int main(int argc,char **argv)
         model.runtime_caps&=~UI_RUNTIME_CAP_HUD;app_shell_runtime_row(&model,APP_RT_FPS,v,sizeof(v));assert(!strcmp(v,"FPS"));
         p->show_fps=0;p->fps_limit=GAME_FPS_LIMIT_GLOBAL;p->refresh=0;model.prefs.fps_limit=0;tick2(0,1);
         nav_focus(&n,APP_RT_CPU);p->arch=64;a=press2(NAV_ACCEPT);assert(a.notice==UI_NOTICE_UNAVAILABLE);   /* earlier rows unchanged */
+    }else if(scenario==108){
+        init2();model.profile_feature=model.config_feature=UI_FEATURE_READY;
+        press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);focus_item(APP_ITEM_PROFILE);press2(NAV_ACCEPT);
+        model.profile.appid=501;model.profile.state=UI_PROFILE_READY;tick2(0,1);
+        nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_CONFIG));a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONFIG_FILES&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_CONFIG&&a.intents[0].value==CONFIG_SCAN);
+        static GameConfig g;
+        model.config=&g;g.appid=501;g.count=model.config_files=2;tick2(0,1);
+        press2(NAV_DOWN);a=press2(NAV_ACCEPT);
+        assert(n.view==NAV_CONFIG_LINES&&a.intent_count==1&&a.intents[0].value==UI_CONFIG_VALUE(CONFIG_OPEN,1));
+        g.opened=g.original=g.previous=1;model.config_lines=g.doc.count=90;
+        strcpy(g.doc.text,"FPS=60");g.doc.lines[55].display=7;strcpy(g.doc.text+7,"Width=800");tick2(0,1);
+        press2(NAV_R2);assert(n.exit_choice==8);press2(NAV_L2);assert(!n.exit_choice);
+        press2(NAV_OPTIONS);assert(n.view==NAV_TEXT&&shell.text_field==UI_PTEXT_CONFIG_FIND);
+        text_editor_set(&shell.text,"absent");press2(NAV_OPTIONS);assert(n.view==NAV_TEXT&&shell.text.error==APP_TEXT_FIND_ERROR);
+        text_editor_set(&shell.text,"width");a=press2(NAV_OPTIONS);assert(!a.text_field&&n.view==NAV_CONFIG_LINES&&n.exit_choice==55);
+        press2(NAV_ACCEPT);assert(n.view==NAV_TEXT&&!strcmp(shell.text.draft,"Width=800"));
+        text_editor_set(&shell.text,"Width=900");a=press2(NAV_OPTIONS);
+        assert(a.text_field==UI_PTEXT_CONFIG_EDIT+55&&!strcmp(a.text,"Width=900")&&!a.intent_count);
+        press2(NAV_TRIANGLE);assert(n.view==NAV_TEXT&&!shell.text.draft[0]);
+        text_editor_set(&shell.text,"Height=600");a=press2(NAV_OPTIONS);assert(a.text_field==UI_PTEXT_CONFIG_ADD+55&&a.text_appid==501);
+        unsigned buttons[]={NAV_SQUARE,NAV_L1,NAV_R1},cmds[]={CONFIG_DELETE,CONFIG_RESTORE,CONFIG_ORIGINAL};
+        for(unsigned i=0;i<3;++i){
+            a=press2(buttons[i]);assert(!a.intent_count&&n.view==NAV_CONFIRM&&!n.exit_choice);
+            a=press2(NAV_ACCEPT);assert(!a.intent_count&&n.view==NAV_CONFIG_LINES&&n.exit_choice==55);
+            press2(buttons[i]);press2(NAV_RIGHT);a=press2(NAV_ACCEPT);
+            assert(n.view==NAV_CONFIG_LINES&&a.intent_count==1&&a.intents[0].value==UI_CONFIG_VALUE(cmds[i],55));
+        }
+        g.readonly=1;press2(NAV_ACCEPT);press2(NAV_SQUARE);press2(NAV_TRIANGLE);assert(n.view==NAV_CONFIG_LINES);
+        press2(NAV_BACK);assert(n.view==NAV_CONFIG_FILES&&n.exit_choice==1);
+        a=press2(NAV_BACK);assert(n.view==NAV_GAME_PROFILE&&a.intent_count==1&&a.intents[0].value==CONFIG_CLOSE);
     }else if(scenario==91){
         /* Night 2026-11-15 L3 (docs/GAME_PRESETS.md): "Moje presety" row of "Profil gry" only with the op; its menus stay inside
          * the editor (no PROFILE_CLOSE), sub-menus come back to the list with circle, names through the keyboard, delete asks. */
@@ -1922,7 +1953,7 @@ int main(int argc,char **argv)
         assert(n.view==NAV_GAME_PROFILE);
         UiProfileEdit *p=&model.profile;p->appid=501;p->state=UI_PROFILE_READY;
         tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS);   /* no op: no row */
-        model.preset_feature=UI_FEATURE_READY;tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_ROWS);
+        model.preset_feature=UI_FEATURE_READY;tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS+1);
         char v[128];
         assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_PRESETS,v,sizeof(v)),"Moje presety")&&!strcmp(v,"Własne ustawienia"));
         nav_focus(&n,APP_GP_PRESETS);a=press2(NAV_ACCEPT);

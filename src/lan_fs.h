@@ -61,6 +61,8 @@ int lan_fs_require_space(const atomic_int *,const StorageTarget *,int,uint64_t,u
 int lan_fs_publish_file(const atomic_int *,const StorageTarget *,int,const char *,int,const char *,
                         const struct stat *,struct stat *,int *owns_temp);
 int lan_fs_rename(const atomic_int *,int,const char *,int,const char *);
+/* Local editor only, under the writer lock. Both regular files must still match. */
+int lan_fs_replace(int,const char *,LanFsStamp,const char *,LanFsStamp);
 /* Serialize LAN writers, including HTTP import validation and publication. */
 int lan_fs_try_write(void);
 void lan_fs_begin_write(void);

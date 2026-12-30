@@ -286,7 +286,7 @@ void ui_view_request(UiViewState *v, const Navigation *n, const AppShell *shell,
         ui_anim_set(&v->carousel, start, now, UI_ANIM_SCROLL_MS, !v->initialized);
     }
     if (n->view == NAV_DOWNLOADS || n->view == NAV_PROFILE || n->view == NAV_RUNTIME || n->view == NAV_PICK || n->view == NAV_COVER ||
-        n->view == NAV_GAME_PROFILE || n->view == NAV_META) {
+        n->view == NAV_GAME_PROFILE || n->view == NAV_META || n->view == NAV_CONFIG_FILES || n->view == NAV_CONFIG_LINES) {
         /* first visible row: 5 download cards / 8 profile, "Profil gry", runtime or picker rows / 6 cover cards on screen */
         float visible = n->view == NAV_DOWNLOADS ? 4.0f : n->view == NAV_COVER ? (float)(UI_COVER_PICK_VISIBLE - 1) : 7.0f;
         /* back from a dialog over this list: keep the scroll position */
@@ -1599,10 +1599,17 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
     int op = 0;
     int kind = s->confirm_kind;
     if (kind == APP_CONFIRM_CLEAR_CACHE || kind == APP_CONFIRM_TILE_REMOVE || kind == APP_CONFIRM_SIGN_IN || kind == APP_CONFIRM_WINDOWS_RESET ||
-        kind == APP_CONFIRM_PRESET_DELETE) {
+        kind == APP_CONFIRM_PRESET_DELETE || APP_CONFIRM_IS_CONFIG(kind)) {
         const char *heading = "", *body = "", *yes = "";
         int provider = kind == APP_CONFIRM_SIGN_IN ? app_shell_sign_in_needed(in->network, m, s->confirm_appid) : -1;
-        if (kind == APP_CONFIRM_CLEAR_CACHE) {   /* Ustawienia -> Wyczyść cache */
+        char question[128];
+        if (APP_CONFIRM_IS_CONFIG(kind)) {
+            int remove = kind == APP_CONFIRM_CONFIG_DELETE;
+            if (remove) I18N_FORMAT(question, sizeof(question), I18N_SYS_CONFIG_DELETE, I18N_ARG_UINT("row", s->config_row + 1));
+            heading = remove ? question : i18n_text(kind == APP_CONFIRM_CONFIG_RESTORE ? I18N_SYS_CONFIG_RESTORE_PREVIOUS : I18N_SYS_CONFIG_RESTORE_ORIGINAL);
+            body = i18n_text(remove ? I18N_SYS_CONFIG_DELETE_BODY : I18N_SYS_CONFIG_RESTORE_BODY);
+            yes = i18n_text(remove ? I18N_SYS_HINT_DELETE : I18N_SYS_CONFIG_RESTORE);
+        } else if (kind == APP_CONFIRM_CLEAR_CACHE) {   /* Ustawienia -> Wyczyść cache */
             heading = i18n_text(I18N_CONFIRM_CACHE_TITLE); yes = i18n_text(I18N_CONFIRM_CLEAR); body = i18n_text(I18N_CONFIRM_CACHE_BODY);
         } else if (kind == APP_CONFIRM_TILE_REMOVE) {   /* Szczegóły gry -> Usuń kafelek */
             heading = i18n_text(I18N_CONFIRM_TILE_TITLE); yes = i18n_text(I18N_CONFIRM_TILE_BUTTON); body = i18n_text(I18N_CONFIRM_TILE_BODY);
@@ -1618,7 +1625,10 @@ static void draw_confirm(UiCanvas *c, const UiFrameInput *in)
             body = i18n_text(provider == PROVIDER_EPIC ? I18N_CONFIRM_SIGN_IN_EPIC_BODY : provider == PROVIDER_GOG ? I18N_CONFIRM_SIGN_IN_GOG_BODY
                                                                                                                   : I18N_CONFIRM_SIGN_IN_STEAM_BODY);
         }
-        if (kind == APP_CONFIRM_PRESET_DELETE) {   /* the preset's name, not the game's */
+        if (APP_CONFIRM_IS_CONFIG(kind)) {
+            const GameConfig *g = m->config;
+            if (g && g->opened) (void)ui_text_fit(c, UI_FONT_BODY, g->files[g->index].path, x + 48, y + 150, w - 96, c->colors->muted);
+        } else if (kind == APP_CONFIRM_PRESET_DELETE) {   /* the preset's name, not the game's */
             const UiPresets *ps = &m->presets;
             if (ps->appid == s->confirm_appid && s->preset_index < ps->count && s->preset_index < UI_PRESET_MAX)
                 (void)ui_text_fit(c, UI_FONT_BODY, ps->entries[s->preset_index].name, x + 48, y + 150, w - 96, c->colors->muted);
@@ -1688,6 +1698,7 @@ static void draw_base(UiViewState *v, UiCanvas *c, const UiFrameInput *in, unsig
     else if (view == NAV_GAME_PROFILE) ui_scr_game_profile(v, c, in, overlay);
     else if (view == NAV_RUNTIME) ui_scr_runtime(v, c, in, overlay);
     else if (view == NAV_PICK) ui_scr_pick(v, c, in, overlay);
+    else if (view == NAV_CONFIG_FILES || view == NAV_CONFIG_LINES) ui_scr_config(v, c, in, overlay, view == NAV_CONFIG_LINES);
     else if (view == NAV_TEXT) ui_scr_text(v, c, in, overlay);
     else if (view == NAV_COVER) ui_scr_cover_pick(v, c, in, overlay);
     else if (view == NAV_EPIC) ui_scr_epic(v, c, in, overlay);

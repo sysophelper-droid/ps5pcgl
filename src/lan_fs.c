@@ -379,6 +379,20 @@ int lan_fs_require_space(const atomic_int *stop,const StorageTarget *t,int dir,u
     uint64_t usable;if(lan_fs_space(stop,t,dir,entries,slack,&usable))return -1;
     if(bytes>usable){errno=ENOSPC;return -1;}return 0;
 }
+int lan_fs_replace(int dir,const char *temp,LanFsStamp staged,const char *name,LanFsStamp previous){
+    struct stat a,b;
+    if(strchr(temp,'/')||strchr(name,'/')||lan_fs_statat(dir,temp,&a)||lan_fs_statat(dir,name,&b)||
+       !S_ISREG(a.st_mode)||!S_ISREG(b.st_mode)||!lan_fs_links_ok(a.st_nlink)||!lan_fs_links_ok(b.st_nlink)||
+       !(b.st_mode&0222)||((a.st_mode^b.st_mode)&0777)||!lan_fs_same_stamp(staged,lan_fs_stamp(&a),LAN_FS_METADATA_EXACT)||
+       !lan_fs_same_stamp(previous,lan_fs_stamp(&b),LAN_FS_METADATA_EXACT)){errno=ESTALE;return -1;}
+#ifdef LAN_CHECKED_PATHS
+    char src[STORAGE_PATH_MAX],dst[STORAGE_PATH_MAX];
+    if(checked_path(dir,temp,src)||checked_path(dir,name,dst))return -1;
+    return rename(src,dst);
+#else
+    return renameat(dir,temp,dir,name);
+#endif
+}
 int lan_fs_rename(const atomic_int *stop,int from,const char *name,int to,const char *leaf){
     if(lan_fs_stopped(stop))return -1;
 #ifdef LAN_CHECKED_PATHS

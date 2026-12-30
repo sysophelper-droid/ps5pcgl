@@ -410,6 +410,8 @@ typedef struct {
      * stored profile). Always fills *out with the presets as stored afterwards (and the scan for SCAN) and *report.
      * 0 or -1 (report->error). Missing: no "Moje presety" row. */
     int (*preset_run)(void *context, const UiPresetJob *job, const GameProfile *profile, UiPresets *out, UiPresetReport *report);
+    /* One configuration file command on ui-io. The editor is exclusively owned by this call until it returns. */
+    int (*config_run)(void *context, GameConfig *editor, const GameConfigJob *job);
     /* 2026-12-13 Ustawienia "Runtime" / "Aktualizacja aplikacji" (system_update.c through ui_bridge_net.c; both or none: no rows).
      * UI thread, non-blocking: copy the state (no IO) / run a command (UI_SYS_CMD(UI_SYS_CMD_*, channel)): 0 started, -1 errno
      * (EBUSY a job runs, ENOENT nothing to install / no backup, EINVAL). */

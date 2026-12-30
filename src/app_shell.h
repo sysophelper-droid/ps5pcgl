@@ -149,7 +149,7 @@ enum { APP_PROFILE_TRIGGER_RUMBLE = APP_PROFILE_ROWS, APP_PROFILE_TRIGGER_RESIST
 enum { APP_GP_EXECUTABLE, APP_GP_ARGUMENTS, APP_GP_WORKDIR, APP_GP_GRAPHICS, APP_GP_DDRAW, APP_GP_CONTROLS, APP_GP_RUNTIME, APP_GP_CLOUD,
        APP_GP_STEAM, APP_GP_LANGUAGE /* "Język gry" (2026-10-28) */,
        APP_GP_PRESETS /* "Moje presety" (night 2026-11-15 L3): shown only with UiModel.preset_feature (app_shell_game_profile_rows) */,
-       APP_GP_ROWS };
+       APP_GP_CONFIG, APP_GP_ROWS };
 /* Runtime options rows (NAV_RUNTIME): display and runtime values, "Własne kanały Wine" (a text row, NAV_TEXT), then
  * UI_ENV_MAX environment variables. */
 enum { APP_RT_DESKTOP, APP_RT_SCALING, APP_RT_VIEW, APP_RT_FPS, APP_RT_CPU, APP_RT_THREADS, APP_RT_SHARED_INPUT, APP_RT_FAST_CLOCK,
@@ -176,6 +176,7 @@ enum { APP_PICK_NONE, APP_PICK_EXECUTABLE, APP_PICK_WORKDIR, APP_PICK_LANGUAGE }
 #define APP_TEXT_EMPTY_ERROR 400 /* NAV_TEXT "Wyszukaj dane gry…": nothing to search for */
 #define APP_TEXT_GOG_ERROR 301   /* NAV_TEXT of the GOG code: not a GOG login address / code (app_shell_gog_code_valid) */
 #define APP_TEXT_WINE_ERROR 500  /* NAV_TEXT "Własne kanały Wine": not [a-z0-9_+-,]{1,95} (prospero_winedebug_check) */
+#define APP_TEXT_FIND_ERROR 600
 #define APP_SPEED_MIN 100u
 #define APP_SPEED_MAX 20000u
 #define APP_DEADZONE_MAX 50u   /* GAME_DEADZONE_MAX: stick and trigger dead zones */
@@ -190,7 +191,9 @@ enum { APP_CONFIRM_NONE, APP_CONFIRM_UNINSTALL, APP_CONFIRM_CANCEL, APP_CONFIRM_
        /* 2026-12-13: download the runtime (a game started without it, or "Pobierz runtime"), install the update found (with its
         * notes), roll back to the backup, restart after an install / rollback (opens by itself once per AppShell.update_seen) */
        APP_CONFIRM_RUNTIME, APP_CONFIRM_RUNTIME_AUTO, APP_CONFIRM_UPDATE_INSTALL, APP_CONFIRM_UPDATE_ROLLBACK, APP_CONFIRM_UPDATE_RESTART,
-       APP_CONFIRM_VALVE, APP_CONFIRM_VALVE_FALLBACK, APP_CONFIRM_VALVE_WORK };
+       APP_CONFIRM_VALVE, APP_CONFIRM_VALVE_FALLBACK, APP_CONFIRM_VALVE_WORK,
+       APP_CONFIRM_CONFIG_DELETE, APP_CONFIRM_CONFIG_RESTORE, APP_CONFIRM_CONFIG_ORIGINAL };
+#define APP_CONFIRM_IS_CONFIG(k) ((k)>=APP_CONFIRM_CONFIG_DELETE&&(k)<=APP_CONFIRM_CONFIG_ORIGINAL)
 #define APP_CONFIRM_IS_SYSTEM(kind) ((kind) >= APP_CONFIRM_RUNTIME && (kind) <= APP_CONFIRM_VALVE_WORK)
 /* A game cannot start without a runtime the app can download (UiModel.system): the start asks to download it instead. */
 int app_shell_runtime_needed(const UiModel *model);
@@ -275,6 +278,8 @@ typedef struct {
     KbdEvent keys[APP_KEY_QUEUE];
     unsigned key_count;
     unsigned run_index;       /* L2: AppMenuItem.index of the row being run */
+    unsigned config_row;      /* line in the delete/restore dialog */
+    char config_find[65];
     /* ---- night 2026-11-15 L3 "Moje presety" ---- */
     unsigned preset_index;    /* UiPresets entry of APP_MENU_PRESET, its rename keyboard and its delete question */
     int preset_export;        /* APP_MENU_PRESET_EXPORT writes: 0 the game's settings, 1 the preset of preset_index */

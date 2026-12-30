@@ -1109,7 +1109,7 @@ static float shift_badge(UiCanvas *c, float x, float baseline, int on)
 }
 /* The 5x10 keys and the action row of the search keyboard; page < 0: search labels, else text_key_label(page).
  * shift: character keys show the case they will type. */
-static void keyboard_keys(UiCanvas *c, unsigned focus, int overlay, int page, int shift)
+static void keyboard_keys(UiCanvas *c, unsigned focus, int overlay, int page, int shift, int find)
 {
     for (unsigned key = 0; key < SEARCH_KEY_COUNT; ++key) {
         int action = key >= SEARCH_SPACE;
@@ -1122,6 +1122,7 @@ static void keyboard_keys(UiCanvas *c, unsigned focus, int overlay, int page, in
         uint32_t fill = focused ? c->colors->selected : key == SEARCH_APPLY ? c->colors->apply : c->colors->panel;
         ui_scr_rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(fill)));
         const char *label = page < 0 ? search_key_label(key) : text_key_label((unsigned)page, key);
+        if (find && key == SEARCH_APPLY) label = i18n_text(I18N_SYS_HINT_SEARCH);
         if (shift && !action) label = text_case_swap(label);
         int role = action ? UI_FONT_SMALL : UI_FONT_BODY;
         (void)ui_text_aligned(c, role, label, x + 0.5f * w, y + (action ? 44.0f : 48.0f), UI_ALIGN_CENTER, c->colors->text);
@@ -1158,7 +1159,7 @@ void ui_scr_search(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
     right -= ui_text_aligned(c, UI_FONT_SMALL, count, right, 280, UI_ALIGN_RIGHT, e->limited ? c->colors->warning : c->colors->muted) + 36;
     (void)shift_badge(c, right, 280, e->shift);
     keyboard_field(c, in, e->draft, e->cursor, i18n_text(I18N_SYS_SEARCH_PLACEHOLDER));
-    keyboard_keys(c, ui_scr_focus(in, NAV_SEARCH), overlay, -1, e->shift);
+    keyboard_keys(c, ui_scr_focus(in, NAV_SEARCH), overlay, -1, e->shift, 0);
     if (e->limited) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(kbd_text.limit), UI_MARGIN_X + 4, 936, 1200, c->colors->warning);
     c->animating |= UI_ANIMATING_AMBIENT; /* caret blink */
     if (overlay) return;
@@ -1498,6 +1499,9 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
     }
     case APP_GP_DDRAW:
         return i18n_text(p->ddraw ? I18N_SYS_PROFILE_HELP_DDRAW_WINE : I18N_SYS_PROFILE_HELP_DDRAW_GAME);
+    case APP_GP_CONFIG:
+        *note = i18n_text(I18N_SYS_CONFIG_WARNING);
+        return i18n_text(I18N_SYS_CONFIG_HELP);
     case APP_GP_PRESETS:   /* L3 (docs/GAME_PRESETS.md) */
         return i18n_text(I18N_SYS_PROFILE_HELP_PRESETS);
     case APP_GP_CONTROLS:
@@ -1558,7 +1562,7 @@ void ui_scr_game_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, in
     if (p->state == UI_PROFILE_FAILED) hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_RESTORE_DEFAULTS)};
     else if (ready) {
         int sub = focus == APP_GP_CONTROLS || focus == APP_GP_RUNTIME || focus == APP_GP_EXECUTABLE || focus == APP_GP_WORKDIR ||
-                  focus == APP_GP_LANGUAGE || focus == APP_GP_PRESETS;
+                  focus == APP_GP_LANGUAGE || focus == APP_GP_PRESETS || focus == APP_GP_CONFIG;
         hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(sub ? I18N_SYS_HINT_OPEN : focus == APP_GP_ARGUMENTS ? I18N_SYS_HINT_EDIT : I18N_SYS_HINT_CHANGE)};
         if (focus == APP_GP_GRAPHICS || focus == APP_GP_DDRAW || focus == APP_GP_CLOUD || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE)
             hints[h++] = (UiHint){{UI_ICON_DPAD_HORIZONTAL, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_VALUE)};
@@ -1722,6 +1726,70 @@ void ui_scr_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
                       {{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)}};
     ui_scr_finish(c, in, ready ? hints : hints + 2, ready ? 3 : 1);
 }
+static const char *config_file(const UiFrameInput *in, unsigned row, char *value, size_t capacity, int *enabled, int *values)
+{
+    const GameConfigFile *f = &in->model->config->files[row];
+    char size[32];
+    ui_format_bytes(f->size, size);
+    I18N_FORMAT(value, capacity, f->prefix ? I18N_SYS_CONFIG_PREFIX : I18N_SYS_CONFIG_INSTALL, I18N_ARG_STR("size", size));
+    *enabled = f->size <= GAME_CONFIG_BYTES; *values = 0;
+    return f->path;
+}
+static const char *config_line(const UiFrameInput *in, unsigned row, char *value, size_t capacity, int *enabled, int *values)
+{
+    const GameConfigDoc *d = &in->model->config->doc;
+    const char *text = game_config_line(d, row);
+    I18N_FORMAT(value, capacity, I18N_SYS_CONFIG_LINE, I18N_ARG_UINT("row", row + 1), I18N_ARG_UINT("total", d->count));
+    *enabled = strlen(text) <= TEXT_EDITOR_BYTES; *values = 0;
+    if (strlen(text) >= FONT_TEXT_LIMIT) return i18n_text(I18N_SYS_CONFIG_LONG);
+    return *text ? text : i18n_text(I18N_SYS_CONFIG_BLANK);
+}
+void ui_scr_config(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay, int lines)
+{
+    static const unsigned status[CONFIG_STATUS_COUNT] = {0, I18N_SYS_CONFIG_BUSY, I18N_SYS_CONFIG_MISSING, I18N_SYS_CONFIG_IO,
+        I18N_SYS_CONFIG_READONLY, I18N_SYS_CONFIG_CHANGED, I18N_SYS_CONFIG_UNSUPPORTED, I18N_SYS_CONFIG_LIMIT,
+        I18N_SYS_CONFIG_LEGACY, I18N_SYS_CONFIG_BACKUP, I18N_SYS_CONFIG_ENDING, I18N_SYS_CONFIG_SAVED, I18N_SYS_CONFIG_RESTORED};
+    const UiModel *m = in->model;
+    const GameConfig *g = m->config;
+    int opened = lines && g && g->opened;
+    unsigned rows = opened ? g->doc.count : !lines && g ? g->count : 0;
+    unsigned focus = ui_scr_focus(in, lines ? NAV_CONFIG_LINES : NAV_CONFIG_FILES);
+    unsigned result = (unsigned)m->config_status;
+    unsigned message = result && result < CONFIG_STATUS_COUNT ? status[result] : 0;
+    DlRect area = dl_make_rect(UI_MARGIN_X, 306, 1680, 582);
+    ui_scr_top_bar(c, in, i18n_text(I18N_SYS_TOPBAR_GAME_PROFILE));
+    title(c, i18n_text(I18N_SYS_CONFIG_TITLE), opened ? g->files[g->index].path : game_name(m, m->profile.appid));
+    UiHint hints[UI_HINT_LIMIT];
+    unsigned h = 0;
+    if (m->config_busy) ui_message(c, area, i18n_text(lines && m->config_lines ? I18N_SYS_CONFIG_SAVING : I18N_SYS_CONFIG_WORKING), NULL, 1);
+    else if (!opened && !rows) ui_message(c, area, i18n_text(message ? message : I18N_SYS_CONFIG_NO_FILES), NULL, 0);
+    else {
+        if (rows) value_rows(v, c, in, area, rows, focus, overlay, 1, lines ? config_line : config_file);
+        else ui_message(c, area, i18n_text(g->readonly ? I18N_SYS_CONFIG_READONLY : I18N_SYS_CONFIG_EMPTY), NULL, 0);
+        if (!lines) {
+            message = g->partial ? I18N_SYS_CONFIG_PARTIAL : I18N_SYS_CONFIG_LIST;
+            hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_OPEN)};
+        } else {
+            int long_line = focus < rows && strlen(game_config_line(&g->doc, focus)) > TEXT_EDITOR_BYTES;
+            if (!message || result == CONFIG_SAVED || result == CONFIG_RESTORED) {
+                if (long_line) message = I18N_SYS_CONFIG_LONG;
+                else if (!message) message = g->doc.encoding == CONFIG_BYTES ? I18N_SYS_CONFIG_LEGACY : I18N_SYS_CONFIG_TIP;
+            }
+            if (!g->readonly) {
+                if (rows && !long_line) hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_EDIT)};
+                hints[h++] = (UiHint){{UI_ICON_TRIANGLE, UI_ICON_NONE}, i18n_text(I18N_SYS_CONFIG_ADD)};
+                if (rows) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_DELETE)};
+                if (g->previous) hints[h++] = (UiHint){{UI_ICON_L1, UI_ICON_NONE}, i18n_text(I18N_SYS_CONFIG_PREVIOUS)};
+                if (g->original) hints[h++] = (UiHint){{UI_ICON_R1, UI_ICON_NONE}, i18n_text(I18N_SYS_CONFIG_ORIGINAL)};
+            }
+            if (rows) hints[h++] = (UiHint){{UI_ICON_OPTIONS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_SEARCH)};
+        }
+        (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(message), UI_MARGIN_X + 4, 936, 1680,
+                          lines && result && result < CONFIG_SAVED ? c->colors->warning : c->colors->muted);
+    }
+    hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_BACK)};
+    if (!overlay) ui_scr_finish(c, in, hints, h);
+}
 /* Edycja tekstu: parametry albo zmienna środowiska */
 void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overlay)
 {
@@ -1733,10 +1801,15 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
         rename = s->text_field == UI_PTEXT_LOCAL_NAME, query = s->text_field == UI_PTEXT_LOCAL_QUERY, cover = s->text_field == UI_PTEXT_SGDB_QUERY,
         local = rename || query || cover, wine = s->text_field == UI_PTEXT_WINE_CHANNELS,
         preset = s->text_field == UI_PTEXT_PRESET_NAME || (s->text_field >= UI_PTEXT_PRESET_RENAME && s->text_field < UI_PTEXT_PRESET_RENAME + UI_PRESET_MAX);
+    int find = s->text_field == UI_PTEXT_CONFIG_FIND, config = find || s->text_field >= UI_PTEXT_CONFIG_EDIT;
     unsigned slot = s->text_field >= UI_PTEXT_ENV && !key && !local && !wine && !preset ? s->text_field - UI_PTEXT_ENV : 0;
     ui_scr_top_bar(c, in, i18n_text(key ? I18N_SYS_TOPBAR_SETTINGS : local ? I18N_SYS_TOPBAR_GAME_DETAILS : I18N_SYS_TOPBAR_GAME_PROFILE));
     char heading[64];
-    if (preset) {   /* L3 "Moje presety": the name of a new / renamed preset (docs/GAME_PRESETS.md) */
+    if (config) {
+        int legacy = in->model->config && in->model->config->doc.encoding == CONFIG_BYTES;
+        title(c, i18n_text(find ? I18N_SYS_CONFIG_FIND : s->text_field >= UI_PTEXT_CONFIG_ADD ? I18N_SYS_CONFIG_INSERT : I18N_SYS_CONFIG_EDIT),
+              i18n_text(find ? I18N_SYS_CONFIG_FIND_HELP : legacy ? I18N_SYS_CONFIG_LEGACY : I18N_SYS_CONFIG_WRITE));
+    } else if (preset) {   /* L3 "Moje presety": the name of a new / renamed preset (docs/GAME_PRESETS.md) */
         title(c, i18n_text(I18N_SYS_EDIT_PRESET_NAME), i18n_text(I18N_SYS_EDIT_PRESET_NAME_HELP));
     } else if (local) {   /* local games, stage 2 (docs/LOCAL_GAMES.md section 11) */
         title(c, i18n_text(rename ? I18N_SYS_EDIT_RENAME : cover ? I18N_SYS_EDIT_COVER_QUERY : I18N_SYS_EDIT_META_QUERY),
@@ -1760,11 +1833,11 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     float right = DL_VIRTUAL_WIDTH - UI_MARGIN_X;
     right -= ui_text_aligned(c, UI_FONT_SMALL, count, right, 280, UI_ALIGN_RIGHT, e->limited ? c->colors->warning : c->colors->muted) + 36;
     (void)shift_badge(c, right, 280, e->shift);
-    keyboard_field(c, in, e->draft, e->cursor, preset ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_PRESET) : local ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_NAME) :
+    keyboard_field(c, in, e->draft, e->cursor, config ? "" : preset ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_PRESET) : local ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_NAME) :
                                     gog ? "https://embed.gog.com/on_login_success?origin=client&code=…" :
                                     code ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_EPIC_CODE) : key ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_SGDB_KEY) :
                                     args ? i18n_text(I18N_SYS_EDIT_PLACEHOLDER_ARGUMENTS) : wine ? "+reg,+seh" : i18n_text(I18N_SYS_EDIT_PLACEHOLDER_ENV));
-    keyboard_keys(c, ui_scr_focus(in, NAV_TEXT), overlay, e->page, e->shift);
+    keyboard_keys(c, ui_scr_focus(in, NAV_TEXT), overlay, e->page, e->shift, find);
     const char *error = app_shell_text_error(s);
     if (*error) (void)ui_text_fit(c, UI_FONT_SMALL, error, UI_MARGIN_X + 4, 936, 1600, c->colors->warning);
     else if (e->limited) (void)ui_text_fit(c, UI_FONT_SMALL, i18n_text(kbd_text.limit), UI_MARGIN_X + 4, 936, 1200, c->colors->warning);
@@ -1776,7 +1849,7 @@ void ui_scr_text(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
     unsigned provider = app_shell_profile_provider(&in->model->profile);
     unsigned square = !args || !app_shell_args_restorable(&in->model->profile) ? 0u : provider == PROVIDER_STEAM ? kbd_text.steam :
                       (unsigned)I18N_SYS_KEYBOARD_DETECTED;   /* same condition as the action (app_shell) */
-    keyboard_hints(c, in, pages[(e->page + 1u) % TEXT_PAGES], square, i18n_text(kbd_text.save));
+    keyboard_hints(c, in, pages[(e->page + 1u) % TEXT_PAGES], square, i18n_text(find ? I18N_SYS_HINT_SEARCH : kbd_text.save));
 }
 
 /* ---------- Dane gry: wyniki "Wyszukaj dane gry…" (docs/LOCAL_GAMES.md section 11) ---------- */

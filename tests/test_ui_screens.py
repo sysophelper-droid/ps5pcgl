@@ -336,6 +336,9 @@ class UiScreensTests(unittest.TestCase):
         self.assertEqual(result["runtime_missing"], 0, result)
         self.assertEqual(result["updates_row"], 1, result)
 
+    def test_configuration_files_lines_confirmation_and_keyboard_pl_en(self):
+        self.assertTrue(self.run_harness("config")["config"])
+
     def test_game_profile_is_provider_neutral(self):
         """1.4.3 console: the game profile of Epic, GOG and local games named Steam in many places (Emulacja Steam, "Ze Steam"
         arguments, help texts, pickers, the keyboard). Full console state per provider: every visible row's label is drawn; a

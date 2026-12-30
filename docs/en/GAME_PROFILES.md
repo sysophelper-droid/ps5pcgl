@@ -799,6 +799,40 @@ Named presets of a game's settings (graphics, controls, runtime options, cloud, 
 language") in `<private root>/presets/presets.bin`; games using a preset get each of its updates in their profile (profile
 format v1–v11 unchanged). Export/import to `.ps5pcgl` files. Description: [GAME_PRESETS.md](GAME_PRESETS.md).
 
+### Configuration files
+
+Under **Game profile → Configuration files**, select a file and then a line. Cross opens the keyboard, Triangle
+adds a line below the selection (or the first line in an empty file), and Square asks you to confirm deletion.
+**Save** on the keyboard writes the file immediately. Circle cancels typing. L2 and R2 scroll eight rows at a time.
+Options finds up to 64 bytes of text starting on the next line, ignoring ASCII letter case. Search wraps to the
+beginning after the last line. Confirm the same query again to find the next match.
+
+- The list covers `.ini`, `.cfg`, `.txt` and `.conf` files in the install folder and under `drive_c/users/<user>/Documents`,
+  `drive_c/users/<user>/Saved Games` and `drive_c/users/<user>/AppData` in this game's prefix. Likely settings
+  files appear first. The scan skips links, hidden files, launcher data, the registry and known emulator settings.
+  It examines up to 8,192 install entries and 4,096 prefix entries, with up to 8 subfolder levels, relative paths
+  of up to 383 bytes and 128 results.
+- Files can contain up to 64 KiB and 4,096 lines. The keyboard holds 511 UTF-8 bytes. Longer lines stay out of
+  the keyboard, and other lines remain editable. The editor supports UTF-8 with or without a BOM and UTF-16LE
+  with a BOM (without one only when an ASCII byte pattern is recognizable). In older 8-bit files, edit ASCII.
+  The preview displays high bytes as Latin-1 and saving requires keeping them in order. The editor rejects binary
+  data and unsupported encodings. It preserves bytes outside the change, including the BOM, spacing, line endings
+  and an absent final newline. Inserted lines use the local line ending, defaulting to CRLF. If an edit would leave
+  an empty last line and introduce a final newline, the editor refuses it. Delete a preceding blank line first.
+- Before the first change the app keeps the original in its private `config-backups/` directory.
+  **L1** restores the previous version and **R1** restores the original. Both actions ask for confirmation and
+  keep the current file as the previous version. Copies belong to the game, source folder and relative path.
+  The editor leaves the profile record format unchanged.
+- Close the game and wait for file operations to finish. The `ui-io` worker reserves the queue and excludes
+  network writes for each operation. Read-only files cannot be changed. Saving requires a verified backup and
+  a comparison of the file on disk with the version you opened. Reopen the file after a conflict. The app writes
+  a temporary file in the same directory, reads it back and replaces the target atomically.
+
+**“Verify files” and updates.** If the installation manifest includes the edited file, verification can treat
+the change as damage and download the original version. An update can also replace the file. The app does not
+reapply your edits. These operations do not repair files in the prefix's user folders, although the game or
+save synchronization may change them. Prefer user settings when the game offers a choice.
+
 ## 3. Decisions
 
 - Paths in the profile are relative to the game directory (`/`); WP-F turns them into `Z:\…` (prospero-win).

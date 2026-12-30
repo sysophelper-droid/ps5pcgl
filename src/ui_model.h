@@ -8,6 +8,7 @@
 #include "library_search.h"
 #include "storage_targets.h"
 #include "game_id.h"
+#include "game_config.h"
 #include "qr_code.h"
 #include "issue_report.h"
 #include "i18n.h"
@@ -880,6 +881,10 @@ typedef struct {
     UiDlcList dlc;               /* L2: the last DLC list asked for */
     int preset_feature;          /* UI_FEATURE_*: L3 "Moje presety" (ops.preset_run; docs/GAME_PRESETS.md) */
     UiPresets presets;           /* L3: the presets as the last command left them */
+    unsigned config_epoch;              /* an edit can change the text with the same counts and status */
+    int config_feature, config_busy, config_status;
+    unsigned config_files, config_lines; /* retain list focus while ui-io owns config */
+    const GameConfig *config;            /* borrowed only between commands */
     UiSysUpdate system;          /* 2026-12-13: Ustawienia "Runtime" / "Aktualizacja aplikacji" (ops.system_*) */
     uint32_t system_stale;       /* grows when an install was refused because the update offered changed (app_shell asks again) */
     uint8_t system_rt_ended;     /* 1.4.3: UI_RT_ENDED_* of a runtime job that ended less than UI_RT_ENDED_MS ago (top bar), 0 none */
@@ -961,7 +966,9 @@ enum { UI_INTENT_NONE, UI_INTENT_TAB, UI_INTENT_FAVORITE, UI_INTENT_DETAIL, UI_I
        UI_INTENT_PREF_THEME,       /* UI_THEME_* in ui-ext.bin */
        UI_INTENT_ONLINE,
        UI_INTENT_PREF_FAMILY, /* 1 show, 0 hide */
+       UI_INTENT_CONFIG,           /* UI_CONFIG_VALUE(command, row) */
        UI_INTENT_COUNT };
+#define UI_CONFIG_VALUE(cmd,row) ((uint32_t)(cmd)|((uint32_t)(row)<<8))
 #define UI_COVER_RESTORE 0xffffffffu
 typedef struct { int kind; uint32_t appid, value; } UiIntent;
 /* Profile editor fields of UI_INTENT_PROFILE_SET (bindings: UI_PFIELD_BIND + slot). */
@@ -996,7 +1003,9 @@ enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Usta
        UI_PTEXT_WINE_CHANNELS = 70 /* Opcje runtime: "Własne kanały Wine" ("" removes them) */,
        UI_PTEXT_PRESET_NAME = 71 /* "Zapisz jako mój preset…": the new preset's name */,
        UI_PTEXT_UPDATE_INSTALL = 72 /* Aktualizacja aplikacji: the confirmed install, "<version> <sha256>" (system_update_install) */,
-       UI_PTEXT_PRESET_RENAME = 128 /* + row of UiPresets.entries (0..UI_PRESET_MAX-1): "Zmień nazwę…" */ };
+       UI_PTEXT_CONFIG_FIND = 73,
+       UI_PTEXT_PRESET_RENAME = 128 /* + row of UiPresets.entries (0..UI_PRESET_MAX-1): "Zmień nazwę…" */,
+       UI_PTEXT_CONFIG_EDIT = 256, UI_PTEXT_CONFIG_ADD = UI_PTEXT_CONFIG_EDIT + GAME_CONFIG_LINES /* + row */ };
 /* UiBridgeOps.profile_change kinds. */
 enum { UI_PCHANGE_INPUT_AUTO = 1, UI_PCHANGE_EXECUTABLE, UI_PCHANGE_WORKDIR, UI_PCHANGE_ARGUMENTS, UI_PCHANGE_ENV };
 #define UI_PROFILE_VALUE(field, v) (((uint32_t)(field) << 16) | ((uint32_t)(v) & 0xffffu))
