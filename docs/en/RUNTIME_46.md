@@ -4,7 +4,7 @@
 
 For app 1.5.1, following [runtime .45](RUNTIME_45.md). DEATHLOOP gets a private graphics driver and D3D12 core, faster process queries and two launch defaults. The **6 GiB memory budget and faster loading have been tested separately**. Their combination still needs a long play session.
 
-> **Run DEATHLOOP without a klog payload.** With `klogsrv` loaded the game froze in all four attempts. The mechanism is unknown. The measurements in the table were taken without it.
+> **Turn on "Thread scheduling" in the DEATHLOOP profile.** Without it the game can hang before the menu. The earlier warning about the klogsrv payload was most likely wrong ([DENUVO.md](DENUVO.md) §6). The measurements in the table were taken without it.
 
 ## 1. DEATHLOOP settings
 

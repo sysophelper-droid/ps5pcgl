@@ -4,7 +4,7 @@
 
 Wersja dla aplikacji 1.5.1, po [runtime .45](RUNTIME_45.md). DEATHLOOP otrzymuje własny sterownik graficzny i bibliotekę D3D12, szybsze zapytania o procesy oraz dwa ustawienia domyślne. **Budżet pamięci 6 GiB i szybsze wczytywanie sprawdzono osobno.** Trzeba jeszcze przetestować je razem podczas dłuższej gry.
 
-> **Uruchamiaj DEATHLOOP bez załadowanego payloadu klog.** Z `klogsrv` gra zawiesiła się we wszystkich czterech próbach. Przyczyna pozostaje nieznana. Pomiary w tabeli wykonano bez tego payloadu.
+> **Włącz w profilu DEATHLOOP „Planowanie wątków”.** Bez niego gra potrafi zawisnąć przed menu. Wcześniejsze ostrzeżenie przed payloadem klogsrv było najpewniej błędne ([DENUVO.md](DENUVO.md) §6). Pomiary w tabeli wykonano bez tego payloadu.
 
 ## 1. Ustawienia DEATHLOOP
 

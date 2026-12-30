@@ -204,13 +204,18 @@ Dashes mark outputs pending a new build or handoff. The `pw_child.elf` row gives
 
 **0185 and 1323 on console, pending.** Use synthetic IDs at both ends of the interval and a number just outside it. Split writes across Wine, stdout and stderr. Check the header, rotated file, child, converted text, exit and Steam Online category codes locally. Compare frame times and drops during a 10,000-line/s burst. Check that the game receives the original input. With the new template, start MGSV using its original signed DLL. Run x64 and i386 signature probes with a trusted historical sample, an unrelated untrusted file and a modified disposable copy. Require the latter two to fail. Check that a TLS-only chain to one of the added roots still fails under the default engine.
 
-**Short 0184 check for Klaudiusz.** On the matching rebuilt app, load the same Tavern save, play past the old ten-second close and compare the log before and after the load. Compare one restart with `PW_GUARD_PIECES=0`. Repeat the DEATHLOOP transitions and a Remedy reload. Check the first BeamNG map change against the old guard. Record U, L, range count, status, component shares, walk time, frame gaps and return to the launcher. Stop at a real pressure warning, repeated budget misses or a stall. Keep forced exhaustion in the host tests.
+**Short 0184 check.** On the matching rebuilt app, load the same Tavern save, play past the old ten-second close and compare the log before and after the load. Compare one restart with `PW_GUARD_PIECES=0`. Repeat the DEATHLOOP transitions and a Remedy reload. Check the first BeamNG map change against the old guard. Record U, L, range count, status, component shares, walk time, frame gaps and return to the launcher. Stop at a real pressure warning, repeated budget misses or a stall. Keep forced exhaustion in the host tests.
 
-**Console trial pending.** Start with the rebuilt private driver. Verify startup, the first playable frame and clean exit. Keep scheduling on, 4096 MiB, heap mode 1 and loading mode 1. Leave klogsrv off. Compare default pooling against a restart with just `PW_DEATHLOOP_CS=0` in the optional row. Keep the allocator constant. Reserve `PW_DEATHLOOP_HEAP=0` for a separate experiment.
+**Results of 30 December 2026, the set before 0184–0186.**
 
-Play the same save and route for at least 21 minutes, revisit areas, change level twice and reload. Record the end of loading, both sides of each BO drop and the return to play. Look for resets, reuse and declining capacity despite many live handles. Verify `mapped` on the CS line stays at or below 31,457,280 bytes. Compare total CS backing, arena used/free and segments, PRX minus BO, largest free block, fallbacks, `PW_DL retry`, loading time and frame gaps. Rising `recorded` with few resets would indicate ongoing retention of executable commands. Frequent misses or spikes around returns require review. Stop on a guard warning, NULL call, GPU stall, corrupt rendering or drops during gameplay.
+| Game | Result |
+|---|---|
+| DEATHLOOP, fourth driver trial | Three loads in one session of about 34 min, no failed allocation. Free at the peak 1496, 656 and 624 MiB, largest block 1192, 324 and 356 MiB. CS pool up to 31,457,280 bytes, PRX minus BO about 580–596 MiB, `split_fail=0`. The guard warned on the second and third load |
+| Alan Wake | Starts and plays, 52–58 fps, normal exit |
+| Ale & Tale Tavern | A new offline game works. After loading a save the largest block fell from 528 to 64 MiB and the old guard closed the game. This is the reason for patch 0184 |
+| 18+ (OpenGL), Asterix & Obelix XXL (OpenGL), Death Squared (DXVK) | Work with default settings |
 
-Verify Alan Wake pack and font loading, Top Spin’s nine `TS4 view` records, gameplay and clean exit. Smoke-test another 32-bit and 64-bit DXVK game.
+**Still to check:** a DEATHLOOP change to another level (the log showed no full reload), loading a save in Ale & Tale Tavern with the 0184 guard, the 0185 masking in a log, Top Spin 4 (nine `TS4 view` records) and Metal Gear Solid V with its original signed library. Fixes 0183 and 1323 are not confirmed on those games yet.
 
 For a private install, restore app 1.5.1 with its matching .46 host and pins. For standalone rollback, the capability set is unchanged. With the app closed and the old package available, review the dry run first.
 

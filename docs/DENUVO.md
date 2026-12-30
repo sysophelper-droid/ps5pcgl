@@ -141,16 +141,20 @@ Diagnostyka aplikacji: `runtime.stage 897` bity 512 (`PW_SUD=1`), 1024 (`PW_CPU_
   notatki wydania 2.6.2-test…test8 (opcje „Direct system calls” i „CPU cores”).
 - Playden (`COMPATIBILITY.md`: Maneater, Hi-Fi RUSH, Mad Max i inne z SUD; `src/runtime/game_settings.cpp`: „DRM system calls”).
 
-## 6. DEATHLOOP (aplikacja 1.5.1, runtime 0.2.0-ps5pcgl.46)
+## 6. DEATHLOOP (od aplikacji 1.5.1 i runtime 0.2.0-ps5pcgl.46)
 
 Sprawdzone na konsoli 2026-12-29, wersja Epic, firmware 13.60. Pomiary: [RUNTIME_46.md](RUNTIME_46.md).
 
 1. Załaduj kstuff-ng z SUD zamiast zwykłego kstuff.
-2. Nie ładuj payloadu klogsrv (klog, port 3232). Z nim gra zawiesiła się na ładowaniu w czterech próbach z czterech, bez niego
-   nie zawiesiła się ani razu. Przyczyny nie znamy. Jeśli klog był już załadowany, zrestartuj konsolę.
-3. W profilu gry włącz „Denuvo: bezpośrednie wywołania”.
+2. W profilu gry włącz „Denuvo: bezpośrednie wywołania”.
+3. Na runtime `.46` włącz też „Planowanie wątków”. Od `.47` jest dla tej gry włączone domyślnie. Bez niego gra potrafi zawisnąć
+   na czarnym ekranie przed menu.
 
-Resztę ustawień runtime dobiera sam: osobny sterownik graficzny, limit pamięci karty 6144 MB i szybsze ładowanie. Bez limitu
-wolna pamięć konsoli kończyła się po ok. 10 minutach. Własna wartość w profilu gry ma pierwszeństwo.
+**Sprostowanie (2026-12-30).** Wcześniej ostrzegaliśmy przed payloadem klogsrv, bo gra zawiesiła się z nim w czterech próbach
+z czterech. Potem zawisła w tym samym miejscu także bez niego, a z planowaniem wątków już nie. Klogsrv najpewniej nie był przyczyną.
+Z planowaniem wątków go jednak nie sprawdzaliśmy, więc przy kłopotach ze startem spróbuj bez niego.
+
+Resztę ustawień runtime dobiera sam: osobny sterownik graficzny, limit pamięci karty (6144 MB w `.46`, 4096 MB od `.47`) i szybsze
+ładowanie. Na `.46` pamięć może się skończyć przy przejściu na kolejny poziom, `.47` zużywa jej wyraźnie mniej ([RUNTIME_47.md](RUNTIME_47.md)). Własna wartość w profilu gry ma pierwszeństwo.
 
 Marvel's Midnight Suns nadal się nie uruchamia, także z SUD.

@@ -144,16 +144,21 @@ App diagnostics: `runtime.stage 897` bits 512 (`PW_SUD=1`), 1024 (`PW_CPU_CORES`
   release notes 2.6.2-test…test8 ("Direct system calls" and "CPU cores" options).
 - Playden (`COMPATIBILITY.md`: Maneater, Hi-Fi RUSH, Mad Max and others with SUD; `src/runtime/game_settings.cpp`: "DRM system calls").
 
-## 6. DEATHLOOP (app 1.5.1, runtime 0.2.0-ps5pcgl.46)
+## 6. DEATHLOOP (since app 1.5.1 and runtime 0.2.0-ps5pcgl.46)
 
 Checked on the console on 2026-12-29, Epic version, firmware 13.60. Measurements: [RUNTIME_46.md](RUNTIME_46.md).
 
 1. Load kstuff-ng with SUD in place of the usual kstuff.
-2. Do not load the klogsrv payload (klog, port 3232). With it the game froze while loading in four trials out of four; without it
-   it never froze. We do not know the cause. If klog was already loaded, restart the console.
-3. Turn on "Denuvo: direct system calls" in the game profile.
+2. Turn on "Denuvo: direct system calls" in the game profile.
+3. On runtime `.46` also turn on "Thread scheduling". From `.47` it is on for this game by default. Without it the game can hang
+   on a black screen before the menu.
 
-The runtime picks the other settings itself: a separate graphics driver, a video memory limit of 6144 MB and faster loading.
-Without the limit the console ran out of free memory after about 10 minutes. A value of your own in the game profile wins.
+**Correction (2026-12-30).** We used to warn about the klogsrv payload, because the game froze with it in four trials out of four.
+Later it froze at the same place without it, and no longer with thread scheduling. Klogsrv was most likely not the cause.
+We have not tried it together with thread scheduling, so if the game does not start, try without it.
+
+The runtime picks the other settings itself: a separate graphics driver, a video memory limit (6144 MB in `.46`, 4096 MB from `.47`)
+and faster loading. On `.46` memory can run out when moving to another level, `.47` uses clearly less ([RUNTIME_47.md](RUNTIME_47.md)).
+A value of your own in the game profile wins.
 
 Marvel's Midnight Suns still does not start, with SUD either.
