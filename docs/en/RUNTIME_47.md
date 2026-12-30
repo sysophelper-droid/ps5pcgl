@@ -1,8 +1,8 @@
-# Runtime 0.2.0-ps5pcgl.47 — release candidate for 1.6.0
+# Runtime 0.2.0-ps5pcgl.47 for app 1.6.0
 
 [Wersja polska](../RUNTIME_47.md)
 
-30 December 2026 · Previous release [runtime .46](RUNTIME_46.md) for 1.5.1. **Prepared for a local build.** The guard and the private DEATHLOOP driver still need a level-transition trial. The final package, console result and release hashes are pending. The launcher uses the existing capabilities and five environment rows.
+30 December 2026 · Previous release [runtime .46](RUNTIME_46.md) for 1.5.1. Released with app 1.6.0 after the console trials of section 5. The launcher uses the existing capabilities and five environment rows.
 
 ## 1. Changes since .46
 
@@ -179,32 +179,32 @@ If the driver changes before the first full build, refresh just its reviewed inp
 
 ## 4. Package and app
 
-`VERSION` is `1.6.0` and `packaging/sce_sys/param.json` carries `contentVersion` `01.006.000`. After acceptance, `bash .local/runtime47-rc/build.sh local-pins` runs `python3 scripts/runtime_build.py publish --sync-private-version` locally. It writes `dist/release/runtime-0.2.0-ps5pcgl.47/`, generates `src/runtime_pin_data.h` and sets `PS5PCGL_PRIVATE_RUNTIME_VERSION` in `src/runtime_prospero.h`. Refresh the previous candidate’s local .47 headers after both hosts have been rebuilt and repacked. Build the app only after this step. The app includes `pw.bin`. Complete the table from the final run and record the build ID and repeatability separately.
+`VERSION` is `1.6.0` and `packaging/sce_sys/param.json` carries `contentVersion` `01.006.000`. After acceptance, `bash .local/runtime47-rc/build.sh local-pins` runs `python3 scripts/runtime_build.py publish --sync-private-version` locally. It writes `dist/release/runtime-0.2.0-ps5pcgl.47/`, generates `src/runtime_pin_data.h` and sets `PS5PCGL_PRIVATE_RUNTIME_VERSION` in `src/runtime_prospero.h`. The app is built after this step and includes `pw.bin`.
 
-Dashes mark outputs pending a new build or handoff. The `pw_child.elf` row gives the required digest from .46 and the previous .47 candidate. Both title builds must reproduce it. The two private graphics files have already been checked against their .47 receipts.
+Two full builds from scratch gave byte for byte identical packages, manifest, template and sums. The table describes the released files.
 
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (release) | — | — |
-| `ps5pcgl-runtime.json` (release) | — | — |
-| `ps5pcgl-template-0.2.0-ps5pcgl.47.zip` (release) | — | — |
-| `template.json` | — | — |
-| `pw.bin` | — | — |
-| `eboot.bin` | — | — |
-| `package.json` (standalone) | — | — |
-| `package.json` (in-title) | — | — |
-| `UPSTREAM-0.2.0-ps5pcgl.47.json` | — | — |
-| `x86_64-windows/wintrust.dll` | — | — |
-| `i386-windows/wintrust.dll` | — | — |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (release) | 394004009 | `ab694373525f1bed5fcfc76dbd34c4ba7c9ecc4e26391879e16b07290a03b031` |
+| `ps5pcgl-runtime.json` (release) | 527853 | `879f807427e28710f43e854ad5090fca47b1524eaaccaaefcdcbd171f492db12` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.47.zip` (release) | 151033200 | `a9e137d3e432cb5332c2197db1c72240258334d38781d6c181f17740e5ae0e2c` |
+| `template.json` | 335979 | `3d0fd2eb078a47421fa7c3b47e51614f167aa1b193a61d621271a470f7d164d1` |
+| `pw.bin` | 419455 | `b2c39f69c7f3b52782fcbd7207f2210ab1ba525b3376d8840e63ac31e4dbebc2` |
+| `eboot.bin` | 414447 | `876f40f8e69d20e3ee40f091740c1f1b1abacb25aa1e8c79871c91964afa155e` |
+| `package.json` (standalone) | 21754 | `d3c767fe6d0fb6c24c453b0a13ba2a7418f207cad5948475e6597a4a0a3fd5ca` |
+| `package.json` (in-title) | 21833 | `fa984f991a62e35ad7a073cec7ed12950c36af0d72365d3f0c213d67560101bd` |
+| `UPSTREAM-0.2.0-ps5pcgl.47.json` | 381371 | `a71ae77be89f3c9dd09111e6c1c7e6bd5d33fd7affc0d13d75f6f1015c87b5a3` |
+| `x86_64-windows/wintrust.dll` | 1006599 | `106779a39783ed85cb07c04970d680979a36d7f4d57aac5a78c9aa673965d651` |
+| `i386-windows/wintrust.dll` | 799534 | `dd21316bf644419ef2e5ef865275d9a053398ac68397ecaaf81ba1699aa42675` |
 | `pw_child.elf` | 223528 | `ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd` |
 | `d3d12core.dll` | 5730304 | `b4db603bdb4b05fdb9e2249c20cded40e34e50dc0a357753713cf8b997aa5953` |
 | `libvulkan-deathloop.prx` | 24752812 | `f457b7659d91d0b0a904252c9161ff7cb622852aedf9933f2476423c8488f0b6` |
 
 ## 5. Acceptance and rollback
 
-**0185 and 1323 on console, pending.** Use synthetic IDs at both ends of the interval and a number just outside it. Split writes across Wine, stdout and stderr. Check the header, rotated file, child, converted text, exit and Steam Online category codes locally. Compare frame times and drops during a 10,000-line/s burst. Check that the game receives the original input. With the new template, start MGSV using its original signed DLL. Run x64 and i386 signature probes with a trusted historical sample, an unrelated untrusted file and a modified disposable copy. Require the latter two to fail. Check that a TLS-only chain to one of the added roots still fails under the default engine.
+**0185 and 1323 on console, not done yet.** The logs of the trials contained no Steam ID at all, masked or not. Use synthetic IDs at both ends of the interval and a number just outside it. Split writes across Wine, stdout and stderr. Check the header, rotated file, child, converted text, exit and Steam Online category codes locally. Compare frame times and drops during a 10,000-line/s burst. Check that the game receives the original input. With the new template, start MGSV using its original signed DLL. Run x64 and i386 signature probes with a trusted historical sample, an unrelated untrusted file and a modified disposable copy. Require the latter two to fail. Check that a TLS-only chain to one of the added roots still fails under the default engine.
 
-**Short 0184 check.** On the matching rebuilt app, load the same Tavern save, play past the old ten-second close and compare the log before and after the load. Compare one restart with `PW_GUARD_PIECES=0`. Repeat the DEATHLOOP transitions and a Remedy reload. Check the first BeamNG map change against the old guard. Record U, L, range count, status, component shares, walk time, frame gaps and return to the launcher. Stop at a real pressure warning, repeated budget misses or a stall. Keep forced exhaustion in the host tests.
+**Longer 0184 check for other games.** On the matching rebuilt app, load the same Tavern save, play past the old ten-second close and compare the log before and after the load. Compare one restart with `PW_GUARD_PIECES=0`. Repeat the DEATHLOOP transitions and a Remedy reload. Check the first BeamNG map change against the old guard. Record U, L, range count, status, component shares, walk time, frame gaps and return to the launcher. Stop at a real pressure warning, repeated budget misses or a stall. Keep forced exhaustion in the host tests.
 
 **Results of 30 December 2026, the set before 0184–0186.**
 

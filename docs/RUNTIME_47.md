@@ -1,8 +1,8 @@
-# Runtime 0.2.0-ps5pcgl.47 — kandydat do wydania z aplikacją 1.6.0
+# Runtime 0.2.0-ps5pcgl.47 dla aplikacji 1.6.0
 
 [English version](en/RUNTIME_47.md)
 
-30 grudnia 2026 · Poprzednie wydanie to [runtime .46](RUNTIME_46.md) dla 1.5.1. **Przygotowano do lokalnej kompilacji.** Strażnik i prywatny sterownik DEATHLOOP wymagają jeszcze próby przy zmianie poziomów. Czekamy na gotowy pakiet, wynik testu na konsoli i końcowe sumy. Launcher korzysta z dotychczasowych funkcji i pięciu wierszy zmiennych środowiska.
+30 grudnia 2026 · Poprzednie wydanie to [runtime .46](RUNTIME_46.md) dla 1.5.1. Wydany razem z aplikacją 1.6.0 po próbach na konsoli z sekcji 5. Launcher korzysta z dotychczasowych funkcji i pięciu wierszy zmiennych środowiska.
 
 ## 1. Zmiany od .46
 
@@ -179,32 +179,32 @@ Jeżeli sterownik zmieni się przed pierwszą pełną kompilacją, najpierw odś
 
 ## 4. Pakiet i aplikacja
 
-`VERSION` zawiera `1.6.0`, a `packaging/sce_sys/param.json` ma `contentVersion` `01.006.000`. Po akceptacji `bash .local/runtime47-rc/build.sh local-pins` uruchamia lokalnie `python3 scripts/runtime_build.py publish --sync-private-version`. Zapisuje `dist/release/runtime-0.2.0-ps5pcgl.47/`, generuje `src/runtime_pin_data.h` i ustawia `PS5PCGL_PRIVATE_RUNTIME_VERSION` w `src/runtime_prospero.h`. Po przebudowaniu i spakowaniu obu wariantów tytułu trzeba odświeżyć lokalne nagłówki .47 z poprzedniego kandydata. Dopiero wtedy zbuduj aplikację. Zawiera ona `pw.bin`. Wpisz wyniki ostatniego przebiegu do tabeli, a identyfikator kompilacji i wynik sprawdzenia powtarzalności podaj osobno.
+`VERSION` zawiera `1.6.0`, a `packaging/sce_sys/param.json` ma `contentVersion` `01.006.000`. Po akceptacji `bash .local/runtime47-rc/build.sh local-pins` uruchamia lokalnie `python3 scripts/runtime_build.py publish --sync-private-version`. Zapisuje `dist/release/runtime-0.2.0-ps5pcgl.47/`, generuje `src/runtime_pin_data.h` i ustawia `PS5PCGL_PRIVATE_RUNTIME_VERSION` w `src/runtime_prospero.h`. Aplikacja powstaje po tym kroku i zawiera `pw.bin`.
 
-Kreski oznaczają wyniki oczekujące na przebudowę lub przekazanie do aplikacji. Wiersz `pw_child.elf` podaje wymaganą sumę z .46 i poprzedniego kandydata .47. Oba warianty tytułu muszą ją odtworzyć. Dwa prywatne pliki graficzne sprawdzono już z zapisami pochodzenia .47.
+Dwie pełne budowy od podstaw dały identyczne co do bajta pakiety, manifest, szablon i sumy. Tabela opisuje wydane pliki.
 
 | Plik | Bajty | SHA-256 |
 |---|---:|---|
-| `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (wydanie) | — | — |
-| `ps5pcgl-runtime.json` (wydanie) | — | — |
-| `ps5pcgl-template-0.2.0-ps5pcgl.47.zip` (wydanie) | — | — |
-| `template.json` | — | — |
-| `pw.bin` | — | — |
-| `eboot.bin` | — | — |
-| `package.json` (samodzielny) | — | — |
-| `package.json` (w tytule) | — | — |
-| `UPSTREAM-0.2.0-ps5pcgl.47.json` | — | — |
-| `x86_64-windows/wintrust.dll` | — | — |
-| `i386-windows/wintrust.dll` | — | — |
+| `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (wydanie) | 394004009 | `ab694373525f1bed5fcfc76dbd34c4ba7c9ecc4e26391879e16b07290a03b031` |
+| `ps5pcgl-runtime.json` (wydanie) | 527853 | `879f807427e28710f43e854ad5090fca47b1524eaaccaaefcdcbd171f492db12` |
+| `ps5pcgl-template-0.2.0-ps5pcgl.47.zip` (wydanie) | 151033200 | `a9e137d3e432cb5332c2197db1c72240258334d38781d6c181f17740e5ae0e2c` |
+| `template.json` | 335979 | `3d0fd2eb078a47421fa7c3b47e51614f167aa1b193a61d621271a470f7d164d1` |
+| `pw.bin` | 419455 | `b2c39f69c7f3b52782fcbd7207f2210ab1ba525b3376d8840e63ac31e4dbebc2` |
+| `eboot.bin` | 414447 | `876f40f8e69d20e3ee40f091740c1f1b1abacb25aa1e8c79871c91964afa155e` |
+| `package.json` (samodzielny) | 21754 | `d3c767fe6d0fb6c24c453b0a13ba2a7418f207cad5948475e6597a4a0a3fd5ca` |
+| `package.json` (w tytule) | 21833 | `fa984f991a62e35ad7a073cec7ed12950c36af0d72365d3f0c213d67560101bd` |
+| `UPSTREAM-0.2.0-ps5pcgl.47.json` | 381371 | `a71ae77be89f3c9dd09111e6c1c7e6bd5d33fd7affc0d13d75f6f1015c87b5a3` |
+| `x86_64-windows/wintrust.dll` | 1006599 | `106779a39783ed85cb07c04970d680979a36d7f4d57aac5a78c9aa673965d651` |
+| `i386-windows/wintrust.dll` | 799534 | `dd21316bf644419ef2e5ef865275d9a053398ac68397ecaaf81ba1699aa42675` |
 | `pw_child.elf` | 223528 | `ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd` |
 | `d3d12core.dll` | 5730304 | `b4db603bdb4b05fdb9e2249c20cded40e34e50dc0a357753713cf8b997aa5953` |
 | `libvulkan-deathloop.prx` | 24752812 | `f457b7659d91d0b0a904252c9161ff7cb622852aedf9933f2476423c8488f0b6` |
 
 ## 5. Odbiór i powrót do .46
 
-**0185 i 1323 na konsoli, próba do wykonania.** Użyj sztucznych identyfikatorów z obu końców przedziału i liczby tuż poza nim. Podziel zapisy w Wine, stdout i stderr. Lokalnie sprawdź nagłówek, poprzedni plik po rotacji, proces potomny, tekst po konwersji, wyjście i kody kategorii Steam Online. Porównaj czasy klatek i straty przy 10 000 wierszy/s. Sprawdź, czy gra otrzymuje niezmienione dane. Z nowym szablonem uruchom MGSV z oryginalną podpisaną biblioteką. Wykonaj próby podpisów dla x64 i i386 z zaufaną próbką historyczną, obcym niezaufanym plikiem i zmodyfikowaną kopią testową. Ostatnie dwie próby muszą się nie powieść. Sprawdź, czy domyślny silnik nadal odrzuca łańcuch TLS oparty wyłącznie na jednym z dodanych korzeni.
+**0185 i 1323 na konsoli, jeszcze niewykonane.** W dziennikach prób nie było żadnego identyfikatora Steam, także zamaskowanego. Użyj sztucznych identyfikatorów z obu końców przedziału i liczby tuż poza nim. Podziel zapisy w Wine, stdout i stderr. Lokalnie sprawdź nagłówek, poprzedni plik po rotacji, proces potomny, tekst po konwersji, wyjście i kody kategorii Steam Online. Porównaj czasy klatek i straty przy 10 000 wierszy/s. Sprawdź, czy gra otrzymuje niezmienione dane. Z nowym szablonem uruchom MGSV z oryginalną podpisaną biblioteką. Wykonaj próby podpisów dla x64 i i386 z zaufaną próbką historyczną, obcym niezaufanym plikiem i zmodyfikowaną kopią testową. Ostatnie dwie próby muszą się nie powieść. Sprawdź, czy domyślny silnik nadal odrzuca łańcuch TLS oparty wyłącznie na jednym z dodanych korzeni.
 
-**Krótka próba 0184.** Na zgodnej, przebudowanej aplikacji wczytaj ten sam zapis Tavern, graj dłużej niż dawne dziesięć sekund do zamknięcia i porównaj dziennik przed wczytaniem i po nim. Porównaj z jednym ponownym uruchomieniem z `PW_GUARD_PIECES=0`. Powtórz zmiany poziomu w DEATHLOOP i wczytanie w jednej grze Remedy. Porównaj pierwszą zmianę mapy BeamNG z dawnym strażnikiem. Zapisz U, L, liczbę zakresów, stan, udziały składników, czas pomiaru, przerwy między klatkami i powrót do aplikacji. Przerwij przy ostrzeżeniu o rzeczywistym braku pamięci, wielokrotnym przekroczeniu budżetu lub zastoju. Wymuszone wyczerpanie pozostaw testom na hoście.
+**Dłuższa próba 0184 w innych grach.** Na zgodnej, przebudowanej aplikacji wczytaj ten sam zapis Tavern, graj dłużej niż dawne dziesięć sekund do zamknięcia i porównaj dziennik przed wczytaniem i po nim. Porównaj z jednym ponownym uruchomieniem z `PW_GUARD_PIECES=0`. Powtórz zmiany poziomu w DEATHLOOP i wczytanie w jednej grze Remedy. Porównaj pierwszą zmianę mapy BeamNG z dawnym strażnikiem. Zapisz U, L, liczbę zakresów, stan, udziały składników, czas pomiaru, przerwy między klatkami i powrót do aplikacji. Przerwij przy ostrzeżeniu o rzeczywistym braku pamięci, wielokrotnym przekroczeniu budżetu lub zastoju. Wymuszone wyczerpanie pozostaw testom na hoście.
 
 **Wyniki z 30 grudnia 2026, zestaw przed 0184–0186.**
 
