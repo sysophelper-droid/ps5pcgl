@@ -53,9 +53,9 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "",
-    "eboot_build_id": "",
-    "child_loader_sha256": "",
+    "eboot_sha256": "876f40f8e69d20e3ee40f091740c1f1b1abacb25aa1e8c79871c91964afa155e",
+    "eboot_build_id": "0acc5a1f8200c56e976f7e6733484fd2ba9b8143",
+    "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
       {
@@ -1570,7 +1570,7 @@
       "note": "wineboot writes timestamps into the registry; every build has another zip digest. The reference digest is the 2026-10-25 build tested with src/runtime_prospero.c.",
       "content_version": "0.2.0-ps5steam.1",
       "content_zip_sha256": "3a0e7209c7fdf789cf592c052b69038f01c434a435fabfa0424c1f1e90a34468",
-      "zip_sha256": "",
+      "zip_sha256": "867b32df4d0ea30f2959c6474e55ee47e7e9d83ecab9625c6bc69a9c4fe9407c",
       "previous_zip_sha256": {
         "0.2.0-ps5steam.2": "3c71fccd6dd25b2a64baf1b06a215ab196a717641aa69c0d295a92f7354d2b89",
         "0.2.0-ps5steam.3": "0779e0531c95f81cdaf2b69a39754bb5b0644c31c4583323ae34892053217eae",
@@ -1712,17 +1712,19 @@
           "template": "drive_c/windows/system32/wintrust.dll",
           "previous_sha256": "dc2469677fc37938626aaaaf14f3999d7641ca188e70fc687ef56b1b7fac83d9",
           "previous_template_sha256": "2ae1c218b2ad903f5ba99ae741c31771fcf9aebf2e65ab37d0e649f60ec26dda",
-          "sha256": "",
-          "size": 0
+          "sha256": "106779a39783ed85cb07c04970d680979a36d7f4d57aac5a78c9aa673965d651",
+          "size": 1006599
         },
         "i386-windows/wintrust.dll": {
           "template": "drive_c/windows/syswow64/wintrust.dll",
           "previous_sha256": "cf35a53f7da5064eb66b4d86c699dc50d0438d527bc4889a33e9bf8b88337813",
           "previous_template_sha256": "15d861c09e33016664fc5fc4138f48f9503fedb630f02bfa8fe9b8ae9f549738",
-          "sha256": "",
-          "size": 0
+          "sha256": "dd21316bf644419ef2e5ef865275d9a053398ac68397ecaaf81ba1699aa42675",
+          "size": 799534
         }
-      }
+      },
+      "derivation_0.2.0-ps5pcgl.47": "Base .1 with .47 overlay including wintrust.dll x64/i386 and DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template",
+      "files_0.2.0-ps5pcgl.47": 1934
     }
   },
   "files_sha256": {
@@ -2799,6 +2801,11 @@
         "date": "2026-12-29",
         "changed_vs_0.2.0-ps5pcgl.45": "0167-0180, Wine 1308-1320, DEATHLOOP vkd3d 0003-0007 and RADV 0022-0025",
         "wine_series": "320 patches, 82f712382573b6e1ce33fdbc14b5ef303b4d34e90d9ed74378166b8fe0197562"
+      },
+      "runtime_0.2.0-ps5pcgl.47": {
+        "date": "2026-12-30",
+        "changed_vs_0.2.0-ps5pcgl.46": "0181-0186, Wine 1321-1323, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001",
+        "wine_series": "323 patches, 10b5fcc24e34c80f0379d6d519cd5252b34b54e4fc93d86a71ad1a51cb2264ec"
       }
     },
     "previous_modules_sha256": {
