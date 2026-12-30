@@ -2679,6 +2679,7 @@ sys.launch.decision_epic = Epic Cloud is waiting for your decision.
 sys.launch.decision_gog = GOG Cloud is waiting for your decision.
 sys.launch.decision_steam = Steam Cloud is waiting for your decision.
 sys.launch.pending_remote = Another device may be playing or uploading saves right now.
+sys.launch.note.aow3_guest = In the Age of Wonders III launcher, choose Guest and press Play.
 sys.launch.note.epic_offline = No connection to Epic: the game started offline (some games require sign-in).
 sys.launch.note.cloud_offline = No connection — the cloud saves were not synced.
 sys.launch.note.cached_licence = License and game data from the saved library (no connection to Steam).

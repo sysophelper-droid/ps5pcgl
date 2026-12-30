@@ -153,6 +153,7 @@ struct UiBridge {
     int cloud_notice_pending, notice_next;   /* protect the manual result through presentation */
     /* launch flow */
     uint32_t launch_counter;    /* UiLaunch.session source */
+    uint32_t continuation_session; /* only the automatic follow-up can consume the launcher's command */
     uint32_t job_session, job_appid; unsigned job_kind; int job_rc, job_error, job_done;
     UiLaunchReport report; int recover_rc, recover_done;
     uint64_t launch_at;         /* CLOUD: step start; STARTING: LAN stop deadline; WAITING: deadline; RESULT: result time */
@@ -550,6 +551,7 @@ static void *worker(void *context)
              * waited in the queue does not run; a live one clears any earlier
              * cancel request here, under the lock the cancel is issued with. */
             int launch_live = (extra & (JOB_PREFLIGHT | JOB_LAUNCH)) && session;
+            int continuation = launch_live && session == b->continuation_session;
             if (launch_live && b->ops.launch_arm) b->ops.launch_arm(b->ops.context);
             GameProfile *work = b->worker_edit;   /* worker-only buffer */
             if (extra & JOB_EDIT_SAVE) *work = *b->edit_out;
@@ -599,11 +601,13 @@ static void *worker(void *context)
             UiProfileSummary summary;
             if (!launch_live) error = UI_LAUNCH_E_CANCELLED;
             else if (extra & JOB_PREFLIGHT) {
-                rc = b->ops.launch_preflight ? b->ops.launch_preflight(b->ops.context, launch_appid, &error) : -1;
+                rc = b->ops.launch_preflight ? b->ops.launch_preflight(b->ops.context, launch_appid, continuation, &error) : -1;
                 /* The stored profile (the editor's save went first) decides the Cloud step of this launch. */
                 memset(&summary, 0, sizeof(summary));
                 /* 1.4.3 review: a profile that cannot be read gives no automatic download (never a guess) */
-                if (!rc && b->ops.profile_read)
+                /* Cloud surrounds the whole game, with no transfer between the launcher and the game. */
+                if (continuation) cloud_mode = GAME_CLOUD_OFF;
+                else if (!rc && b->ops.profile_read)
                     cloud_mode = b->ops.profile_read(b->ops.context, launch_appid, &summary) >= 0 ? (int)summary_cloud_mode(&summary) : GAME_CLOUD_OFF;
             }
             else if (extra & JOB_LAUNCH) rc = b->ops.launch_start ? b->ops.launch_start(b->ops.context, launch_appid, &error) : -1;
@@ -624,7 +628,7 @@ static void *worker(void *context)
                 int default_off;
                 if (extra & JOB_PREFS_LOAD) { UiPrefs read; memset(&read, 0, sizeof(read)); perf_apply(&read, perf_rc, perf_in, perf_size); default_off = read.cloud_off; }
                 else { pthread_mutex_lock(&b->lock); default_off = b->cloud_default_off; pthread_mutex_unlock(&b->lock); }
-                if (!recover && report.appid && !ui_cloud_effective_off(report_cloud_mode(&report), default_off != 0) && b->ops.cloud_pending_add)
+                if (!recover && report.appid && !report.continuation && !ui_cloud_effective_off(report_cloud_mode(&report), default_off != 0) && b->ops.cloud_pending_add)
                     (void)b->ops.cloud_pending_add(b->ops.context, report.appid);
             }
             pthread_mutex_lock(&b->lock);
@@ -2655,7 +2659,7 @@ static void pending_poll(UiBridge *b, const NetworkStatus *n)
         return;
     }
 }
-static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
+static int launch_begin(UiBridge *b, uint32_t appid, const char *name, int automatic)
 {
     UiLaunch *l = &b->model.launch;
     if (!b->ops.launch_preflight || !b->ops.launch_start || !b->thread_started) { errno = ENOSYS; return -1; }
@@ -2669,6 +2673,9 @@ static int launch_begin(UiBridge *b, uint32_t appid, const char *name)
     l->state = UI_LAUNCH_PREFLIGHT; l->appid = appid;
     if (!++b->launch_counter) ++b->launch_counter;
     l->session = b->launch_counter;
+    if (automatic && b->report.continuation && b->report.appid == appid) {
+        pthread_mutex_lock(&b->lock); b->continuation_session = l->session; pthread_mutex_unlock(&b->lock);
+    }
     l->steps[UI_LAUNCH_STEP_CHECK] = UI_STEP_ACTIVE;
     copy_name(l->name, name);
     launch_job(b, JOB_PREFLIGHT);
@@ -2688,7 +2695,7 @@ static int launch_request(UiBridge *b, uint32_t appid, const char *name)
             notice(b, sign_in_notice(PROVIDER_EPIC)); return 1;
         }
     }
-    if (launch_begin(b, appid, name)) {
+    if (launch_begin(b, appid, name, 0)) {
         notice(b, errno == EBUSY ? UI_NOTICE_BUSY : errno == EAGAIN ? UI_NOTICE_RESTART_REQUIRED : UI_NOTICE_UNAVAILABLE);
         return 1;
     }
@@ -2720,7 +2727,8 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         l->stage = p.stage < UI_LAUNCH_STAGE_COUNT ? p.stage : 0;
         l->stage_total = p.total; l->stage_done = p.done <= p.total ? p.done : p.total;
     }
-    if (recovered && report.appid && l->state == UI_LAUNCH_IDLE) {
+    if (recovered && report.appid) b->returned = 1;
+    if (recovered && report.appid && !report.continuation && l->state == UI_LAUNCH_IDLE) {
         /* Back from a game: show how it ended, then upload its saves. */
         memset(l, 0, sizeof(*l));
         l->state = UI_LAUNCH_RESULT; l->appid = report.appid;
@@ -2731,7 +2739,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
         l->memory_fix = report.memory_offer && b->ops.memory_fix ? UI_MEMFIX_ASK : UI_MEMFIX_NONE;   /* 1.4.5 */
         int short_session = report.started_at && report.ended_at >= report.started_at &&
                             report.ended_at - report.started_at < SESSION_MEMFIX_WINDOW_S;
-        b->returned=1;l->online_failure=report.online_failure;l->playing_blocked=report.playing_blocked;
+        l->online_failure=report.online_failure;l->playing_blocked=report.playing_blocked;
         if(l->online_failure<=1&&report.online_start_stage>=SO_STAGE_TITLE&&report.online_start_stage<=SO_STAGE_SUD)
             m->last_launch_codes.online_stage=l->online_stage=report.online_start_stage;
         else if(l->online_failure&&l->online_failure<=14)
@@ -2764,7 +2772,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
             else if (provider >= 0) notice(b, sign_in_notice(provider));   /* a tile of a signed-out platform's game */
             else {
                 if (l->state == UI_LAUNCH_RESULT) l->state = UI_LAUNCH_IDLE;
-                if (launch_begin(b, appid, known ? g.name : "")) notice(b, UI_NOTICE_UNAVAILABLE);
+                if (launch_begin(b, appid, known ? g.name : "", 1)) notice(b, UI_NOTICE_UNAVAILABLE);
             }
         }
     }

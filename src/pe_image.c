@@ -450,7 +450,7 @@ static int find_directory(const PeInstallFile *files,size_t count,const char *di
 static int role_rank(int role){return role==PE_ROLE_GAME?0:role==PE_ROLE_LAUNCHER?1:2;}
 static int blocked_role(int role){return role==PE_ROLE_THIRD_PARTY||role==PE_ROLE_ANTICHEAT||role==PE_ROLE_TOOL;}
 /* A debug build can be much larger than the game. Keep it when it is the only build.
- * AoW3's Qt launcher cannot start the game, and its tools can win the size ranking too. */
+ * Detect AoW3's game even when its tools win the size ranking. Guest setup is decided at launch. */
 long pe_release_sibling(const PeInstallFile *files,size_t count,const char *chosen){
  char path[PE_PATH_MAX];
  if(!files||pe_normalize_path(chosen,path,sizeof(path)))return -1;

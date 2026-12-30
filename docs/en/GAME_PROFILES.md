@@ -85,8 +85,8 @@ paths from the manifest, separator `/`). Rules:
    When automatic selection picks `X_Debug.exe` and the same folder contains a game named `X.exe`, the app starts `X.exe`
    regardless of size or letter case. A lone debug build stays available. This also applies to the game behind a launcher,
    Epic and GOG manifests and the local scan's result at launch. In Age of Wonders III, `AoW3.exe` takes precedence over
-   `AoW3Launcher.exe`, the editors and the package manager in the same folder. The Qt launcher failed to create the game process.
-   If the game hands control back to this launcher, the app discards that handoff when saving the next session's start file.
+   `AoW3Launcher.exe`, the editors and the package manager in the same folder. The offline guest setup below
+   can temporarily start the launcher. The app refuses a hand-off back to the launcher from the game to prevent a loop.
 2a′. A file next to the chosen `<stem>.exe` in the same folder: `<stem>_game.exe` (EOS bootstrapper, Trine 4) or — since 1.0.8 —
    `<stem>Sub.exe` (the Qt launcher of Fahrenheit: Indigo Prophecy, 312840, whose libraries are in `Fahrenheit.exe.local/`,
    a folder Wine does not search) — that file is chosen, as in 2a.
@@ -183,7 +183,7 @@ paths from the manifest, separator `/`). Rules:
    size, version resource), a file beside it, or a Steam appid; at every start, the player's choices win.
    | Game | File / condition | Recipe |
    | --- | --- | --- |
-   | Age of Wonders III | 32-bit `AoW3.exe` (Steam 226840, by file name outside Steam) | Adds `-profile "GUEST" -offline` together at launch. Skips both with Steam Online enabled, with player arguments (even an empty override), or when the command already selects a profile or online/offline mode. Keeps the player's start file. |
+   | Age of Wonders III | 32-bit `AoW3.exe` (Steam 226840, by file name outside Steam) | Automatic offline play uses the adjacent `AoW3Launcher.exe` to create a missing guest profile. With a usable profile or no launcher, the game starts with `-profile "GUEST" -offline`. See the exceptions below. |
    | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` beside it when missing (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` of the desktop `-refreshrate 60 -fullscreen`, one per line); `d3d9.weakRenderTargetFlushHint = True` |
    | GTA: San Andreas | `gta_sa.exe`, `gta-sa.exe` | `d3d9.asyncSmallReadback = True`, `d3d9.padVsOutputs = True`, `dxvk.numCompilerThreads = 4` |
    | Black Mesa | `bms.exe` or Steam 362890 | `-oldgameui` (the 2020 Qt menu is a shared Direct3D texture DXVK cannot create without `VK_KHR_external_memory_win32`) |
@@ -205,12 +205,21 @@ paths from the manifest, separator `/`). Rules:
    | Death Stranding (since 1.4.3) | `DeathStranding.exe` (Epic build; not the generic `ds.exe`) | env line `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512) unless the profile names `PW_PS5_VIRTUAL_LIMIT` itself: the address space the game is told of ends where the title can map (Wine 1260 in runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); since 1.4.4 also the line `PW_PS5_HIGH_RESERVE_SHIFT=1` (each line on its own: a profile with `PW_PS5_HIGH_RESERVE_SHIFT=0` turns off only that one): fixed reservations beyond the title's address space are moved by one offset below its limit (Wine 1266 in runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); an older runtime ignores both variables |
    | Death Stranding from Steam and Director's Cut (since 1.4.5) | Steam 1190460 and 1850570 (any start file); outside Steam (Epic: Director's Cut) `ds.exe` only with the file's traits: 64-bit PE, 8–2048 MiB, its version resource's `ProductName` or `FileDescription` holds "DEATH STRANDING" (any case; `pe_version_string`) | the same two env lines as above (bit `RECIPE_ENV` 512, each yields to the profile); other `ds.exe` files (no version resource, another product name, smaller, 32-bit) do not match. The traits of the non-Epic builds are assumed from the engine (Decima) — not checked on a Steam/DC copy (host tests on synthetic PEs) |
 
-   **Age of Wonders III.** Offline play on Steam was confirmed on the console after opening the launcher once.
-   The `.46` template contains no `Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]`. The app leaves that profile untouched.
-   On a fresh prefix, check whether the game creates it and can load a save after a restart. GOG, other editions and
-   Steam Online need separate trials. With Steam Online the app still starts the game directly and leaves account selection
-   to the game. If an old profile saved a handoff to the launcher, restore automatic selection for the start file and arguments.
-   The app passes a manually entered `-offline` even with Steam Online enabled.
+   **Age of Wonders III (local 1.5.2 candidate).** On a fresh prefix, the Steam game handed control back to the launcher.
+   With automatic settings and Steam Online off, the launch screen now prompts you to choose **Guest** and press **Play**
+   in the launcher. The app starts the launcher without adding the guest arguments. The launcher creates the profile
+   and hands the game back to the app. The app runs `AoW3.exe` immediately with the supplied arguments and working
+   folder. This hand-off applies once and leaves the saved launch settings unchanged.
+
+   On each launch the app checks `drive_c/users/prospero/Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]` in the
+   prefix for two nonempty regular files, `GUEST[OFFLINE].APS` and `GUEST[OFFLINE].APD`. The check ignores letter
+   case and follows no symbolic links. The app never creates or edits the guest files. With both files present,
+   subsequent starts go straight to the game. GOG, Epic and local copies use the same file name rule.
+
+   The app keeps the player's start file. Selecting the engine manually retains its usual offline arguments.
+   Custom arguments (even an empty override), a command that specifies a profile or online/offline mode, and
+   Steam Online all disable automatic guest setup and the guest arguments. A manually entered `-offline` still passes
+   through. To clear a launcher choice saved by an older build, restore automatic file and argument selection.
 
    A recipe's DXVK memory (2048–6144 MiB) replaces the 4096 MiB of `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; a recipe's `dxvk.conf`
    lines go with the budget into `<prefix>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — an env line's

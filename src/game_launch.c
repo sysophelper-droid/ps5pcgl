@@ -49,6 +49,7 @@
 #include "steam2_stub_data.h"
 #include "cef_proxy.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
@@ -303,7 +304,7 @@ static int ends_ci(const char *s,const char *suffix)
 }
 static const char *leaf(const char *p){const char *s=strrchr(p,'/');return s?s+1:p;}
 #define HANDOFF_FILE ".ps5steam-handoff"          /* in the prefix: the program a launcher started (Wine 1069) */
-#define HANDOFF_DIR_FILE ".ps5steam-handoff-dir"  /* in the prefix: the game folder of that session */
+#define HANDOFF_DIR_FILE ".ps5steam-handoff-dir"  /* game folder, plus the expected EXE on a temporary AoW3 launch */
 #define HANDOFF_EPIC_FILE ".ps5steam-handoff-epic" /* in the prefix: "<start file>\n<0|1>\n" - the handed program, and whether its
                                                   * launcher gave it Epic's account words (Amnesia: no; Epic adds them only to its own) */
 #define UNWRAP_ORIG ".ps5steam-orig"   /* the original program of an in-place unwrap (Unity games) */
@@ -941,7 +942,7 @@ typedef struct {
  * resource (an assumption from the Epic build's traits, not checked on a Steam/DC copy - docs/GAME_PROFILES.md). */
 static const RecipeExe ds_exe={64,8,2048,"DEATH STRANDING"};
 static const char beam_engine[]="BeamNG.drive.x64.exe";
-static const char aow3_engine[]="AoW3.exe";
+static const char aow3_engine[]="AoW3.exe",aow3_launcher[]="AoW3Launcher.exe";
 static const GameRecipe recipes[]={
     /* Age of Wonders III: the offline command of its Qt launcher, as one unit (build_spec). */
     {226840,aow3_engine,NULL,0,0,NULL,"-profile \"GUEST\" -offline",NULL,NULL,NULL,0,NULL,0,NULL,NULL},
@@ -1077,6 +1078,57 @@ static const char *task_args(const Work *w){return w->epic.launch_args[0]?w->epi
 static int aow3_mode(const char *args)
 {
     return ci_contains(args,"-profile")||ci_contains(args,"-online")||ci_contains(args,"-offline");
+}
+/* Wine's guest files belong to the game. Walk from the prefix without following
+ * links, including at the intermediate directories. No particular file sizes or IDs. */
+static int aow3_guest_ready(const char *prefix)
+{
+    static const char *const parts[]={"drive_c","users","prospero","Documents","My Games","AoW3","Profiles","GUEST[OFFLINE]"};
+    const int flags=O_RDONLY|O_DIRECTORY|O_NOFOLLOW;
+    int fd=openat(AT_FDCWD,prefix,flags);
+    for(size_t i=0;i<sizeof(parts)/sizeof(*parts);++i){
+        if(fd<0)return 0;
+        DIR *dir=fdopendir(fd);
+        if(!dir){close(fd);return 0;}
+        struct dirent *entry;int child=-1;
+        while((entry=readdir(dir))){
+            if(ieq(entry->d_name,parts[i])&&(child=openat(fd,entry->d_name,flags))>=0)break;
+        }
+        closedir(dir);fd=child;
+    }
+    if(fd<0)return 0;
+    DIR *dir=fdopendir(fd);
+    if(!dir){close(fd);return 0;}
+    struct dirent *entry;int aps=0,apd=0;
+    while(!(aps&&apd)&&(entry=readdir(dir))){
+        const char *name=entry->d_name;
+        int is_aps=ieq(name,"GUEST[OFFLINE].APS");
+        if(!is_aps&&!ieq(name,"GUEST[OFFLINE].APD"))continue;
+        struct stat st;
+        if(!fstatat(fd,name,&st,AT_SYMLINK_NOFOLLOW)&&S_ISREG(st.st_mode)&&st.st_size>0){
+            if(is_aps)aps=1;else apd=1;
+        }
+    }
+    closedir(dir);return aps&&apd;
+}
+/* Keep the detected engine in the game profile. Substitute its actual sibling
+ * only in the runtime command, using Z: for Wine's hand-off back into the install. */
+static int aow3_first_launch(Work *w)
+{
+    const GameProfile *p=&w->profile;RuntimeLaunchSpec *s=&w->spec;
+    if((p->overrides&GAME_OVERRIDE_EXECUTABLE)||aow3_guest_ready(w->prefix)||!start_file_present(w->game,p->executable))return 0;
+    char folder[GAME_PROFILE_PATH],dir[PATH];folder_of(p->executable,folder,sizeof(folder));
+    if(join(dir,sizeof(dir),w->game,folder[0]?folder:"."))return 0;
+    DIR *d=opendir(dir);if(!d)return 0;
+    struct dirent *e;int found=0;
+    while((e=readdir(d))){
+        if(!ieq(e->d_name,aow3_launcher))continue;
+        char rel[GAME_PROFILE_PATH];
+        if(snprintf(rel,sizeof(rel),"%s%s%s",folder,folder[0]?"/":"",e->d_name)>=(int)sizeof(rel)||!start_file_present(w->game,rel))continue;
+        strcpy(s->executable,rel);s->windows_dir[0]=0;
+        found=1;break;
+    }
+    closedir(d);return found;
 }
 /* The words of add that the arguments lack go to their end and to w->engine_args (the Epic and GOG lines add them as well); a word
  * that does not fit is left out. Returns the words added. */
@@ -1370,6 +1422,12 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* Per-game recipe (A24): of the profile's start file (the player's or the detected one), every start. */
     const GameRecipe *recipe=recipe_for(appid,w->game,p->executable);unsigned took=0;
     if(recipe&&recipe->program==aow3_engine&&(s->arch!=32||r->online))recipe=NULL;
+    /* Recheck the target after the install and player settings have been reloaded.
+     * A stale continuation must never automatically run a different program. */
+    const GameLaunchHandoff *handoff=o->handoff;
+    if(handoff&&(!recipe||recipe->program!=aow3_engine||handoff->appid!=appid||!ieq(handoff->exe,p->executable)||
+                 (p->overrides&(GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS))||!start_file_present(w->game,p->executable)))
+        return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
     const D3d12Game *kit=recipe?d3d12_game(p->executable):NULL;
     if(kit) {   /* w->runtime is empty when Epic builds its line again */
         char buffer[PATH];if(!d3d12_recipe(kit,p,w->runtime[0]?w->runtime:runtime_dir(o,buffer,sizeof(buffer)),caps)) recipe=NULL;
@@ -1472,9 +1530,16 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* The guest profile belongs to offline play. With Steam Online still bypass the launcher, but let the game
      * choose the account. Even an explicitly empty argument line opts out. Never append half a profile switch. */
     if(recipe&&recipe->program==aow3_engine){
-        if(!(p->overrides&GAME_OVERRIDE_ARGUMENTS)&&!aow3_mode(s->arguments)&&
-           !aow3_mode(task_args(w))&&!aow3_mode(w->epic.launch_command)&&spec_add_row(w,s,recipe->arguments,strlen(recipe->arguments))>0)
-            took|=RECIPE_ARGUMENTS;
+        if(handoff){
+            /* Play hands over a complete command, even if the profile is still incomplete. */
+            r->handoff=*handoff;
+            copy_utf8(s->arguments,sizeof(s->arguments),handoff->args);
+            if(!(p->overrides&GAME_OVERRIDE_WORKING_DIR))copy_utf8(s->working_dir,sizeof(s->working_dir),handoff->wd);
+        }else if(!(p->overrides&GAME_OVERRIDE_ARGUMENTS)&&!aow3_mode(s->arguments)&&
+                 !aow3_mode(task_args(w))&&!aow3_mode(w->epic.launch_command)){
+            r->aow3_launcher=(uint8_t)aow3_first_launch(w);
+            if(!r->aow3_launcher&&spec_add_row(w,s,recipe->arguments,strlen(recipe->arguments))>0)took|=RECIPE_ARGUMENTS;
+        }
     }else if(recipe&&recipe->arguments&&!own_crash_args&&
        !(unreal_api_named(recipe->arguments)&&(unreal_api_named(s->arguments)||unreal_api_named(task_args(w))))&&
        spec_add_words(w,s,recipe->arguments))
@@ -1658,7 +1723,10 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         char a[RUNTIME_ENV_SIZE],b[RUNTIME_ENV_SIZE],path[PATH];
         if(snprintf(a,sizeof(a),"PW_HANDOFF=%s/" HANDOFF_FILE,w->prefix)<(int)sizeof(a)&&snprintf(b,sizeof(b),"PW_HANDOFF_DIR=%s",w->game)<(int)sizeof(b)&&
            prospero_env_check(a,0)==PROSPERO_ENV_OK&&prospero_env_check(b,0)==PROSPERO_ENV_OK&&!join(path,sizeof(path),w->prefix,HANDOFF_FILE)) {
-            if((!unlink(path)||errno==ENOENT)&&!join(path,sizeof(path),w->prefix,HANDOFF_DIR_FILE)&&runtime_write_atomic(path,w->game,strlen(w->game),0644)>=0) {
+            /* Only our temporary launcher may request an immediate start of this exact sibling. */
+            char folder[PATH];int n=snprintf(folder,sizeof(folder),"%s%s%s",w->game,r->aow3_launcher?"\n":"",r->aow3_launcher?p->executable:"");
+            if(n>0&&n<(int)sizeof(folder)&&(!unlink(path)||errno==ENOENT)&&!join(path,sizeof(path),w->prefix,HANDOFF_DIR_FILE)&&
+               runtime_write_atomic(path,folder,(size_t)n,0644)>=0) {
                 copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,a);copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,b);
             }
         }
@@ -1700,7 +1768,8 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
     /* Epic: the account line is built from the profile's arguments - those and the words added above (engine rules, recipes;
      * the profile's own words alone when both do not fit). */
     {size_t a=strlen(p->arguments),e=strlen(w->engine_args);
-     if(e&&a+1+e<sizeof(w->epic_args)) snprintf(w->epic_args,sizeof(w->epic_args),"%s%s%s",p->arguments,a?" ":"",w->engine_args);
+     if(r->handoff.appid)copy_utf8(w->epic_args,sizeof(w->epic_args),r->handoff.args);
+     else if(e&&a+1+e<sizeof(w->epic_args)) snprintf(w->epic_args,sizeof(w->epic_args),"%s%s%s",p->arguments,a?" ":"",w->engine_args);
      else copy_utf8(w->epic_args,sizeof(w->epic_args),p->arguments);}
     /* "Log diagnostyczny Wine" / "Własne kanały Wine" (the own list wins): [debug] winedebug, written by the generator only
      * for RUNTIME_CAP_WINE_DEBUG. The list itself never reaches the diagnostics. */
@@ -2993,7 +3062,8 @@ static int prepare_epic_locked(const GameLaunchOps *o,uint32_t appid,atomic_int 
     if(runtime_presets_install(r->caps,&written)) return fail(r,GAME_LAUNCH_E_PROFILE,errno,I18N_MOD_LAUNCH_REASON_PRESETS);
     if(build_spec(o,w,appid,r->caps,r)) return -1;
     dxvk_choice(o,w,r);   /* C37: DXVK 3.1.1 or the template's in the prefix (best effort) */
-    if((w->handed=(uint8_t)handoff_recorded(appid,p,NULL))==1||epic_eos_portal(w->epic.app_name)) online=0;   /* no account words */
+    w->handed=r->handoff.appid?(r->handoff.epic_words?2:1):(uint8_t)handoff_recorded(appid,p,NULL);
+    if(w->handed==1||epic_eos_portal(w->epic.app_name)) online=0;   /* no account words */
     if(online) {
         EpicSession probe;memset(&probe,0,sizeof(probe));memset(probe.account_id,'0',32);
         char ovt_win[EPIC_LAUNCH_PATH_MAX+1],dir[PATH],name[48];ovt_win[0]=0;
@@ -3174,7 +3244,9 @@ static int prepare_gog_locked(const GameLaunchOps *o,uint32_t appid,atomic_int *
     if(build_spec(o,w,appid,r->caps,r)) return -1;
     dxvk_choice(o,w,r);   /* C37: DXVK 3.1.1 or the template's in the prefix (best effort) */
     /* the FileTask's words, the player's, then the words build_spec added (engine rules, the fixes table, a recipe), as an Epic line */
-    {char words[GOG_LAUNCH_LINE_MAX+1];const char *pa=w->profile.arguments;size_t a=strlen(pa),e=strlen(w->engine_args);
+    if(r->handoff.appid){
+        if(gog_launch_line(NULL,r->handoff.args,w->spec.arguments))return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,I18N_MOD_LAUNCH_REASON_ARGS_LONG);
+    }else{char words[GOG_LAUNCH_LINE_MAX+1];const char *pa=w->profile.arguments;size_t a=strlen(pa),e=strlen(w->engine_args);
      if(e&&a+1+e<sizeof(words)){snprintf(words,sizeof(words),"%s%s%s",pa,a?" ":"",w->engine_args);pa=words;}
      if(gog_profile_line(w,pa,w->spec.arguments)) return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,I18N_MOD_LAUNCH_REASON_ARGS_LONG);}
     int render=runtime_profile_render(&w->spec,r->caps,w->text,sizeof(w->text),NULL);
@@ -3492,9 +3564,11 @@ static int start_epic_profile(const GameLaunchOps *o,uint32_t appid,uint32_t cap
      if(exe[0]&&!join(path,sizeof(path),w->game,exe)&&!pe_reader_file(&reader,path)){
          if(pe_parse(&reader,&w->image))memset(&w->image,0,sizeof(w->image));pe_reader_close(&reader);
          if(w->image.arch)engine_hints(w,exe);}}   /* the engine's words (Unity, Godot, NW.js) reach the Epic line as at prepare */
-    if(build_spec(o,w,appid,caps,r)) return -1;
+    GameLaunchOps launch=*o;launch.handoff=prepared&&prepared->handoff.appid?&prepared->handoff:NULL;
+    if(build_spec(&launch,w,appid,caps,r)) return -1;
     int online=o->epic_session&&o->epic_exchange&&!o->epic_session(o->context,&w->session);
-    if((w->handed=(uint8_t)handoff_recorded(appid,&w->profile,NULL))==1) {
+    w->handed=r->handoff.appid?(r->handoff.epic_words?2:1):(uint8_t)handoff_recorded(appid,&w->profile,NULL);
+    if(w->handed==1) {
         /* Launcher.exe handed this program over without Epic's words: none now either (Amnesia: its command line is a path). */
         epic_session_wipe(&w->session);
         if(epic_line(w,1,w->spec.arguments)) return fail(r,GAME_LAUNCH_E_PROFILE,EINVAL,NO_REASON);
@@ -3726,10 +3800,6 @@ static void merge_session(GameProfile *p,const void *ctx)
     }
     if(compat>=0){p->compat=(uint8_t)compat;p->reason=GAME_REASON_NONE;game_note_set(&p->compat_code,p->compat_note,sizeof(p->compat_note),note,0,0);}
 }
-/* A launcher handed its game over (Wine 1069-1072): "<Windows path>\n<command line>\n<working folder>\n" in the prefix.
- * The program, inside the session's game folder, becomes the start file with the command line's words after its own and
- * that working folder; the file goes. 1 taken, 0 none, -1 refused. */
-typedef struct {char exe[GAME_PROFILE_PATH],args[GAME_PROFILE_ARGUMENTS],wd[GAME_PROFILE_PATH];int epic_words;} Handoff;
 /* An Epic portal word a launcher passes on (-AUTH_*, -epic*, -EpicPortal): one-time codes and the account, never kept. */
 static int epic_word(const char *w,size_t n){return (n>=6&&!strncasecmp(w,"-AUTH_",6))||(n>=5&&!strncasecmp(w,"-epic",5));}
 /* The words of args without Epic's (in place); how many went. Quoted words are kept as they are. */
@@ -3761,8 +3831,9 @@ static int dos_to_rel(const char *dos,const char *game,char *out,size_t cap)
     if(storage_relative_path_check(unix_path+g+1)!=STORAGE_NAME_OK) return -1;
     memcpy(out,unix_path+g+1,strlen(unix_path+g+1)+1);return 0;
 }
-/* 0 absent, -1 invalid, 1 accepted, 2 blocked executable role. */
-static int handoff_read(uint32_t appid,Handoff *h)
+/* Wine 1069-1072: consume "<Windows path>\n<command line>\n<working folder>\n" in the prefix.
+ * 0 absent, -1 invalid, 1 accepted, 2 blocked, 3 immediate continuation only. */
+static int handoff_read(uint32_t appid,GameLaunchHandoff *h)
 {
     char prefix[PATH],path[PATH],*text=NULL,*game=NULL;size_t size=0,gsize=0;int rc=-1;
     memset(h,0,sizeof(*h));
@@ -3773,6 +3844,8 @@ static int handoff_read(uint32_t appid,Handoff *h)
     char dirfile[PATH];
     if(join(dirfile,sizeof(dirfile),prefix,HANDOFF_DIR_FILE)||runtime_read_file(dirfile,PATH-1,&game,&gsize)||
        !gsize||game[0]!='/'||memchr(game,0,gsize)||memchr(text,0,size)) goto done;
+    char *expected=strchr(game,'\n');
+    if(expected)*expected++=0;
     char *line[3]={0};char *p=text;
     for(int i=0;i<3&&p;++i){line[i]=p;char *nl=strchr(p,'\n');if(nl){*nl=0;p=nl+1;}else p=NULL;}
     if(!line[0]||!line[1]) goto done;
@@ -3780,24 +3853,29 @@ static int handoff_read(uint32_t appid,Handoff *h)
     {size_t n=strlen(h->exe);if(n<5||strcasecmp(h->exe+n-4,".exe")) goto done;}
     if(handoff_blocked(pe_classify_path(h->exe))){rc=2;goto done;}
     /* A failed AoW3 start can send us back to Qt. Do not save that as the player's next start file. */
-    if(ieq(leaf(h->exe),"AoW3Launcher.exe")){
+    if(ieq(leaf(h->exe),aow3_launcher)){
         char rel[PATH];folder_of(h->exe,rel,sizeof(rel));
         if(!join(path,sizeof(path),game,rel[0]?rel:".")&&dir_has_ci(path,aow3_engine)){rc=2;goto done;}
     }
+    if(expected&&(!ieq(h->exe,expected)||!ieq(leaf(h->exe),aow3_engine)||(game_id_steam_appid(appid)&&appid!=226840))){
+        rc=2;goto done;
+    }
     /* the command line's words after the program's own (quoted or not) */
     const char *c=line[1];while(*c==' ')++c;
-    if(*c=='"'){const char *q=strchr(c+1,'"');c=q?q+1:c+strlen(c);}else{while(*c&&*c!=' ')++c;}
+    size_t program=strlen(line[0]);
+    if(expected&&!strncasecmp(c,line[0],program)&&(!c[program]||c[program]==' '))c+=program;
+    else if(*c=='"'){const char *q=strchr(c+1,'"');c=q?q+1:c+strlen(c);}else{while(*c&&*c!=' ')++c;}
     while(*c==' ')++c;
     if(strlen(c)>=sizeof(h->args)) goto done;
     for(const char *k=c;*k;++k) if((unsigned char)*k<0x20) goto done;
     memcpy(h->args,c,strlen(c)+1);h->epic_words=epic_words_strip(h->args);
     if(line[2]&&line[2][0]&&dos_to_rel(line[2],game,h->wd,sizeof(h->wd))) h->wd[0]=0;
-    rc=1;
+    h->appid=appid;rc=expected?3:1;
     done: memory_free(text);memory_free(game);
     return rc;
 }
 /* Record accepted hand-offs for every provider, including Epic's argument policy. */
-static int handoff_note(uint32_t appid,const Handoff *h)
+static int handoff_note(uint32_t appid,const GameLaunchHandoff *h)
 {
     char prefix[PATH],path[PATH],text[GAME_PROFILE_PATH+8];
     if(app_paths_build(APP_PATH_PW_PREFIX,appid,NULL,prefix,sizeof(prefix))||join(path,sizeof(path),prefix,HANDOFF_EPIC_FILE)) return -1;
@@ -3822,10 +3900,10 @@ static int handoff_recorded(uint32_t appid,const GameProfile *p,int *missing)
         handed=nl[1]=='0'?1:nl[1]=='1'?2:0;
     memory_free(text);return handed;
 }
-typedef struct {const Handoff *handoff;uint8_t *changes;} HandoffMerge;
+typedef struct {const GameLaunchHandoff *handoff;uint8_t *changes;} HandoffMerge;
 static void merge_handoff(GameProfile *p,const void *ctx)
 {
-    const HandoffMerge *m=ctx;const Handoff *h=m->handoff;
+    const HandoffMerge *m=ctx;const GameLaunchHandoff *h=m->handoff;
     if(strcmp(p->executable,h->exe)) *m->changes|=SESSION_CHANGE_EXECUTABLE;
     if(strcmp(p->arguments,h->args)) *m->changes|=SESSION_CHANGE_ARGUMENTS;
     if(strcmp(p->working_dir,h->wd)) *m->changes|=SESSION_CHANGE_WORKDIR;
@@ -3922,8 +4000,10 @@ int game_launch_reset_windows(uint32_t appid)
     else diag_emit(DIAG_RUNTIME_STAGE,DIAG_WINDOWS_RESET,rc==0?1:4);
     errno=error;return rc;
 }
-int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes)
+int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes,
+                       GameLaunchHandoff *handoff)
 {
+    if(handoff)memset(handoff,0,sizeof(*handoff));
     if(console_model)*console_model=0;
     if(changes)*changes=0;
     if(!j||!j->appid){errno=EINVAL;return -1;}
@@ -3950,12 +4030,14 @@ int game_launch_finish(const RuntimeJournal *j,const RuntimeSessionReport *sessi
     int rc=profile_update(j->appid,merge_session,&f,NULL),error=errno;
     if(!rc) diag_emit(DIAG_RUNTIME_STAGE,DIAG_FINISHED,f.outcome>=0&&f.outcome<RUNTIME_OUTCOME_COUNT?f.outcome:0);
     /* The launcher's game, handed over (Wine 1069): the next start runs it directly. */
-    {Handoff h;int hr=handoff_read(j->appid,&h);
+    {GameLaunchHandoff h;int hr=handoff_read(j->appid,&h);
 #if PS5PCGL_STEAM_ONLINE
      /* Never import a launcher command line from an authenticated online game. */
      if(online_recent(j->appid)){memset(&h,0,sizeof(h));hr=0;}
 #endif
-     if(hr==1){uint8_t saved=0;HandoffMerge merge={&h,&saved};
+     if(hr==3){
+         if(handoff&&j->state==RUNTIME_STATE_ENDED){*handoff=h;diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_ACCEPTED);}
+     }else if(hr==1){uint8_t saved=0;HandoffMerge merge={&h,&saved};
               if(profile_update(j->appid,merge_handoff,&merge,NULL))diag_emit(DIAG_RUNTIME_FAILED,DIAG_HANDOFF,2);
               else{diag_emit(DIAG_RUNTIME_STAGE,DIAG_HANDOFF,HANDOFF_DIAG_ACCEPTED);
                    int er=handoff_note(j->appid,&h);

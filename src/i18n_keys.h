@@ -2394,6 +2394,7 @@ enum {
     I18N_SYS_LAUNCH_FAILED,   /* sys.launch.failed */
     I18N_SYS_LAUNCH_FINISHED,   /* sys.launch.finished */
     I18N_SYS_LAUNCH_GAME,   /* sys.launch.game */
+    I18N_SYS_LAUNCH_NOTE_AOW3_GUEST,   /* sys.launch.note.aow3_guest */
     I18N_SYS_LAUNCH_NOTE_CACHED_LICENCE,   /* sys.launch.note.cached_licence */
     I18N_SYS_LAUNCH_NOTE_CLOUD_OFFLINE,   /* sys.launch.note.cloud_offline */
     I18N_SYS_LAUNCH_NOTE_EPIC_OFFLINE,   /* sys.launch.note.epic_offline */

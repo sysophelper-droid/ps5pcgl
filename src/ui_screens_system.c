@@ -2186,6 +2186,7 @@ void ui_scr_launch(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int over
         /* Per-launch notes use the actual prepared profile. */
         if (!failed && !*second) second = l->note == UI_LAUNCH_NOTE_CEG ? i18n_text(I18N_ONLINE_CEG_ENV) :
                                           l->note == UI_LAUNCH_NOTE_SCAN ? i18n_text(I18N_ONLINE_SCAN_HINT) :
+                                          l->note == UI_LAUNCH_NOTE_AOW3_GUEST ? i18n_text(I18N_SYS_LAUNCH_NOTE_AOW3_GUEST) :
                                           l->note == UI_LAUNCH_NOTE_EPIC_OFFLINE ? i18n_text(I18N_SYS_LAUNCH_NOTE_EPIC_OFFLINE) :
                                           l->cloud_offline ? i18n_text(I18N_SYS_LAUNCH_NOTE_CLOUD_OFFLINE) :
                                           l->note == UI_LAUNCH_NOTE_CACHED_LICENCE ? i18n_text(I18N_SYS_LAUNCH_NOTE_CACHED_LICENCE) : "";

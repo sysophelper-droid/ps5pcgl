@@ -120,6 +120,7 @@ typedef struct {
     uint8_t console_model;              /* SESSION_STATE_MODEL_* if known */
     uint8_t memory_offer;               /* 1.4.5: 1 = ask about the memory fix (game_launch_memory_offer) */
     uint8_t session_changes;            /* SESSION_CHANGE_* saved by game_launch_finish */
+    uint8_t continuation;               /* intermediate launcher exit, launch_auto will resume the game */
     uint8_t online_start_stage;       /* validated or inferred title startup stage, separate from host codes */
     uint8_t online_failure,playing_blocked;
     uint8_t launcher_exit;              /* Wine ended the launcher after the hand-off */
@@ -239,7 +240,7 @@ typedef struct {
     int (*profile_save)(void *context, const GameProfile *profile);
     /* Launch checks (runtime, game files, profile, licence/DRM, prefix): 0 ready,
      * -1 with *error = UI_LAUNCH_E_*. */
-    int (*launch_preflight)(void *context, uint32_t appid, int *error);
+    int (*launch_preflight)(void *context, uint32_t appid, int continuation, int *error);
     /* Hands the game to the runtime (runtime_launch_start): 0 accepted (the
      * system closes the app), -1 with *error = UI_LAUNCH_E_*. */
     int (*launch_start)(void *context, uint32_t appid, int *error);
@@ -258,7 +259,7 @@ typedef struct {
      * cancel issued while the job waited in the queue is never cleared: the
      * job is then not run at all). */
     void (*launch_arm)(void *context);
-    /* UI thread: AppID of a launch requested by the app's arguments (psfwd tile
+    /* UI thread: AppID of a continuation or a launch requested by the app's arguments (psfwd tile
      * "--launch steam:<appid>"), returned once when it should start (account
      * ready or after a timeout); 0 none. */
     uint32_t (*launch_auto)(void *context, const NetworkStatus *network, uint64_t now_ms);

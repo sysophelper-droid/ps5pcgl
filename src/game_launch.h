@@ -72,8 +72,16 @@ enum {GAME_LAUNCH_OK=0,
       GAME_LAUNCH_E_FAILED=19,         /* IO or internal error (errno in sys_errno) */
       GAME_LAUNCH_E_COUNT};
 
+/* One validated launcher command, carried in memory from return to the immediate launch only. */
+typedef struct {
+    uint32_t appid;
+    char exe[GAME_PROFILE_PATH],args[GAME_PROFILE_ARGUMENTS],wd[GAME_PROFILE_PATH];
+    int epic_words;
+} GameLaunchHandoff;
+
 typedef struct {
     void *context;
+    const GameLaunchHandoff *handoff;   /* immediate continuation, NULL for an ordinary launch */
     /* Installed game folder (non-blocking): 0 found, 1 not installed, 2 an
      * unfinished queue operation of this game, 3 its drive is unavailable. */
     int (*locate)(void *context,uint32_t appid,char *game_dir,size_t capacity);
@@ -196,6 +204,8 @@ typedef struct {
     uint8_t licence_cached;              /* Steam: licence from the library saved by an earlier session (offline / not refreshed) */
     uint8_t appinfo_cached;              /* Steam: launch data from the game's .ps5steam/appinfo.bin (Steam unreachable) */
     uint8_t epic_offline;                /* Epic: started without the account's login words (no Epic session) */
+    uint8_t aow3_launcher;               /* show the guest hint for this launch only */
+    GameLaunchHandoff handoff;           /* also used when Epic rebuilds the command at start */
     uint8_t gog_galaxy;                  /* GOG: the executable imports Galaxy(64).dll - achievements and GOG online play unavailable */
     char language[16];                   /* effective game language (Steam name: gbe configs.user.ini / -epiclocale) */
     uint8_t language_reason;             /* STEAMWORKS_LANGUAGE_*: 2/3 = the wanted language is not in the game */
@@ -232,8 +242,10 @@ int game_launch_start(const GameLaunchOps *ops,uint32_t appid,int origin,const G
  * compatibility (unless the user set it): clean -> works, crash/no
  * frame/start failure -> problems with a note. console_model (optional) receives SESSION_STATE_MODEL_* or 0.
  * changes (optional) receives SESSION_CHANGE_* for successful writes that affect the next launch.
+ * handoff (optional) receives a one-time continuation on return from the automatic AoW3 launcher.
  * 0 saved, 1 nothing to do, -1 errno. */
-int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes);
+int game_launch_finish(const RuntimeJournal *journal,const RuntimeSessionReport *session,uint8_t *console_model,uint8_t *changes,
+                       GameLaunchHandoff *handoff);
 /* 1.4.5 memory fix offer (docs/GAME_PROFILES.md): call before game_launch_finish. 1 when the result screen should ask whether the
  * game's profile gets PW_PS5_HIGH_RESERVE_SHIFT=1 + PW_PS5_VIRTUAL_LIMIT=1: the session log's last write is within
  * SESSION_MEMFIX_WINDOW_S of its head time (else of the hand-off), its log tail has Wine 1260's refusal (status 0xc0000018), the runtime has Wine 1266 (0.2.0-ps5pcgl.38+), the player has

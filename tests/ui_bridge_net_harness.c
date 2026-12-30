@@ -386,6 +386,7 @@ static void drop_app0(void)
 /* ---------- game_launch.c stub: exercises the GameLaunchOps of the glue ---------- */
 static int prepare_error, start_error_code, prepare_calls, finish_calls, tile_calls, tile_result = 1, tile_errno_value;
 static atomic_int start_calls, lan_fake_live;
+static int guest_setup, resume_seen;
 static int locate_seen = -9, owns_seen = -9, start_origin = -1, start_had_prepared, tile_had_cover, cancel_initial = -1, installed_seen;
 static uint32_t finish_appid, tile_appid;
 #define GAME (20000u + 100000u + 205u)   /* "Gra 00205" in the stub catalog */
@@ -396,6 +397,8 @@ static int cleanup_installed, owned_dlc_seen;
 int game_launch_prepare(const GameLaunchOps *o, uint32_t appid, atomic_int *cancel, GameLaunchReport *r)
 {
     memset(r, 0, sizeof(*r)); ++prepare_calls;
+    r->aow3_launcher = guest_setup;
+    if (o->handoff && o->handoff->appid == appid) ++resume_seen;
     CHECK(o && o->backend == runtime_launch_native_backend() && o->progress && cancel);
     cancel_initial = atomic_load(cancel);
     locate_dir[0] = 0; locate_seen = o->locate(o->context, appid, locate_dir, sizeof(locate_dir));
@@ -428,8 +431,13 @@ int game_launch_start(const GameLaunchOps *o, uint32_t appid, int origin, const 
     if (start_error_code) { r->error = start_error_code; snprintf(r->reason, sizeof(r->reason), "lista pełna"); return -1; }
     return 0;
 }
-int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model, uint8_t *changes)
-{ (void)s; if (model) *model = 0; if (changes) *changes = SESSION_CHANGE_EXECUTABLE; ++finish_calls; finish_appid = j->appid; return 0; }
+int game_launch_finish(const RuntimeJournal *j, const RuntimeSessionReport *s, uint8_t *model, uint8_t *changes, GameLaunchHandoff *handoff)
+{
+    (void)s; if (model) *model = 0;
+    if (handoff && j->appid == GAME) handoff->appid = j->appid;
+    else if (changes) *changes = SESSION_CHANGE_EXECUTABLE;
+    ++finish_calls; finish_appid = j->appid; return 0;
+}
 /* 1.4.5 memory fix: asked before the finish (the offer reaches the result screen), the answer goes to the launch module */
 static int memfix_offer_calls, memfix_offer_before_finish, memfix_fix_calls, memfix_fix_accept = -1; static uint32_t memfix_fix_appid;
 int game_launch_memory_offer(const GameLaunchOps *o, const RuntimeJournal *j, const RuntimeSessionReport *s)
@@ -907,11 +915,13 @@ int main(void)
     for (int i = 0; i < 300 && m->launch.state != UI_LAUNCH_FAILED; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 2811 + (uint64_t)i); }
     CHECK(m->runtime == UI_RUNTIME_MISSING && !m->runtime_pad_switch && m->runtime_caps_known);
     /* a successful preparation, the Cloud step, then the start (library origin) */
-    prepare_error = 0; start_calls = 0;
+    prepare_error = 0; start_calls = 0; guest_setup = 1;
     memset(&cloud, 0, sizeof(cloud));
     { UiIntent retry = {UI_INTENT_LAUNCH_RETRY, GAME, 0}; CHECK(!ui_bridge_intent(b, &retry, 2900)); }
     for (int i = 0; i < 300 && m->launch.state != UI_LAUNCH_CLOUD; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 2901 + (uint64_t)i); }
     CHECK(m->launch.state == UI_LAUNCH_CLOUD && !m->launch.reason[0]);
+    CHECK(m->launch.note == UI_LAUNCH_NOTE_AOW3_GUEST);
+    guest_setup = 0;
     cloud.state = DL_CLOUD_DONE; cloud.appid = GAME;
     for (int i = 0; i < 300 && m->launch.state != UI_LAUNCH_WAITING; ++i) { usleep(2000); ui_bridge_sync(b, &status, &r, 3300 + (uint64_t)i); }
     CHECK(m->launch.state == UI_LAUNCH_WAITING && start_calls == 1 && start_origin == RUNTIME_ORIGIN_LIBRARY && start_had_prepared);
@@ -1052,6 +1062,27 @@ int main(void)
     CHECK(m->launch.outcome == UI_OUTCOME_START_FAILED && !recover_args_seen);
     CHECK(playtime_steam_calls == 1);                                     /* B3: a failed start played nothing */
     ui_bridge_destroy(b);
+    /* A launcher return continues once without a result or intermediate Cloud transfer.
+     * Finding an old journal on a regular startup cannot start the game. */
+    backend_on = 1; queue.ready = queue.account_ready = 1;
+    recover_journal.appid = GAME; recover_journal.state = RUNTIME_STATE_ENDED;
+    recover_journal.outcome = RUNTIME_OUTCOME_CLEAN;
+    strcpy(recover_journal.session, "0f1e2d3c-4b5a-4987-8a6b-5c4d3e2f1a0b");
+    for (int returning = 0; returning <= 1; ++returning) {
+        int starts = start_calls;
+        ui_bridge_net_set_return(returning, recover_journal.session, 1, 0);
+        b = ui_bridge_net_create(&network_object, &images_object, &dm_object);
+        m = ui_bridge_model(b);
+        int wanted = returning ? UI_LAUNCH_WAITING : UI_LAUNCH_RESULT;
+        for (int i = 0; i < 300 && m->launch.state != wanted; ++i) {
+            usleep(2000); ui_bridge_sync(b, &status, &r, 4500 + (uint64_t)i);
+            if (returning) CHECK(m->launch.state != UI_LAUNCH_RESULT && m->launch.state != UI_LAUNCH_CLOUD);
+        }
+        CHECK(m->launch.state == wanted && m->launch.appid == GAME);
+        CHECK(start_calls == starts + returning && resume_seen == returning);
+        ui_bridge_destroy(b);
+    }
+    ui_bridge_net_set_return(0, NULL, 0, 0); backend_on = 0;
     recover_rc = 1;
     /* ---- wave 4: install table, game language, start-up upkeep, owned DLC, size timeout ---- */
     memset(&queue, 0, sizeof(queue)); queue.active = -1; queue.ready = 1; language_calls = 0;

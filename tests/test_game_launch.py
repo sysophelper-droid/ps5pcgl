@@ -556,10 +556,151 @@ class GameLaunchTests(unittest.TestCase):
         self.install(exe=False, dll=False, record=False, extra=[(n, image + bytes(i * 500)) for i, n in enumerate(names)])
         self.assertEqual(self.h('record', self.game, *names, appid=226840)['rc'], 0)
 
+    def aow3_guest(self, stem='steam-226840'):
+        return self.work / 'prospero/prefixes' / stem / 'drive_c/users/prospero/Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]'
+
+    def test_aow3_fresh_incomplete_and_linked_guest(self):
+        self.runtime()
+        self.install_aow3()
+
+        def check(launcher=True):
+            r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
+            self.assertEqual((r['prepare']['rc'], r['prepare']['aow3_launcher']), (0, launcher), r)
+            self.assertEqual((r['profile']['executable'], r['profile']['overrides'] & 7), ('AoW3.exe', 0))
+            text = self.profile_text(226840)
+            self.assertIn('\\AoW3Launcher.exe\n' if launcher else '\\AoW3.exe\n', text)
+            self.assertEqual('arguments = -profile "GUEST" -offline\n' in text, not launcher)
+            self.assertEqual(r['recipe'], [] if launcher else [8])
+            if launcher:
+                self.assertNotIn('arguments =', text)
+
+        check()
+        self.assertFalse(self.aow3_guest().exists())
+        guest = self.aow3_guest().parents[2] / 'aOw3/pRoFiLeS/gUeSt[offline]'
+        guest.mkdir(parents=True)
+        check()
+        aps, apd = guest / 'guest[OFFLINE].aPs', guest / 'Guest[Offline].apD'
+        aps.write_bytes(b'\0')
+        check()
+        apd.touch()
+        check()
+        apd.write_bytes(b'd')
+        aps.unlink()
+        check()
+        aps.symlink_to(apd)
+        check()
+        aps.unlink()
+        aps.write_bytes(b's')
+        check(False)
+        self.assertEqual((aps.read_bytes(), apd.read_bytes()), (b's', b'd'))
+        for folder in (guest, guest.parent, guest.parent.parent):
+            moved = folder.rename(folder.with_name('real'))
+            folder.symlink_to(moved, target_is_directory=True)
+            check()
+            folder.unlink()
+            moved.rename(folder)
+        shutil.rmtree(guest)
+        launcher = self.game / 'AoW3Launcher.exe'
+        launcher.unlink()
+        check(False)
+        launcher.symlink_to(self.game / 'AoW3.exe')
+        check(False)
+
+    def aow3_handoff_setup(self):
+        # A short root keeps PW_HANDOFF within the runtime's 95-byte limit.
+        shutil.rmtree(self.work)
+        self.work = Path(tempfile.mkdtemp(prefix='gl', dir='/tmp'))
+        for d in ['download0', 'data', 'homebrew', 'prospero', 'app0']:
+            (self.work / d).mkdir()
+        self.private = self.work / 'data/ps5steam'
+        self.game = self.private / 'games/steam-226840'
+        self.runtime()
+
+    def test_aow3_launcher_continues_once_then_direct_start_and_refuses_reverse_handoff(self):
+        self.aow3_handoff_setup()
+        self.install_aow3()
+        prefix = self.work / 'prospero/prefixes/steam-226840'
+        marker = prefix / '.ps5steam-handoff-epic'
+        handoff = prefix / '.ps5steam-handoff'
+        opts = dict(appid=226840, exe='AoW3Launcher.exe', args='')
+
+        def recover(start, target, words=''):
+            dos = 'Z:' + str(self.game).replace('/', '\\')
+            path = dos + '\\' + target
+            handoff.write_text(f'{path}\n"{path}" {words}\n{dos}\\data\n')
+            self.logs(rec(1, f'WINESERVER wine-ps5: hand-off to {path}: this program ends and the title starts it') + CLEAN_LOG,
+                      profile='steam-226840')
+            back = self.h('recover', 'from=prospero-win', f'session={start["session"]}', 'exit=0', game=self.game, now=1700000050, **opts)
+            self.assertEqual((back['rc'], back['changes'], back['profile']['overrides'] & 7), (0, 0, 0), back)
+            self.assertEqual((back['profile']['executable'], back['profile']['arguments'], back['profile']['working_dir']),
+                             ('AoW3.exe', '', ''))
+            self.assertFalse(marker.exists() or handoff.exists())
+            return back
+
+        first = self.run_launch('start', **opts)
+        self.assertEqual((first['start']['rc'], first['prepare']['aow3_launcher']), (0, 1), first)
+        self.assertIn(f'env = PW_HANDOFF={handoff}\n', self.profile_text(226840))
+        guest = self.aow3_guest()
+        guest.mkdir(parents=True)
+        for ext in ('APD', 'APS'):
+            (guest / f'GUEST[OFFLINE].{ext}').write_bytes(b'\0')
+        words = '-profile "GUEST" -offline -windowed'
+        back = recover(first['start'], 'AoW3.exe', words)
+        self.assertEqual((back['handoff_stage'], back['continue_prepare']['aow3_launcher'], back['continue_start']['rc']), (1, 0, 0), back)
+        text = self.profile_text(226840)
+        self.assertIn('\\AoW3.exe\n', text)
+        self.assertIn(f'arguments = {words}\n', text)
+        self.assertIn('\\data\n', text)
+        reverse = recover(back['continue_start'], 'AoW3Launcher.exe')
+        self.assertEqual(reverse['handoff_stage'], 2)
+        self.assertNotIn('continue_start', reverse)
+        later = self.run_launch(**opts)
+        self.assertEqual((later['prepare']['aow3_launcher'], later['recipe']), (0, [8]))
+        self.assertIn('arguments = -profile "GUEST" -offline\n', self.profile_text(226840))
+        self.assertNotIn('-windowed', self.profile_text(226840))
+
+    def test_aow3_store_handoff_uses_only_the_launchers_command_even_without_guest_files(self):
+        self.aow3_handoff_setup()
+        exe, launcher = 'Game Bin/AoW3.exe', 'Game Bin/AoW3Launcher.exe'
+        for stem, appid, words in (('gog-5', (2 << 28) | 5, ''), ('epic-7', EPIC_ID, '-profile "Another Guest" -offline')):
+            with self.subTest(stem=stem):
+                game = self.private / 'games' / stem
+                (game / 'Game Bin').mkdir(parents=True)
+                for program in (exe, launcher):
+                    (game / program).write_bytes(self.exes[('d3d9_32', APPID)])
+                opts = dict(game=game, appid=appid)
+                if appid == EPIC_ID:
+                    self.assertEqual(self.h('epicrecord', game, exe, launcher, appid=appid, launch_exe=launcher, command='-store')['rc'], 0)
+                    opts.update(epic=1, exchange=EXCHANGE)
+                else:
+                    self.assertEqual(self.h('gogrecord', game, exe, launcher, appid=appid, gog_exe=launcher, gog_args='-store')['rc'], 0)
+                start = self.h('start', **opts)
+                self.assertEqual((start['prepare']['aow3_launcher'], start['start']['rc']), (1, 0), start)
+                profile = self.work / f'prospero/profiles/{stem}.profile'
+                self.assertIn('\\AoW3Launcher.exe\n', profile.read_text())
+                self.assertNotIn('-offline', profile.read_text())
+                prefix = self.work / 'prospero/prefixes' / stem
+                dos = 'Z:' + str(game / exe).replace('/', '\\')
+                (prefix / '.ps5steam-handoff').write_text(f'{dos}\n{dos} {words}\n\n')
+                self.logs(CLEAN_LOG, profile=stem)
+                back = self.h('recover', 'from=prospero-win', f'session={start["start"]["session"]}', 'exit=0', now=1700000050, **opts)
+                self.assertEqual((back['changes'], back['profile']['overrides'] & 7, back['continue_start']['rc']), (0, 0, 0), back)
+                self.assertFalse((prefix / '.ps5steam-handoff-epic').exists())
+                text = profile.read_text()
+                self.assertIn('\\Game Bin\\AoW3.exe\n', text)
+                self.assertEqual([line for line in text.splitlines() if line.startswith('arguments =')],
+                                 ['arguments = ' + words] if words else [])
+                self.assertEqual(self.h('prepare', **opts)['prepare']['aow3_launcher'], 1)
+
     def test_aow3_direct_offline_launch_and_player_choices(self):
         self.runtime()
         self.install_aow3()
         guest = '-profile "GUEST" -offline'
+        self.assertEqual(self.run_launch(appid=226840, exe='AoW3.exe')['prepare']['aow3_launcher'], 1)
+        folder = self.aow3_guest()
+        folder.mkdir(parents=True)
+        for ext in ('APS', 'APD'):
+            (folder / f'GUEST[OFFLINE].{ext}').write_bytes(b'game')
         for starter in ('AoW3Launcher.exe', 'AoW3_Debug.exe', '', 'AoW3.exe'):
             r = self.run_launch(appid=226840, exe=starter, args='' if starter == 'AoW3.exe' else '-launcher')
             self.assertEqual(r['prepare']['rc'], 0, r)
@@ -568,21 +709,20 @@ class GameLaunchTests(unittest.TestCase):
             self.assertIn(f'arguments = {guest}\n', self.profile_text(226840))
         c = self.contract('profile', self.work / 'prospero/profiles/steam-226840.profile', self.work / 'prospero/input', fork=True)
         self.assertEqual(c['status'], PW_OK, c)
-        # A first launch leaves profile creation to the game. Existing data is never rewritten.
-        folder = self.work / 'prospero/prefixes/steam-226840/drive_c/users/prospero/Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]'
-        self.assertFalse(folder.exists())
-        folder.mkdir(parents=True)
+        # With an incomplete profile, explicit choices still win.
+        (folder / 'GUEST[OFFLINE].APS').unlink()
         (folder / 'save').write_bytes(b'keep')
         for args in (guest, '-PROFILE "Other"', '-online'):
             r = self.run_launch(appid=226840, exe='AoW3.exe', args=args)
             self.assertEqual(r['prepare']['rc'], 0, r)
             self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
             self.assertEqual(r['recipe'], [])
-        for program in ('AoW3_Debug.exe', 'AoW3Launcher.exe', 'AoW3_Editor.exe'):
+        for program in ('AoW3.exe', 'AoW3_Debug.exe', 'AoW3Launcher.exe', 'AoW3_Editor.exe'):
             self.assertEqual(self.h('override', appid=226840, exe_override=program)['rc'], 0)
             r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
-            self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['recipe']), (0, program, []), r)
-            self.assertNotIn('-offline', self.profile_text(226840))
+            self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['prepare']['aow3_launcher']), (0, program, 0), r)
+            self.assertIn('\\' + program + '\n', self.profile_text(226840))
+            self.assertEqual('-offline' in self.profile_text(226840), program == 'AoW3.exe')
         for args in ('-windowed', '-profile "My Hero"', ''):
             self.assertEqual(self.h('override', appid=226840, exe_override='AoW3.exe', arguments=args)['rc'], 0)
             r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
@@ -591,6 +731,17 @@ class GameLaunchTests(unittest.TestCase):
             if args:
                 self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
         self.assertEqual((folder / 'save').read_bytes(), b'keep')
+
+    def test_aow3_arguments_alone_disable_guest_setup(self):
+        self.runtime()
+        self.install_aow3()
+        for args in ('', '-windowed'):
+            self.assertEqual(self.h('override', appid=226840, arguments=args)['rc'], 0)
+            r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
+            self.assertEqual((r['prepare']['rc'], r['prepare']['aow3_launcher'], r['recipe']), (0, 0, []), r)
+            self.assertIn('\\AoW3.exe\n', self.profile_text(226840))
+            self.assertNotIn('-offline', self.profile_text(226840))
+            self.assertEqual('arguments =' in self.profile_text(226840), bool(args))
 
     def test_aow3_handoff_back_to_qt_does_not_replace_the_start_file(self):
         self.runtime()
@@ -609,7 +760,7 @@ class GameLaunchTests(unittest.TestCase):
 
     def test_aow3_by_start_file_outside_steam(self):
         self.runtime()
-        exe, launcher = 'Bin/aOw3.EXE', 'Bin/AoW3Launcher.exe'
+        exe, launcher = 'Bin/aOw3.EXE', 'Bin/aOw3LAUNCHER.Exe'
         image = self.exes[('d3d9_32', APPID)]
         self.local_dir = self.local_game()
         (self.local_dir / 'Bin').mkdir()
@@ -619,15 +770,31 @@ class GameLaunchTests(unittest.TestCase):
         self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['recipe']), (0, exe, [8]), r)
         guest = '-profile "GUEST" -offline'
         self.assertIn(f'arguments = {guest}\n', (self.work / 'prospero/profiles/local-5.profile').read_text())
+        (self.local_dir / launcher).write_bytes(image)
+        r = self.local_launch('prepare', local_exe=exe)
+        self.assertEqual(r['prepare']['aow3_launcher'], 1, r)
+        self.assertIn('\\Bin\\aOw3LAUNCHER.Exe\n', (self.work / 'prospero/profiles/local-5.profile').read_text())
         gog, game = (2 << 28) | 5, self.private / 'games/gog-5'
         (game / 'Bin').mkdir(parents=True)
         (game / launcher).write_bytes(image)
         (game / exe).write_bytes(image)
-        for args, expected in (('', guest), ('-profile "Other"', '-profile "Other"'), (guest, guest)):
+        for args in ('', '-profile "Other"', guest):
             self.assertEqual(self.h('gogrecord', game, *sorted((exe, launcher)), appid=gog, gog_exe=launcher, gog_args=args)['rc'], 0)
             r = self.h('prepare', appid=gog, game=game)
             self.assertEqual((r['prepare']['rc'], r['profile']['executable']), (0, exe), r)
-            self.assertIn(f'arguments = {expected}\n', (self.work / 'prospero/profiles/gog-5.profile').read_text())
+            text = (self.work / 'prospero/profiles/gog-5.profile').read_text()
+            self.assertEqual(r['prepare']['aow3_launcher'], not args)
+            if args:
+                self.assertIn(f'arguments = {args}\n', text)
+            else:
+                self.assertIn('\\Bin\\aOw3LAUNCHER.Exe\n', text)
+                self.assertNotIn('arguments =', text)
+                folder = self.aow3_guest('gog-5')
+                folder.mkdir(parents=True)
+                for ext in ('APS', 'APD'):
+                    (folder / f'GUEST[OFFLINE].{ext}').write_bytes(b'gog')
+                self.assertEqual(self.h('prepare', appid=gog, game=game)['recipe'], [8])
+                self.assertIn(f'arguments = {guest}\n', (self.work / 'prospero/profiles/gog-5.profile').read_text())
         epic = self.private / 'games/epic-7'
         (epic / 'Bin').mkdir(parents=True)
         (epic / exe).write_bytes(image)

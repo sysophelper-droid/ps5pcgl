@@ -189,14 +189,18 @@ class OnlineLaunch(unittest.TestCase):
         g = self.g
         g.runtime(caps=CAPS)
         g.install_aow3()
-        def prepare():
+        def prepare(launcher=False):
             out = self.launch(appid=226840, exe='AoW3Launcher.exe', args='')
             self.assertEqual((out['prepare']['rc'], out['profile']['executable']), (0, 'AoW3.exe'), out)
+            self.assertEqual(out['prepare']['aow3_launcher'], launcher)
             return g.profile_text(226840)
-        self.assertIn('arguments = -profile "GUEST" -offline\n', prepare())
+        text = prepare(launcher=True)
+        self.assertIn('\\AoW3Launcher.exe\n', text)
+        self.assertNotIn('-offline', text)
         self.options(app=226840)
         text = prepare()
         self.assertIn('/client/steam.exe', text)
+        self.assertNotIn('AoW3Launcher.exe', text)
         self.assertNotIn('-offline', text)
         self.assertNotIn('GUEST', text)
         for args in ('-profile "Player"', '-profile "GUEST" -offline'):

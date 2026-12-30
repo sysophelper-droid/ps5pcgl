@@ -85,8 +85,8 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    Gdy automat wybierze `X_Debug.exe`, a w tym samym folderze jest `X.exe` o roli gry, startuje `X.exe` niezależnie od rozmiaru
    i wielkości liter. Samotny plik debug pozostaje dostępny. Reguła obejmuje też wybór za launcherem, manifesty Epic i GOG
    oraz wynik skanowania gry lokalnej przy starcie. W Age of Wonders III pierwszeństwo przed `AoW3Launcher.exe`, edytorami
-   i menedżerem pakietów ma leżący obok `AoW3.exe`. Launcher Qt nie zdołał utworzyć procesu gry. Gdy gra przekazuje
-   sterowanie z powrotem do tego launchera, aplikacja nie zapisuje go jako pliku startowego na kolejną sesję.
+   i menedżerem pakietów ma leżący obok `AoW3.exe`. Przy zakładaniu profilu gościa offline aplikacja może jednorazowo
+   uruchomić launcher, jak opisano niżej. Aplikacja odrzuca powrót z gry do launchera, żeby uniknąć pętli.
 2a′. Plik obok wybranego `<rdzeń>.exe` w tym samym folderze: `<rdzeń>_game.exe` (bootstrapper EOS, Trine 4) albo — od 1.0.8 —
    `<rdzeń>Sub.exe` (launcher Qt Fahrenheit: Indigo Prophecy, 312840, którego biblioteki leżą w `Fahrenheit.exe.local/`,
    a tego katalogu Wine nie przeszukuje) — wybierany jest ten plik, jak w 2a.
@@ -182,7 +182,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    wersji), pliku obok niego albo appid Steam; przy każdym starcie, wybory gracza wygrywają.
    | Gra | Plik / warunek | Przepis |
    | --- | --- | --- |
-   | Age of Wonders III | 32-bitowy `AoW3.exe` (Steam 226840, poza Steamem według nazwy pliku) | Dodaje razem `-profile "GUEST" -offline` przy starcie. Pomija oba parametry przy włączonym Steam Online, własnych argumentach gracza (nawet pustych) lub gdy polecenie już określa profil albo tryb online/offline. Plik startowy wybrany przez gracza zostaje bez zmian. |
+   | Age of Wonders III | 32-bitowy `AoW3.exe` (Steam 226840, poza Steamem według nazwy pliku) | Przy automatycznym starcie offline sąsiedni `AoW3Launcher.exe` zakłada brakujący profil gościa. Gdy profil jest gotowy lub brakuje launchera, gra startuje z `-profile "GUEST" -offline`. Wyjątki opisano niżej. |
    | GTA IV: Complete Edition | `GTAIV.exe` | `commandline.txt` obok, gdy go nie ma (`-availablevidmem 1536 -nomemrestrict -norestrictions -width/-height` pulpitu `-refreshrate 60 -fullscreen`, po linii); `d3d9.weakRenderTargetFlushHint = True` |
    | GTA: San Andreas | `gta_sa.exe`, `gta-sa.exe` | `d3d9.asyncSmallReadback = True`, `d3d9.padVsOutputs = True`, `dxvk.numCompilerThreads = 4` |
    | Black Mesa | `bms.exe` albo Steam 362890 | `-oldgameui` (menu Qt 2020 to tekstura współdzielona Direct3D, której DXVK bez `VK_KHR_external_memory_win32` nie utworzy) |
@@ -204,12 +204,21 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Death Stranding (od 1.4.3) | `DeathStranding.exe` (wersja Epic; nie ogólne `ds.exe`) | wiersz env `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512), chyba że profil sam ma `PW_PS5_VIRTUAL_LIMIT`: przestrzeń adresowa podawana grze kończy się tam, gdzie tytuł może mapować (Wine 1260 w runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); od 1.4.4 także wiersz `PW_PS5_HIGH_RESERVE_SHIFT=1` (każdy wiersz osobno: profil z `PW_PS5_HIGH_RESERVE_SHIFT=0` wyłącza tylko ten): stałe rezerwacje poza przestrzenią tytułu przesuwane o jedno przesunięcie poniżej jego limitu (Wine 1266 w runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); starszy runtime ignoruje obie zmienne |
    | Death Stranding ze Steama i Director's Cut (od 1.4.5) | Steam 1190460 i 1850570 (dowolny plik startowy); poza Steamem (Epic: Director's Cut) `ds.exe` tylko z cechami pliku: PE 64-bit, 8–2048 MiB, w zasobie wersji `ProductName` albo `FileDescription` zawiera „DEATH STRANDING” (dowolna wielkość liter; `pe_version_string`) | te same dwa wiersze env co wyżej (bit `RECIPE_ENV` 512, każdy ustępuje profilowi); inne `ds.exe` (bez zasobu wersji, inna nazwa produktu, mniejsze, 32-bit) nie pasują. Cechy wersji spoza Epic przyjęte z silnika (Decima) — niesprawdzone na kopii Steam/DC (testy hosta na syntetycznych PE) |
 
-   **Age of Wonders III.** Na konsoli potwierdzono grę offline na Steamie po wcześniejszym otwarciu launchera.
-   Szablon `.46` nie zawiera `Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]`. Aplikacja nie tworzy ani nie zmienia tego
-   profilu. Na świeżym prefiksie trzeba sprawdzić, czy gra sama go tworzy i czy po ponownym starcie wczytuje zapis.
-   Osobnej próby wymagają GOG i inne wydania oraz Steam Online. W tym trybie aplikacja nadal uruchamia grę bezpośrednio
-   i pozostawia jej wybór konta. Jeśli stary profil zapamiętał przekazanie do launchera, przywróć automatyczny wybór
-   pliku i argumentów. Aplikacja przekazuje wpisane ręcznie `-offline` także przy włączonym Steam Online.
+   **Age of Wonders III (lokalny kandydat 1.5.2).** Na świeżym prefiksie gra ze Steama przekazała sterowanie
+   z powrotem do launchera. Przy ustawieniach automatycznych i wyłączonym Steam Online ekran startowy podpowiada,
+   by w launcherze wybrać grę jako **gość** i nacisnąć **Graj**. Aplikacja uruchamia launcher bez dodawania argumentów
+   gościa. Launcher tworzy profil i przekazuje grę aplikacji. Ta od razu uruchamia `AoW3.exe` z przekazanymi argumentami
+   i katalogiem roboczym. Przekazanie działa jednorazowo i nie zmienia zapisanych ustawień startu.
+
+   Przy każdym starcie aplikacja sprawdza, czy w katalogu `drive_c/users/prospero/Documents/My Games/AoW3/Profiles/GUEST[OFFLINE]`
+   w prefiksie są dwa niepuste zwykłe pliki, `GUEST[OFFLINE].APS` i `GUEST[OFFLINE].APD`. Przy sprawdzaniu pomija wielkość
+   liter i nie podąża za dowiązaniami symbolicznymi. Nie tworzy ani nie zmienia plików gościa. Gdy oba pliki są na miejscu,
+   przy kolejnych startach uruchamia grę bezpośrednio. Ta sama reguła według nazwy pliku obejmuje GOG, Epic i gry lokalne.
+
+   Aplikacja zachowuje plik startowy wybrany przez gracza. Przy ręcznym wyborze silnika nadal dodaje zwykłe argumenty
+   offline. Własne argumenty (nawet puste), polecenie określające profil albo tryb online/offline oraz Steam Online
+   wyłączają automatyczne zakładanie profilu gościa i dodawanie jego argumentów. Aplikacja nadal przekazuje ręcznie
+   wpisane `-offline`. Aby usunąć wybór launchera zapisany przez starszą wersję, przywróć automatyczny wybór pliku i argumentów.
 
    Pamięć DXVK z przepisu (2048–6144 MiB) zastępuje 4096 MiB w `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; linie `dxvk.conf` przepisu
    trafiają razem z budżetem do `<prefiks>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — wartość wiersza env

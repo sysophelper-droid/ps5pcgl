@@ -114,6 +114,7 @@ typedef struct {
 #endif
     atomic_int runtime_state;   /* UI_RUNTIME_* from the last preparation */
     GameLaunchReport prepared; uint32_t prepared_appid; /* worker only: caps + digest for the start */
+    GameLaunchHandoff handoff; /* published with recovery, consumed only by the automatic preflight */
     /* launch asked by the app's arguments (UI thread) */
     uint32_t auto_appid; int auto_exit, auto_pending; uint64_t auto_since;
     /* "tile after install" (UI thread): installs seen DONE, finished installs not yet asked for */
@@ -998,6 +999,7 @@ static void publish_note(NetOps *o, const GameLaunchReport *r)
     if (!o->progress_ready) return;
     pthread_mutex_lock(&o->progress_lock);
     o->progress.note = (uint8_t)(r->online_ceg ? UI_LAUNCH_NOTE_CEG : r->online_scan_hint ? UI_LAUNCH_NOTE_SCAN :
+                                  r->aow3_launcher ? UI_LAUNCH_NOTE_AOW3_GUEST :
                                   r->epic_offline ? UI_LAUNCH_NOTE_EPIC_OFFLINE : r->licence_cached || r->appinfo_cached ? UI_LAUNCH_NOTE_CACHED_LICENCE : UI_LAUNCH_NOTE_NONE);
     pthread_mutex_unlock(&o->progress_lock);
 }
@@ -1056,7 +1058,7 @@ static void net_language_changed(void *context, uint32_t appid)
 }
 /* Stages 1-8 (worker): everything up to the installed .profile. */
 static int system_blocks(NetOps *o);
-static int net_launch_preflight(void *context, uint32_t appid, int *error)
+static int net_launch_preflight(void *context, uint32_t appid, int continuation, int *error)
 {
     NetOps *o = context;
     if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
@@ -1068,7 +1070,9 @@ static int net_launch_preflight(void *context, uint32_t appid, int *error)
     progress_reset(o);   /* o->cancel is armed by the bridge for this session (net_launch_arm) */
     o->prepared_appid = 0;
     GameLaunchReport r;
+    if (continuation) ops.handoff = &o->handoff;
     int rc = game_launch_prepare(&ops, appid, &o->cancel, &r);
+    if (continuation) memset(&o->handoff, 0, sizeof(o->handoff));
     if (r.error == GAME_LAUNCH_E_RUNTIME_MISSING) atomic_store(&o->runtime_state, UI_RUNTIME_MISSING);
     else if (r.error == GAME_LAUNCH_E_RUNTIME_DAMAGED && r.stage == GAME_LAUNCH_STAGE_RUNTIME) atomic_store(&o->runtime_state, UI_RUNTIME_OUTDATED);
     else if (r.stage > GAME_LAUNCH_STAGE_RUNTIME) {
@@ -1086,7 +1090,7 @@ static int net_launch_start(void *context, uint32_t appid, int *error)
 {
     NetOps *o = context;
     if (system_blocks(o)) { *error = UI_LAUNCH_E_BUSY; return -1; }
-    if (o->prepared_appid != appid && net_launch_preflight(context, appid, error)) return -1;
+    if (o->prepared_appid != appid && net_launch_preflight(context, appid, 0, error)) return -1;
     GameLaunchOps ops;
     gl_ops(o, &ops);
     int origin = launch_request_appid == appid && launch_request_exit ? RUNTIME_ORIGIN_TILE : RUNTIME_ORIGIN_LIBRARY;
@@ -1119,6 +1123,8 @@ static void net_launch_arm(void *context) { NetOps *o = context; atomic_store(&o
 static uint32_t net_launch_auto(void *context, const NetworkStatus *n, uint64_t now)
 {
     NetOps *o = context;
+    /* Called only after recovery. Keep auto_appid set once dispatched, even on cancellation. */
+    if (!o->auto_appid && o->handoff.appid) { o->auto_appid = o->handoff.appid; o->auto_pending = 1; }
     if (!o->auto_pending) return 0;
     if (!o->auto_since) o->auto_since = now ? now : 1;
     /* Items 6/15: the game's provider - a Steam game once its account is known (signed in: with the queue's account;
@@ -1152,13 +1158,16 @@ static int net_launch_recover(void *context, UiLaunchReport *out)
     /* 1.4.5: the memory fix question (Wine 1260's refusal soon after the start), before the finish rewrites the log */
     int memory_offer = game_launch_memory_offer(NULL, &journal, &report) == 1;   /* NULL: the app's runtime folder (gl_ops sets none) */
     uint8_t console_model = 0, changes = 0;
-    (void)game_launch_finish(&journal, &report, &console_model, &changes);
+    /* A pending journal found during an unrelated startup must never launch a game. */
+    int returning = return_set && !launch_request_appid && !strcmp(journal.session, return_args.session);
+    (void)game_launch_finish(&journal, &report, &console_model, &changes, returning ? &o->handoff : NULL);
     static const uint8_t outcomes[RUNTIME_OUTCOME_COUNT] = {UI_OUTCOME_UNKNOWN, UI_OUTCOME_CLEAN, UI_OUTCOME_CRASH,
         UI_OUTCOME_NO_FRAME, UI_OUTCOME_CLOSE_TIMEOUT, UI_OUTCOME_START_FAILED, UI_OUTCOME_NO_LOG};
     memset(out, 0, sizeof(*out));
     out->playing_blocked = blocked && GAME_ID_IS_STEAM(journal.appid);
     out->appid = journal.appid; out->console_model = console_model; out->memory_offer = (uint8_t)memory_offer;
     out->session_changes = changes;
+    out->continuation = o->handoff.appid != 0;
     out->online_start_stage=report.found?report.online_start_stage:0;
     out->online_failure=report.found?report.online_failure:0;
     out->launcher_exit = report.found && report.launcher_exit;
@@ -1411,7 +1420,7 @@ int ui_bridge_net_test_launch(int which, uint32_t appid, int *error)
     memset(&o, 0, sizeof(o));
     o.downloads = test_downloads; o.network = test_network;
     o.progress_ready = !pthread_mutex_init(&o.progress_lock, NULL);
-    int rc = which ? net_launch_start(&o, appid, error) : net_launch_preflight(&o, appid, error);
+    int rc = which ? net_launch_start(&o, appid, error) : net_launch_preflight(&o, appid, 0, error);
     if (o.progress_ready) pthread_mutex_destroy(&o.progress_lock);
     return rc;
 }

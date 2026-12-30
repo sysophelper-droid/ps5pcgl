@@ -350,9 +350,9 @@ static int preflight_error, start_error, preflight_calls, start_calls, launch_de
 static UiLaunchReport recover_report;
 static uint32_t started_appid;
 static int preflight_graphics = -1, preflight_saves = -1;   /* what the stored profile held when the preparation ran */
-static int fake_preflight(void *c, uint32_t appid, int *error)
+static int fake_preflight(void *c, uint32_t appid, int continuation, int *error)
 {
-    (void)c; (void)appid; ++preflight_calls;
+    (void)c; (void)appid; (void)continuation; ++preflight_calls;
     preflight_graphics = profile_exists && stored_profile.appid == appid ? stored_profile.graphics : -1; preflight_saves = profile_saves;
     if (launch_delay_ms) usleep((useconds_t)launch_delay_ms * 1000u);
     if (preflight_error) { *error = preflight_error; return -1; }

@@ -402,6 +402,7 @@ static void print_report(const char *key, int rc, const GameLaunchReport *r)
     printf("\"online_stage\":%u,",r->online_stage);
     printf("\"online_ceg\":%u,\"online_scan_hint\":%u,",r->online_ceg,r->online_scan_hint);
 #endif
+    printf("\"aow3_launcher\":%u,", r->aow3_launcher);
     json_text("reason", r->reason);
     {   /* the detail as a code (docs/I18N.md section 9): its Polish text equals reason, English resolves too */
         char pl[256], en[256];
@@ -884,7 +885,19 @@ int main(int argc, char **argv)
         int rc = runtime_launch_recover(&fake_backend, from == 1 ? &back : NULL, &j, &s), fr = -2;
         uint8_t console_model = 0, changes = 0;
         int memfix = !rc ? game_launch_memory_offer(&ops, &j, &s) : -1;   /* 1.4.5: before the finish */
-        if (!rc) fr = game_launch_finish(&j, &s, &console_model, &changes);
+        GameLaunchHandoff handoff = {0};
+        if (!rc) fr = game_launch_finish(&j, &s, &console_model, &changes, &handoff);
+        if (handoff.appid) {
+            GameLaunchReport prepared, started;
+            ops.handoff = &handoff;
+            int pre = game_launch_prepare(&ops, handoff.appid, &cancel, &prepared);
+            print_report("continue_prepare", pre, &prepared); printf(",");
+            if (!pre) {
+                ops.handoff = NULL;
+                int start = game_launch_start(&ops, handoff.appid, j.origin, &prepared, &started);
+                print_report("continue_start", start, &started); printf(",");
+            }
+        }
         printf("\"rc\":%d,\"finish\":%d,\"appid\":%u,\"outcome\":%d,\"state\":%d,\"console_model\":%u,\"memfix\":%d,\"changes\":%u,"
                "\"launcher_exit\":%u,", rc, fr, j.appid, j.outcome, j.state, (unsigned)console_model, memfix, (unsigned)changes,
                (unsigned)s.launcher_exit);

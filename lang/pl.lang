@@ -3461,6 +3461,7 @@ sys.launch.decision_epic = Chmura Epic czeka na Twoją decyzję.
 sys.launch.decision_gog = Chmura GOG czeka na Twoją decyzję.
 sys.launch.decision_steam = Steam Cloud czeka na Twoją decyzję.
 sys.launch.pending_remote = Inne urządzenie może właśnie grać albo wysyłać zapisy.
+sys.launch.note.aow3_guest = W launcherze Age of Wonders III wybierz grę jako gość i naciśnij "Graj".
 sys.launch.note.epic_offline = Bez połączenia z Epic: gra uruchomiona offline (część gier wymaga logowania).
 sys.launch.note.cloud_offline = Brak połączenia — zapisy w chmurze nie zostały zsynchronizowane.
 sys.launch.note.cached_licence = Licencja i dane gry z zapisanej biblioteki (bez połączenia ze Steam).

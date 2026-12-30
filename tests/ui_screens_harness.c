@@ -1676,6 +1676,20 @@ static int flow2(void)
     (void)tick(0, &clock);
     f = frame(clock);
     if (check(&f, "launch")) return 30;
+    /* The guest setup instruction must fit the existing note even when Cloud is offline. */
+    model.launch.note = UI_LAUNCH_NOTE_AOW3_GUEST; model.launch.cloud_offline = 1;
+    for (unsigned lang = 0; lang < 2; ++lang) {
+        (void)i18n_set_language(lang ? "en" : "pl");
+        capture_count = 0; ui_render_invalidate(render); dl_text_capture(capture_text, NULL);
+        f = frame(++clock);
+        dl_text_capture(NULL, NULL);
+        if (check(&f, "guest")) return 49;
+        int seen = 0;
+        for (unsigned i = 0; i < capture_count; ++i)
+            if (!capture_cut[i] && !strcmp(capture_texts[i], i18n_text(I18N_SYS_LAUNCH_NOTE_AOW3_GUEST))) ++seen;
+        if (seen != 1) return 50;
+    }
+    (void)i18n_set_language("pl");
     a = press(NAV_BACK, &clock);
     if (nav.view != NAV_GAME || a.intents[0].kind != UI_INTENT_LAUNCH_CANCEL) return 31;
     memset(&model.launch, 0, sizeof(model.launch));
