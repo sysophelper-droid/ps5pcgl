@@ -23,7 +23,7 @@ Nazwa programu to wskazówka. Pełne rozpoznanie pliku EXE następuje w bibliote
 Wybierz pozycję **ZIP**. Okno pokazuje rozmiar archiwum, rozmiar po rozpakowaniu i dostępne miejsce po odjęciu rezerwy
 (60 GiB na `/data`, 16 GiB na pamięci rozszerzonej). Kontrola uwzględnia też miejsce na foldery i zaokrąglenie rozmiarów
 plików do bloków. Jeśli wszystkie wpisy mają jeden wspólny folder, jego zawartość trafia bezpośrednio do
-`<nośnik>/ps5pcgamelauncher/games/Moja gra/`. Istniejący folder pozostaje bez zmian. **Usuń grę** usuwa zainstalowany
+`<nośnik>/ps5pcgamelauncher/games/Moja gra/`. Folder `__MACOSX` i pliki `.DS_Store`, które dodaje Finder na Macu, są pomijane. Istniejący folder pozostaje bez zmian. **Usuń grę** usuwa zainstalowany
 folder. Archiwum źródłowe zostaje również po błędzie lub anulowaniu.
 
 Obsługiwane są pojedyncze archiwa ZIP i ZIP64 bez szyfrowania, bez kompresji lub z Deflate, także z plikami powyżej

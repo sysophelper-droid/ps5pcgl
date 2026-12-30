@@ -78,9 +78,24 @@ static int release_file(const char *p){
            !strncasecmp(p,APP_PATHS_NAME "/runtime/",sizeof(APP_PATHS_NAME "/runtime/")-1)||
            !strcasecmp(base,"eboot.bin")||!strcasecmp(base,"ps5pcgl-runtime.json")||!strcasecmp(base,"ps5steam-runtime.json");
 }
+/* The Finder adds a second tree of resource forks and its view files: neither the game's nor a reason to keep the outer
+ * folder (PS5 2026-12-30: "Game/Game/..." beside "__MACOSX"). Left out of the plan, the sizes and the extraction. */
+static int finder_file(const char *p){
+    const char *base=strrchr(p,'/');base=base?base+1:p;
+    return !strncmp(p,"__MACOSX/",9)||!strcmp(base,".DS_Store");
+}
+static void drop_finder_files(ReleaseZip *z){
+    unsigned kept=0;
+    for(unsigned i=0;i<z->count;++i){
+        if(finder_file(z->list[i].name)){z->total-=z->list[i].usize;continue;}
+        z->list[kept++]=z->list[i];
+    }
+    z->count=kept;
+}
 static InnoResult inspect(GameZip *g,InnoResult status,atomic_int *cancel){
     ReleaseZip *z=&g->zip;
-    if(!z->count)return status;
+    if(!status)drop_finder_files(z);
+    if(!z->count)return status?status:OFFLINE_ZIP_NOT_GAME;
     const char *first=z->list[0].name,*slash=strchr(first,'/');
     unsigned strip=slash?(unsigned)(slash-first)+1:0;
     for(unsigned i=0;i<z->count;++i){

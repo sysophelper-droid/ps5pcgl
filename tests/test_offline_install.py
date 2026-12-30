@@ -393,6 +393,29 @@ class OfflineInstallerTests(unittest.TestCase):
         self.assertEqual((game / "bin/Game.exe").read_bytes(), b"keep")
         self.assertEqual(path.read_bytes(), original)
 
+    def test_zip_from_the_mac_finder_leaves_its_own_files_out(self):
+        """PS5 2026-12-30: "Compress" in the Finder adds a __MACOSX tree, so the outer folder stayed and the junk came along."""
+        pe, body = make_game().build(), random.Random(31).randbytes(50000)
+        for first in (True, False):
+            path = self.source / f"Finder {int(first)}.zip"
+            junk = [("__MACOSX/", b""), ("__MACOSX/._Outer", b"fork" * 40), ("__MACOSX/Outer/._Game.exe", b"fork" * 40)]
+            game = [("Outer/", b""), ("Outer/.DS_Store", b"view" * 99), ("Outer/Game.exe", pe), ("Outer/data/.DS_Store", b"view"),
+                    ("Outer/data/a.bin", body)]
+            with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+                for name, data in junk + game if first else game + junk:
+                    z.writestr(name, data)
+            result, output = self.run_job(path.name)
+            total = len(pe) + len(body)
+            self.assertEqual(result, (OK, 0, total, total, total), output)
+            folder = self.games / path.stem
+            self.assertEqual({str(p.relative_to(folder)) for p in folder.rglob("*") if not p.name.startswith(".ps5pcgl")},
+                             {"Game.exe", "data", "data/a.bin"})
+            self.assertEqual((folder / "data/a.bin").read_bytes(), body)
+        path = self.source / "Only.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("__MACOSX/._Game.exe", b"fork")
+        self.assertNotEqual(self.run_job(path.name)[0][0], OK)
+
     def test_zip_roots_non_games_and_links(self):
         roots = [self.data, self.data / "ps5pcgamelauncher/local", self.source.parent,
                  self.source, self.source / "set", self.data / "gameinstall"]

@@ -23,6 +23,7 @@ name is a hint. The library inspects the actual EXE after installation.
 Select the **ZIP** entry. The picker shows the archive size, unpacked size and space available after the reserve
 (60 GiB on `/data`, 16 GiB on extended storage). The space check also allows for directories and block rounding.
 If all entries share one outer folder, its contents go directly into `<drive>/ps5pcgamelauncher/games/My Game/`.
+The `__MACOSX` folder and `.DS_Store` files the Finder on a Mac adds are left out.
 An existing folder stays untouched. **Delete game** removes the installed folder. The source archive stays in place
 even after a failure or cancellation.
 
