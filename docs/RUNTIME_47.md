@@ -215,7 +215,7 @@ Kreski oznaczają wyniki oczekujące na przebudowę lub przekazanie do aplikacji
 | Ale & Tale Tavern | Nowa gra offline działa. Po wczytaniu zapisu największy blok spadł z 528 do 64 MiB i dawny strażnik zamknął grę. To powód łatki 0184 |
 | 18+ (OpenGL), Asterix & Obelix XXL (OpenGL), Death Squared (DXVK) | Działają na ustawieniach domyślnych |
 
-**Do sprawdzenia:** przejście DEATHLOOP na inny poziom (dziennik nie pokazał pełnego przeładowania), wczytanie zapisu w Ale & Tale Tavern ze strażnikiem 0184, maskowanie 0185 w dzienniku, Top Spin 4 (dziewięć wpisów `TS4 view`) i Metal Gear Solid V z oryginalną podpisaną biblioteką. Na tych grach nie potwierdzamy jeszcze poprawek 0183 i 1323.
+**Do sprawdzenia:** przejście DEATHLOOP na inny poziom (dziennik nie pokazał pełnego przeładowania), wczytanie zapisu w Ale & Tale Tavern ze strażnikiem 0184, maskowanie 0185 w dzienniku, Top Spin 4 (dziewięć wpisów `TS4 view`) i Metal Gear Solid V z oryginalną podpisaną biblioteką. Na tych grach nie potwierdzamy jeszcze poprawek 0183 i 1323. Do porównań służą `PW_DEATHLOOP_CS=0` (bez wspólnej puli) i osobno `PW_DEATHLOOP_HEAP=0` (dawny alokator), każdy jako jedyny ręczny wiersz profilu.
 
 Dla instalacji prywatnej przywróć aplikację 1.5.1 z odpowiednim programem startowym i sumami .46. W wariancie samodzielnym zestaw funkcji pozostał ten sam. Zamknij aplikację, upewnij się, że masz stary pakiet i najpierw sprawdź wynik próby bez zapisu.
 
