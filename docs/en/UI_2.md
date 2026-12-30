@@ -606,6 +606,16 @@ state 7 (reconnecting with a saved session) — `model_account` “usable”.
   before drawing: first the gaps shrink (40 → 24 px, spacing 12 → 6 px), then the sort label disappears (it remains
   in the options). Search: a pill in the header next to “Library” (“Search: wied · 7 results”), because the tab row is
   full; the “N items” count disappeared from the tab row (the counters replace it).
+- **Needs attention** appears at the end of the tabs (L1/R1) when at least one game needs a check. When the last
+  such game leaves the tab, the view returns to “All”. Each cover shows one reason. Search and sorting work here too.
+  If space runs out, only the selected tab keeps its counter.
+  - The bridge uses the install table (up to 256 entries), queue and profile summaries. It includes interrupted installs,
+    updates or verification, damaged or missing install records and damage reported by verification.
+    For multiple copies it checks the one the app would launch. An open queue job, including a paused job or one waiting
+    to retry, hides the game. An absent drive or an unconfirmed mount does not indicate damage.
+  - The profile worker checks the saved start file and prefix structure without searching directories. It also reports
+    corrupt profiles. A missing profile, previous session or prefix alone is normal. A save folder created by cloud sync
+    before first launch does not need a Windows registry yet. The filter makes no repairs and removes no files.
 - **Settings** (10 rows): Start screen, Default storage target, Renderer, Game tile after install, Game language, SteamGridDB
   key, **Steam account** (state as for Epic: “Connected”, “Reconnecting…”, “Not connected”…; the cross opens
   the Steam account screen: QR code, “Sign out from PS5”), Epic Games account, **Sync libraries at start** (Yes/No,

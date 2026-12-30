@@ -310,6 +310,9 @@ class UiScreensTests(unittest.TestCase):
     def test_theme_change_animates_only_snow_and_restores_steam(self):
         self.assertTrue(self.run_harness("themes")["themes"])
 
+    def test_attention_cards_and_windows_language_picker_pl_en(self):
+        self.assertTrue(self.run_harness("attention")["attention"])
+
     def test_family_badge_details_revocation_and_conditional_setting_pl_en(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertTrue(self.run_harness("family",d)["family"])
@@ -344,7 +347,7 @@ class UiScreensTests(unittest.TestCase):
         arguments, help texts, pickers, the keyboard). Full console state per provider: every visible row's label is drawn; a
         non-Steam game shows no Steam text beyond the loading screen's (top bar, title, name); Steam games keep theirs."""
         result = self.run_harness("profile-providers")
-        self.assertEqual((result["steam_rows"], result["epic_rows"], result["gog_rows"], result["local_rows"]), (11, 10, 10, 9), result)
+        self.assertEqual((result["steam_rows"], result["epic_rows"], result["gog_rows"], result["local_rows"]), (12, 11, 11, 10), result)
         self.assertEqual(result["missing"], 0, result)
         self.assertGreater(result["steam_texts"], 0, result)
         self.assertEqual((result["epic_leaks"], result["gog_leaks"], result["local_leaks"]), (0, 0, 0), result)

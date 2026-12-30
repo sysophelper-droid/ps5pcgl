@@ -37,7 +37,7 @@
  * "Ulubione" on screen (ui_tab_order) and are shown only when the library holds entries of two or more platforms
  * (ui_tab_visible): with one platform such a tab would repeat "Wszystkie". "DLC i inne" only with the setting on. */
 enum { UI_TAB_ALL, UI_TAB_INSTALLED, UI_TAB_FAVORITES, UI_TAB_OTHER, UI_TAB_STEAM, UI_TAB_EPIC, UI_TAB_GOG, UI_TAB_LOCAL,
-       UI_TAB_COUNT };
+       UI_TAB_ATTENTION, UI_TAB_COUNT };
 #define UI_TAB_PLATFORM(tab) ((tab) >= UI_TAB_STEAM && (tab) < UI_TAB_STEAM + PROVIDER_COUNT)
 /* Library availability (same meaning as renderer.c LIBRARY_*). */
 enum { UI_LIBRARY_SIGNED_OUT, UI_LIBRARY_LOADING, UI_LIBRARY_FAILED, UI_LIBRARY_EMPTY, UI_LIBRARY_READY };
@@ -50,6 +50,9 @@ enum { UI_LOCAL_NONE, UI_LOCAL_REUSE, UI_LOCAL_VALIDATE, UI_LOCAL_COMMIT, UI_LOC
 enum { UI_INSTALL_NONE, UI_INSTALL_QUEUED, UI_INSTALL_DOWNLOADING, UI_INSTALL_PAUSED, UI_INSTALL_VERIFYING,
        UI_INSTALL_INSTALLED, UI_INSTALL_UPDATE, UI_INSTALL_BROKEN, UI_INSTALL_REMOVING, UI_INSTALL_UNKNOWN,
        UI_INSTALL_STATE_COUNT };
+/* Short reason on each card in the conditional library tab. */
+enum { UI_CHECK_NONE, UI_CHECK_INSTALL, UI_CHECK_UPDATE, UI_CHECK_VERIFY, UI_CHECK_DAMAGED, UI_CHECK_MISSING,
+       UI_CHECK_PROFILE, UI_CHECK_PREFIX, UI_CHECK_COUNT };
 /* Carousel source on Start. */
 enum { UI_CAROUSEL_NONE, UI_CAROUSEL_RECENT, UI_CAROUSEL_INSTALLED, UI_CAROUSEL_FAVORITES, UI_CAROUSEL_LIBRARY };
 /* Runtime (prospero-win) availability. */
@@ -73,6 +76,7 @@ enum { UI_RUNTIME_UNKNOWN, UI_RUNTIME_MISSING, UI_RUNTIME_READY, UI_RUNTIME_OUTD
 #define UI_RUNTIME_CAP_OVERLAY (1u << 23)        /* "Nakładka w grze (Options + Create)" */
 /* Runtime .23 (night 2026-11-16/17, == RUNTIME_CAP_* bits): "Procesy pomocnicze" shown only with child_processes; the WineD3D graphics
  * modes are always offered, with a note when the runtime lacks wine_d3d_config. */
+#define UI_RUNTIME_CAP_GAME_LOCALE (1u << 28)
 #define UI_RUNTIME_CAP_CHILD_PROCESSES (1u << 29)
 #define UI_RUNTIME_CAP_WINE_D3D_CONFIG (1u << 30)
 #define UI_RUNTIME_CAP_DXVK3 (1u << 31)          /* "DXVK" (C37: DXVK 3.1.1 per game) shown only with dxvk3 */
@@ -149,7 +153,7 @@ typedef struct {
     uint8_t has_playtime, favorite;
     uint8_t install;     /* UI_INSTALL_* */
     uint8_t progress;    /* 0..100 while downloading, UI_PROGRESS_UNKNOWN otherwise */
-    uint8_t family, no_access, reserved;
+    uint8_t family, no_access, attention; /* UI_CHECK_* */
     char name[UI_NAME_BYTES];
 } UiGame;
 
@@ -172,7 +176,7 @@ typedef struct {
     char name[UI_NAME_BYTES];
     /* Codes of status/hint (docs/I18N.md): DownloadState, DownloadPhase, DownloadHint of the entry (op and error above);
      * texts: download_*_key / download_error_key_for / download_hint_key_for (appid decides the platform wording). */
-    uint8_t dl_state, dl_phase, dl_hint, dl_reserved;
+    uint8_t dl_state, dl_phase, dl_hint, verify_failed; /* terminal failure during verification */
 } UiDownload;
 
 typedef struct {
@@ -468,7 +472,7 @@ static inline int ui_system_blocks_launch(const UiSysUpdate *y)
 #define UI_ENV_BYTES 144u      /* GAME_PROFILE_ENV_ENTRY */
 #define UI_WINE_CHANNELS_BYTES 96u /* GAME_WINE_CHANNELS: "Własne kanały Wine", up to 95 characters [a-z0-9_+-,] */
 #define UI_PICK_MAX 31u        /* GAME_LAUNCH_PICK_MAX: .exe files / folders offered */
-#define UI_DESKTOP_CHOICES 6u  /* automatic + the sizes of ui_desktop_size */
+#define UI_DESKTOP_CHOICES 9u  /* automatic + the sizes of ui_desktop_size */
 #define UI_BIND_BUTTONS 17u
 #define UI_BIND_STICKS 8u
 #define UI_BIND_COUNT (UI_BIND_BUTTONS + UI_BIND_STICKS)
@@ -527,6 +531,7 @@ typedef struct {
     /* "Język gry" (docs/GAME_PROFILES.md): the profile's choice (settings index, 0 = Automatycznie: Ustawienia -> Język gier),
      * the game's languages (game_launch_languages on the worker) and what a launch would use (steamworks_language_effective) */
     uint8_t language;        /* 0..UI_LANGUAGE_CHOICES-1 */
+    uint8_t windows_language; /* game_windows_language_index, independent of the store */
     uint8_t language_state;  /* UI_GAME_LANG_* of the game's language list */
     uint8_t language_wanted; /* settings index asked for (the choice, else the settings default, else the console's), 0 unknown */
     uint8_t language_effective; /* settings index a launch uses, 0 unknown */
@@ -993,7 +998,7 @@ enum { UI_PFIELD_MODE = 1, UI_PFIELD_PRESET, UI_PFIELD_MOUSE, UI_PFIELD_SPEED, U
        /* runtime .37 (the profile's sidecar, not the record): GAME_FPS_LIMIT_* */
        UI_PFIELD_FPS_LIMIT,
        /* 1.4.5 (<stem>.d.bin): GAME_SUD_*, GAME_CPU_CORES_* */
-       UI_PFIELD_SUD, UI_PFIELD_CPU_CORES, UI_PFIELD_PAD_SWITCH };
+       UI_PFIELD_SUD, UI_PFIELD_CPU_CORES, UI_PFIELD_PAD_SWITCH, UI_PFIELD_WINDOWS_LANGUAGE };
 /* Text fields of ui_bridge_profile_text: launch arguments, [debug] env entry of a slot. */
 enum { UI_PTEXT_ARGUMENTS = 1, UI_PTEXT_ENV = 16, UI_PTEXT_SGDB_KEY = 64 /* Ustawienia: SteamGridDB key (secret) */,
        UI_PTEXT_EPIC_CODE = 65 /* Konto Epic Games: authorization code (secret, never kept) */,
@@ -1027,13 +1032,14 @@ typedef struct {
 static inline int ui_tab_order(unsigned position)
 {
     static const int order[UI_TAB_COUNT] = {UI_TAB_ALL, UI_TAB_INSTALLED, UI_TAB_FAVORITES, UI_TAB_STEAM, UI_TAB_EPIC,
-                                            UI_TAB_GOG, UI_TAB_LOCAL, UI_TAB_OTHER};
+                                            UI_TAB_GOG, UI_TAB_LOCAL, UI_TAB_OTHER, UI_TAB_ATTENTION};
     return position < UI_TAB_COUNT ? order[position] : -1;
 }
 static inline int ui_tab_visible(const UiModel *m, int tab)
 {
     if (tab < 0 || tab >= UI_TAB_COUNT) return 0;
     /* "DLC i inne" (2026-10-30): DLC install with their game, so the tab is hidden unless Ustawienia show it. */
+    if (tab == UI_TAB_ATTENTION) return m && m->tab_counts[tab] && m->tab_counts[tab] != UI_UNKNOWN;
     if (tab == UI_TAB_OTHER) return m && m->prefs.show_dlc_tab;
     if (!UI_TAB_PLATFORM(tab)) return 1;
     unsigned mask = m ? m->providers & ((1u << PROVIDER_COUNT) - 1u) : 0;
@@ -1056,7 +1062,8 @@ const char *ui_notice_text(int notice);
 /* Desktop sizes of the runtime options row (choice 1..UI_DESKTOP_CHOICES-1; 0 = automatic, 1920x1080). */
 static inline void ui_desktop_size(unsigned choice, unsigned *width, unsigned *height)
 {
-    static const uint16_t sizes[UI_DESKTOP_CHOICES][2] = {{0, 0}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
+    static const uint16_t sizes[UI_DESKTOP_CHOICES][2] = {{0, 0}, {1280, 720}, {1600, 900}, {1920, 1080}, {2560, 1440}, {3840, 2160},
+                                                         {1024, 768}, {1152, 864}, {1280, 960}};
     unsigned i = choice < UI_DESKTOP_CHOICES ? choice : 0;
     *width = sizes[i][0]; *height = sizes[i][1];
 }

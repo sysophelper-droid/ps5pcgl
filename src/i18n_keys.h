@@ -817,6 +817,13 @@ enum {
     I18N_LAUNCH_STAGE_RUNTIME,   /* launch.stage.runtime */
     I18N_LAUNCH_STAGE_START,   /* launch.stage.start */
     I18N_LAUNCH_STAGE_STEAMWORKS,   /* launch.stage.steamworks */
+    I18N_LIBRARY_ATTENTION_DAMAGED,   /* library.attention.damaged */
+    I18N_LIBRARY_ATTENTION_INSTALL,   /* library.attention.install */
+    I18N_LIBRARY_ATTENTION_MISSING,   /* library.attention.missing */
+    I18N_LIBRARY_ATTENTION_PREFIX,   /* library.attention.prefix */
+    I18N_LIBRARY_ATTENTION_PROFILE,   /* library.attention.profile */
+    I18N_LIBRARY_ATTENTION_UPDATE,   /* library.attention.update */
+    I18N_LIBRARY_ATTENTION_VERIFY,   /* library.attention.verify */
     I18N_LIBRARY_COUNT_GAMES,   /* library.count_games [plural] */
     I18N_LIBRARY_EMPTY,   /* library.empty */
     I18N_LIBRARY_FAILED,   /* library.failed */
@@ -1734,6 +1741,7 @@ enum {
     I18N_SHELL_GP_EXE_DETECTED,   /* shell.gp.exe_detected */
     I18N_SHELL_GP_EXECUTABLE,   /* shell.gp.executable */
     I18N_SHELL_GP_FILE_FOLDER,   /* shell.gp.file_folder */
+    I18N_SHELL_GP_FOLLOW_GAME,   /* shell.gp.follow_game */
     I18N_SHELL_GP_GAME_FOLDER,   /* shell.gp.game_folder */
     I18N_SHELL_GP_GRAPHICS,   /* shell.gp.graphics */
     I18N_SHELL_GP_GRAPHICS_2D,   /* shell.gp.graphics_2d */
@@ -1761,6 +1769,7 @@ enum {
     I18N_SHELL_GP_SUMMARY_FPS,   /* shell.gp.summary_fps */
     I18N_SHELL_GP_SUMMARY_OVERLAY,   /* shell.gp.summary_overlay */
     I18N_SHELL_GP_SUMMARY_WINE_LOG,   /* shell.gp.summary_wine_log */
+    I18N_SHELL_GP_WINDOWS_LANGUAGE,   /* shell.gp.windows_language */
     I18N_SHELL_GP_WORKDIR,   /* shell.gp.workdir */
     I18N_SHELL_ITEM_CANCEL,   /* shell.item.cancel */
     I18N_SHELL_ITEM_CANCEL_DOWNLOAD,   /* shell.item.cancel_download */
@@ -1923,6 +1932,7 @@ enum {
     I18N_SHELL_SYNC_RETRY_IN,   /* shell.sync.retry_in */
     I18N_SHELL_SYNC_RUNNING,   /* shell.sync.running */
     I18N_SHELL_TAB_ALL,   /* shell.tab.all */
+    I18N_SHELL_TAB_ATTENTION,   /* shell.tab.attention */
     I18N_SHELL_TAB_DLC,   /* shell.tab.dlc */
     I18N_SHELL_TAB_EPIC,   /* shell.tab.epic */
     I18N_SHELL_TAB_FAVORITES,   /* shell.tab.favorites */
@@ -2609,6 +2619,7 @@ enum {
     I18N_SYS_PROFILE_HELP_STEAM_API,   /* sys.profile.help.steam_api */
     I18N_SYS_PROFILE_HELP_STEAM_AUTO,   /* sys.profile.help.steam_auto */
     I18N_SYS_PROFILE_HELP_STEAM_CLIENT,   /* sys.profile.help.steam_client */
+    I18N_SYS_PROFILE_HELP_WINDOWS_LANGUAGE,   /* sys.profile.help.windows_language */
     I18N_SYS_PROFILE_HELP_WORKDIR,   /* sys.profile.help.workdir */
     I18N_SYS_PROFILE_HELP_WORKDIR_EPIC,   /* sys.profile.help.workdir_epic */
     I18N_SYS_PROFILE_HELP_WORKDIR_GOG,   /* sys.profile.help.workdir_gog */
@@ -2627,6 +2638,7 @@ enum {
     I18N_SYS_PROFILE_STATE_DIRTY,   /* sys.profile.state.dirty */
     I18N_SYS_PROFILE_STATE_SAVED,   /* sys.profile.state.saved */
     I18N_SYS_PROFILE_STEAM_SIGNATURE_NOTE,   /* sys.profile.steam_signature_note */
+    I18N_SYS_PROFILE_WINDOWS_OWN,   /* sys.profile.windows_own */
     I18N_SYS_QR_CONNECT_CONTROLLER,   /* sys.qr.connect_controller */
     I18N_SYS_QR_HIDDEN,   /* sys.qr.hidden */
     I18N_SYS_QR_PLACEHOLDER,   /* sys.qr.placeholder */

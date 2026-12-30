@@ -362,6 +362,9 @@ int main(int argc,char **argv)
         a=press2(NAV_L1);assert(a.intents[0].kind==UI_INTENT_TAB&&a.intents[0].value==UI_TAB_FAVORITES&&shell.restore_appid==507&&shell.restore_frames);
         assert(a.sound==APP_SOUND_TAB);
         a=press2(NAV_R3);assert(a.sound==APP_SOUND_NONE);a=press2(NAV_R3);   /* favourite twice: no sound, state back */
+        model.tab_counts[UI_TAB_ATTENTION]=1;a=press2(NAV_L1);assert(a.intents[0].value==UI_TAB_ATTENTION);
+        model.tab=UI_TAB_ATTENTION;a=press2(NAV_R1);assert(a.intents[0].value==UI_TAB_ALL);
+        model.tab_counts[UI_TAB_ATTENTION]=0;model.tab=UI_TAB_ALL;
         model.prefs.show_dlc_tab=1;a=press2(NAV_L1);assert(a.intents[0].kind==UI_INTENT_TAB&&a.intents[0].value==UI_TAB_OTHER);
         model.tab=UI_TAB_OTHER;a=press2(NAV_R1);assert(a.intents[0].value==UI_TAB_ALL);model.tab=UI_TAB_ALL;
         model.prefs.show_dlc_tab=0;model.tab=UI_TAB_FAVORITES;a=press2(NAV_R1);assert(a.intents[0].value==UI_TAB_ALL);model.tab=UI_TAB_ALL;
@@ -1412,7 +1415,7 @@ int main(int argc,char **argv)
         strcpy(model.language_names[1],"polski");strcpy(model.language_names[2],"angielski");strcpy(model.language_names[4],"francuski");
         p->language_state=UI_GAME_LANG_READY;p->language_count=2;p->language_choices[0]=2;p->language_choices[1]=4;
         p->language_wanted=1;p->language_effective=2;p->language_reason=2;
-        tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==app_shell_game_profile_rows(&model)&&APP_GP_PRESETS==10&&app_shell_game_profile_rows(&model)==10);
+        tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==app_shell_game_profile_rows(&model)&&APP_GP_PRESETS==11&&app_shell_game_profile_rows(&model)==10);
         char v[128];
         assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_LANGUAGE,v,sizeof(v)),"Język gry")&&!strcmp(v,"Automatycznie (angielski)"));
         nav_focus(&n,APP_GP_LANGUAGE);a=press2(NAV_ACCEPT);
@@ -1429,6 +1432,17 @@ int main(int argc,char **argv)
         app_shell_game_profile_row(&model,APP_GP_LANGUAGE,v,sizeof(v));assert(!strcmp(v,"angielski (wybrano: polski)"));
         p->language=0;p->language_effective=0;p->language_state=UI_GAME_LANG_LOADING;
         app_shell_game_profile_row(&model,APP_GP_LANGUAGE,v,sizeof(v));assert(!strcmp(v,"Automatycznie (sprawdzanie…)"));
+        assert(!app_shell_game_profile_shown(&model,APP_GP_WINDOWS_LANGUAGE));
+        model.runtime_caps_known=1;model.runtime_caps=UI_RUNTIME_CAP_GAME_LOCALE;tick2(0,1);
+        strcpy(model.language_names[23],"japoński");
+        nav_focus(&n,app_shell_game_profile_visible(&model,APP_GP_WINDOWS_LANGUAGE));
+        assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_WINDOWS_LANGUAGE,v,sizeof(v)),"Język systemu Windows")&&!strcmp(v,"Jak język gry"));
+        a=press2(NAV_LEFT);assert(PSET(UI_PFIELD_WINDOWS_LANGUAGE,GAME_WINDOWS_LANGUAGES-1));
+        a=press2(NAV_RIGHT);assert(PSET(UI_PFIELD_WINDOWS_LANGUAGE,1));
+        p->windows_language=8;tick2(0,1);app_shell_game_profile_row(&model,APP_GP_WINDOWS_LANGUAGE,v,sizeof(v));assert(!strcmp(v,"japoński"));
+        press2(NAV_ACCEPT);assert(n.view==NAV_PICK&&shell.pick_kind==APP_PICK_WINDOWS_LANGUAGE&&n.exit_choice==8);
+        press2(NAV_DOWN);a=press2(NAV_ACCEPT);assert(n.view==NAV_GAME_PROFILE&&PSET(UI_PFIELD_WINDOWS_LANGUAGE,9));
+        a=press2(NAV_SQUARE);assert(PSET(UI_PFIELD_WINDOWS_LANGUAGE,0));
     }else if(scenario==83){
         /* Runtime .5 (docs/GAME_PAD.md section 8): "Sterowanie" rows after "Siła wibracji" only with ds_extras / input_switch
          * (the in-game switch is always on since 2026-10-30: only its keys row); bindings follow them; "Nakładka wydajności" cycles three values. */
@@ -1952,8 +1966,8 @@ int main(int argc,char **argv)
         press2(NAV_ACCEPT);press2(NAV_RIGHT);press2(NAV_ACCEPT);tick2(0,1);focus_item(APP_ITEM_PROFILE);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_GAME_PROFILE);
         UiProfileEdit *p=&model.profile;p->appid=501;p->state=UI_PROFILE_READY;
-        tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS);   /* no op: no row */
-        model.preset_feature=UI_FEATURE_READY;tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS+1);
+        tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS-1);   /* no op: no row; no locale runtime: no Windows language */
+        model.preset_feature=UI_FEATURE_READY;tick2(0,1);assert(app_shell_list_count(&shell,&n,&model)==APP_GP_PRESETS);
         char v[128];
         assert(!strcmp(app_shell_game_profile_row(&model,APP_GP_PRESETS,v,sizeof(v)),"Moje presety")&&!strcmp(v,"Własne ustawienia"));
         nav_focus(&n,APP_GP_PRESETS);a=press2(NAV_ACCEPT);

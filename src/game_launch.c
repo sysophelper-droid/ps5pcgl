@@ -1288,7 +1288,9 @@ static void game_locale(const GameProfile *p,char out[32])
         {"swedish","sv"},{"ukrainian","uk"},{"bulgarian","bg"},{"danish","da"},{"finnish","fi"},{"greek","el"},{"hungarian","hu"},
         {"indonesian","id"},{"norwegian","nb"},{"romanian","ro"},{"thai","th"},{"vietnamese","vi"},{"arabic","ar"}};
     char code[I18N_CODE_BYTES];
-    const char *chosen=p&&p->language&&p->language<GAME_LANGUAGE_CHOICES?steamworks_language_choice(p->language):NULL;
+    unsigned index=p?game_windows_language_index(p->windows_language):0;
+    if(!index&&p) index=p->language;
+    const char *chosen=index&&index<GAME_LANGUAGE_CHOICES?steamworks_language_choice(index):NULL;
     code[0]=0;
     for(size_t i=0;chosen&&chosen[0]&&i<sizeof(names)/sizeof(names[0]);++i) if(!strcmp(names[i][0],chosen)) copy_utf8(code,sizeof(code),names[i][1]);
     if(!code[0]) i18n_language_copy(code);
@@ -1754,7 +1756,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
         if(!named) copy_utf8(s->env[s->env_count++],RUNTIME_ENV_SIZE,"PW_THREAD_DUMP_MS=30000");
     }
     /* A21: the game's Windows locale (LC_ALL: Wine takes it at start; Unity's systemLanguage, games without a language menu)
-     * from the game language the player chose for it, else the app language - for a runtime that takes LC_ALL (runtime .21,
+     * from the Windows choice, else the game choice, else the app language - for a runtime that takes LC_ALL (runtime .21,
      * game_locale), the last env line (one stays free for the generator's VKD3D_DISABLE_EXTENSIONS of Horizon Zero Dawn). */
     {int need=s->vkd3d_no_present_wait?2:1,why;char locale[32],line[RUNTIME_ENV_SIZE];
      if(env_named(s,"LC_ALL=")) why=4;
@@ -4384,7 +4386,7 @@ static void merge_edit(GameProfile *p,const void *ctx)
     p->language=edit->language;
     /* "Opcje runtime" of record versions 12-14 (runtime .19, .23): the editor's values always (PS5 2026-11-17: they were left
      * out, "Procesy pomocnicze" fell back to "Nie" after every save). */
-    p->pad_switch=edit->pad_switch;
+    p->pad_switch=edit->pad_switch;p->windows_language=edit->windows_language;
     p->players=edit->players;p->audio=edit->audio;p->refresh=edit->refresh;p->overlay=edit->overlay;p->guard=edit->guard;
     p->no_frame=edit->no_frame;p->children=edit->children;p->dxvk=edit->dxvk;
     p->d3dx=edit->d3dx;p->fps_limit=edit->fps_limit;   /* record version 15 (1.2.8: was left out, reverting after a save); the sidecar (runtime .37) */

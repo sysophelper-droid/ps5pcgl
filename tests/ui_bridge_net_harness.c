@@ -279,13 +279,16 @@ void download_dlc_status(DownloadManager *d, DownloadDlcStatus *out) { (void)d; 
 int download_set_dlc(DownloadManager *d, uint32_t appid, uint32_t dlc, int enabled) { (void)d; (void)appid; ++dlc_sets; dlc_last = dlc; dlc_last_on = enabled; return 0; }
 int download_set_steam_path(DownloadManager *d, uint32_t appid, int on) { (void)d; (void)appid; ++steam_path_sets; steam_path_last = on; return 0; }
 int steam_cloud_prepare_folders(const SteamCloudLocation *l,const SteamAppInstallInfo *i,unsigned *c){(void)l;(void)i;if(c)*c=0;return 0;}   /* L2: no Cloud module in this stack */
+static char check_root[STORAGE_ROOT_MAX];
+static const char *check_exe;
+static int check_error;
 static int target_status = STORAGE_STATUS_READY, app_info_calls;
 void download_storage_targets(DownloadManager *d, StorageTargetList *out)
 {
     (void)d; memset(out, 0, sizeof(*out)); out->count = 1; out->ready = 1;
     StorageTarget *t = &out->targets[0];
     t->id = STORAGE_ID_INTERNAL; t->kind = STORAGE_KIND_INTERNAL; t->status = (uint8_t)target_status;
-    snprintf(t->mount, sizeof(t->mount), "/data"); snprintf(t->games, sizeof(t->games), "%s", config_root ? config_root : "/data/ps5steam/games");
+    snprintf(t->mount, sizeof(t->mount), "/data"); snprintf(t->games, sizeof(t->games), "%s", *check_root ? check_root : config_root ? config_root : "/data/ps5steam/games");
 }
 int download_steam_access(DownloadManager *dm,uint32_t appid,uint64_t player,uint32_t *owner,int *family,atomic_int *cancel){
  (void)dm;(void)appid;(void)player;(void)cancel;*owner=0;*family=0;return 0;
@@ -470,7 +473,7 @@ int game_launch_tile(const GameLaunchOps *o, uint32_t appid, const char *name, c
     return tile_result;
 }
 int app_paths_build(AppPath which, uint32_t appid, const char *arg, char *out, size_t capacity)
-{ (void)which; (void)appid; (void)arg; snprintf(out, capacity, "/tmp/none/profiles"); return 0; }
+{ (void)appid; (void)arg; snprintf(out, capacity, "%s", *check_root && which == APP_PATH_PW_PREFIX ? check_root : "/tmp/none/profiles"); return 0; }
 int private_store_open(PrivateStore *s, const char *d, const char *l) { (void)d; (void)l; memset(s, 0, sizeof(*s)); return 0; }
 void private_store_close(PrivateStore *s) { (void)s; }
 /* ui-prefs.bin / ui-perf.bin served from memory (size 0: absent) for ui_bridge_net_prefs_load; everything else absent. */
@@ -489,7 +492,10 @@ int private_store_write(PrivateStore *s, const char *n, const void *b, size_t si
 int game_profile_store_open(PrivateStore *s, const char *d) { (void)d; memset(s, 0, sizeof(*s)); return 0; }
 static int profile_drm = GAME_DRM_STEAMWORKS, profile_invalid, profile_saved;
 int game_profile_load(PrivateStore *s, uint32_t appid, GameProfile *p)
-{ (void)s; memset(p, 0, sizeof(*p)); p->appid = appid; p->compat = GAME_COMPAT_ISSUES; p->last_played = 1700000000u; p->drm = (uint8_t)profile_drm; return 0; }
+{ (void)s; memset(p, 0, sizeof(*p)); p->appid = appid;
+  if (check_error) { errno = check_error; return -1; }
+  if (check_exe) snprintf(p->executable, sizeof(p->executable), "%s", check_exe);
+  p->compat = GAME_COMPAT_ISSUES; p->last_played = 1700000000u; p->drm = (uint8_t)profile_drm; return 0; }
 int game_profile_validate(const GameProfile *p) { (void)p; if (profile_invalid) { errno = EINVAL; return -1; } return 0; }
 int game_profile_save(PrivateStore *s, const GameProfile *p) { (void)s; (void)p; ++profile_saved; return 0; }
 /* wave 4: the editor saves through the launch pipeline's lock (merge into the stored profile) */
@@ -755,6 +761,11 @@ int main(void)
           !strcmp(m->downloads[4].hint, "Błąd sieci — sprawdź połączenie"));
     CHECK(m->install_feature == UI_FEATURE_READY && m->manage_feature == UI_FEATURE_READY && m->launch_feature == UI_FEATURE_MISSING &&
           m->tile_feature == UI_FEATURE_READY);   /* no launch backend in this build; tiles need only /data */
+    queue.entries[1].op = DL_OP_VERIFY; queue.entries[1].error = DL_ERR_DAMAGED;
+    ui_bridge_sync(b, &status, &r, 1049); CHECK(m->downloads[4].verify_failed);
+    entry(7, 502, DL_OP_VERIFY, DL_STATE_DONE, 0, 10, 10); ++queue.count;
+    ui_bridge_sync(b, &status, &r, 1050); CHECK(!m->downloads[4].verify_failed);
+    --queue.count; queue.entries[1].op = DL_OP_INSTALL; queue.entries[1].error = DL_ERR_NETWORK;
     /* the manager put the image cache back to its default: the bridge shrinks it again when the queue idles */
     cover_capacity = 64; queue.active = -1;
     ui_bridge_sync(b, &status, &r, 1064);
@@ -879,6 +890,26 @@ int main(void)
     /* GameLaunchOps over the download manager and the client: locate (queued / not installed / drive / folder). */
     memset(&app_state, 0, sizeof(app_state)); app_state.install_state = INSTALL_INSTALLED; app_state.target_id = STORAGE_ID_INTERNAL;
     app_state.queued = -1;
+    { /* Profile worker probes only known paths, never a missing game root or an uncreated prefix. */
+      char path[512], game[512]; char *dir = realpath(app0_dir, NULL);
+      CHECK(dir && strlen(dir) < sizeof(check_root)); strcpy(check_root, dir); free(dir);
+      check_error = EINVAL; CHECK(ui_bridge_net_test_attention(220) == UI_CHECK_PROFILE);
+      check_error = ENOTSUP; CHECK(!ui_bridge_net_test_attention(220));
+      check_error = 0; check_exe = "bin/start.exe"; CHECK(!ui_bridge_net_test_attention(220));
+      snprintf(game, sizeof(game), "%s/steam-220", check_root); CHECK(!mkdir(game, 0700));
+      CHECK(ui_bridge_net_test_attention(220) == UI_CHECK_MISSING);
+      target_status = STORAGE_STATUS_ABSENT; CHECK(!ui_bridge_net_test_attention(220)); target_status = STORAGE_STATUS_READY;
+      check_exe = "../psfwd/eboot.bin"; CHECK(!ui_bridge_net_test_attention(220));
+      check_exe = "bin/eboot.bin"; snprintf(path, sizeof(path), "%s/steam-220/bin", check_root);
+      CHECK(!symlink("../psfwd", path)); CHECK(ui_bridge_net_test_attention(220) == UI_CHECK_MISSING);
+      CHECK(!unlink(path) && !rmdir(game)); check_exe = NULL;
+      snprintf(path, sizeof(path), "%s/drive_c", check_root); CHECK(!mkdir(path, 0700));
+      CHECK(!ui_bridge_net_test_attention(220));
+      snprintf(path, sizeof(path), "%s/" RUNTIME_STAMP, check_root);
+      FILE *f = fopen(path, "wx"); CHECK(f); fputs("0.2.0-ps5pcgl.46\n", f); fclose(f);
+      CHECK(ui_bridge_net_test_attention(220) == UI_CHECK_PREFIX);
+      CHECK(!unlink(path)); snprintf(path, sizeof(path), "%s/drive_c", check_root); CHECK(!rmdir(path));
+      check_root[0] = 0; }
     { int error = 0; CHECK(ui_bridge_net_test_launch(0, GAME, &error) == 0 && locate_seen == 0 &&
                            !strcmp(locate_dir, "/data/ps5steam/games/steam-120205") && owns_seen == 1 &&
                            steamid_seen == 76561190000000042ull && app_info_calls == 1 && !strcmp(name_seen, "Gra 00205") &&

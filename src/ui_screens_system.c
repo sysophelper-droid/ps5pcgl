@@ -1446,7 +1446,7 @@ static const char *hub_text(const UiFrameInput *in, unsigned visible, char *valu
 {
     const UiModel *m = in->model;
     unsigned row = app_shell_game_profile_logical(m, visible);   /* 1.4.3: rows of other providers are left out */
-    *values = row == APP_GP_GRAPHICS || row == APP_GP_DDRAW || row == APP_GP_CLOUD || row == APP_GP_STEAM || row == APP_GP_LANGUAGE;
+    *values = row == APP_GP_GRAPHICS || row == APP_GP_DDRAW || row == APP_GP_CLOUD || row == APP_GP_STEAM || row == APP_GP_LANGUAGE || row == APP_GP_WINDOWS_LANGUAGE;
     *enabled = !((row == APP_GP_EXECUTABLE || row == APP_GP_WORKDIR) && m->profile_files.state == UI_FILES_MISSING &&
                  m->profile_files.appid == m->profile.appid);
     return app_shell_game_profile_row(m, row, value, capacity);
@@ -1518,6 +1518,10 @@ static const char *hub_help(const UiModel *m, unsigned row, char *line, size_t c
         else if (!p->cloud_off && !p->cloud_on) *note = i18n_text(I18N_SHELL_GP_CLOUD_DEFAULT_NOTE);
         return i18n_text(off ? offk[provider] : on[provider]);
     }
+    case APP_GP_WINDOWS_LANGUAGE:
+        for (unsigned i = 0; i < p->env_count && i < UI_ENV_MAX; ++i)
+            if (!strncmp(p->env[i], "LC_ALL=", 7)) *note = i18n_text(I18N_SYS_PROFILE_WINDOWS_OWN);
+        return i18n_text(I18N_SYS_PROFILE_HELP_WINDOWS_LANGUAGE);
     case APP_GP_LANGUAGE: {
         /* What a launch uses, like the Steam client: the chosen language, else English, else the game's first language. */
         const char *wanted = p->language_wanted < UI_LANGUAGE_CHOICES ? m->language_names[p->language_wanted] : "",
@@ -1562,15 +1566,15 @@ void ui_scr_game_profile(UiViewState *v, UiCanvas *c, const UiFrameInput *in, in
     if (p->state == UI_PROFILE_FAILED) hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_RESTORE_DEFAULTS)};
     else if (ready) {
         int sub = focus == APP_GP_CONTROLS || focus == APP_GP_RUNTIME || focus == APP_GP_EXECUTABLE || focus == APP_GP_WORKDIR ||
-                  focus == APP_GP_LANGUAGE || focus == APP_GP_PRESETS || focus == APP_GP_CONFIG;
+                  focus == APP_GP_LANGUAGE || focus == APP_GP_WINDOWS_LANGUAGE || focus == APP_GP_PRESETS || focus == APP_GP_CONFIG;
         hints[h++] = (UiHint){{UI_ICON_CROSS, UI_ICON_NONE}, i18n_text(sub ? I18N_SYS_HINT_OPEN : focus == APP_GP_ARGUMENTS ? I18N_SYS_HINT_EDIT : I18N_SYS_HINT_CHANGE)};
-        if (focus == APP_GP_GRAPHICS || focus == APP_GP_DDRAW || focus == APP_GP_CLOUD || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE)
+        if (focus == APP_GP_GRAPHICS || focus == APP_GP_DDRAW || focus == APP_GP_CLOUD || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE || focus == APP_GP_WINDOWS_LANGUAGE)
             hints[h++] = (UiHint){{UI_ICON_DPAD_HORIZONTAL, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_VALUE)};
         /* square: Steam's launch options, other detected arguments, or nothing to restore (Epic / GOG pass theirs at launch) */
         unsigned restore = app_shell_profile_provider(p) == PROVIDER_STEAM ? I18N_SYS_HINT_RESTORE_STEAM :
                            p->detected_arguments[0] ? I18N_SYS_HINT_RESTORE_DETECTED : I18N_SYS_HINT_CLEAR;
         if (focus == APP_GP_ARGUMENTS) hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(restore)};
-        else if (focus == APP_GP_EXECUTABLE || focus == APP_GP_WORKDIR || focus == APP_GP_GRAPHICS || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE)
+        else if (focus == APP_GP_EXECUTABLE || focus == APP_GP_WORKDIR || focus == APP_GP_GRAPHICS || focus == APP_GP_STEAM || focus == APP_GP_LANGUAGE || focus == APP_GP_WINDOWS_LANGUAGE)
             hints[h++] = (UiHint){{UI_ICON_SQUARE, UI_ICON_NONE}, i18n_text(I18N_SYS_HINT_AUTOMATIC)};
     }
     hints[h++] = (UiHint){{UI_ICON_CIRCLE, UI_ICON_NONE}, i18n_text(p->dirty ? I18N_SYS_HINT_SAVE_BACK : I18N_SYS_HINT_BACK)};
@@ -1652,6 +1656,10 @@ static const char *pick_text(const UiFrameInput *in, unsigned row, char *value, 
     unsigned current = app_shell_pick_current(m, in->shell->pick_kind);
     *enabled = 1; *values = 0;
     value[0] = 0;
+    if (in->shell->pick_kind == APP_PICK_WINDOWS_LANGUAGE) {
+        if (row == current) snprintf(value, capacity, "%s", i18n_text(I18N_SYS_PICK_CHOSEN));
+        return app_shell_windows_language(m, row);
+    }
     if (in->shell->pick_kind == APP_PICK_LANGUAGE) {   /* "Język gry": Automatycznie, then the game's languages */
         if (!row) {
             unsigned fallback = m->prefs.language < UI_LANGUAGE_CHOICES ? m->prefs.language : 0;
@@ -1698,12 +1706,15 @@ void ui_scr_pick(UiViewState *v, UiCanvas *c, const UiFrameInput *in, int overla
 {
     const UiModel *m = in->model;
     const UiProfileFiles *f = &m->profile_files;
+    int windows = in->shell->pick_kind == APP_PICK_WINDOWS_LANGUAGE;
     int exe = in->shell->pick_kind == APP_PICK_EXECUTABLE, language = in->shell->pick_kind == APP_PICK_LANGUAGE;
     DlRect area = dl_make_rect(UI_MARGIN_X, 306, 1680, 582);
     unsigned focus = ui_scr_focus(in, NAV_PICK);
-    int ready = profile_screen(c, in, i18n_text(language ? I18N_SYS_PICK_TITLE_LANGUAGE : exe ? I18N_SYS_PICK_TITLE_EXECUTABLE : I18N_SYS_PICK_TITLE_WORKDIR), area);
+    int ready = profile_screen(c, in, i18n_text(windows ? I18N_SHELL_GP_WINDOWS_LANGUAGE : language ? I18N_SYS_PICK_TITLE_LANGUAGE : exe ? I18N_SYS_PICK_TITLE_EXECUTABLE : I18N_SYS_PICK_TITLE_WORKDIR), area);
     unsigned rows = app_shell_pick_count(m, in->shell->pick_kind);
-    if (ready && language) {
+    if (ready && windows) {
+        value_rows(v, c, in, area, rows, focus, overlay, 1, pick_text);
+    } else if (ready && language) {
         value_rows(v, c, in, area, rows, focus, overlay, 1, pick_text);
         const UiProfileEdit *p = &m->profile;
         const char *line = i18n_text(p->language_state == UI_GAME_LANG_LOADING ? I18N_SYS_PROFILE_LANGUAGES_LOADING :

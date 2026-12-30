@@ -606,6 +606,16 @@ konta 7 (łączenie ponownie z zapisaną sesją) — `model_account` „usable�
   przed rysowaniem: najpierw maleją odstępy (40 → 24 px, przerwa 12 → 6 px), potem znika etykieta sortowania (zostaje
   w opcjach). Wyszukiwanie: pigułka w nagłówku obok „Biblioteka” („Szukaj: wied · 7 wyników”), bo wiersz zakładek jest
   pełny; liczba „N pozycji” zniknęła z wiersza zakładek (liczniki ją zastępują).
+- **Do sprawdzenia** pojawia się na końcu zakładek (L1/R1), gdy choć jedna gra wymaga uwagi. Po zniknięciu
+  ostatniej takiej gry widok wraca do „Wszystkie”. Każda okładka pokazuje jeden powód. Działają wyszukiwanie i sortowanie.
+  Przy braku miejsca zostaje licznik wybranej zakładki.
+  - Most korzysta z tabeli instalacji (do 256 wpisów), kolejki i podsumowań profili. Uwzględnia przerwaną instalację,
+    aktualizację lub weryfikację, uszkodzony lub brakujący rekord instalacji i wykryte uszkodzenia po weryfikacji.
+    Przy wielu kopiach liczy się ta, którą aplikacja uruchamia. Zadanie w kolejce, także wstrzymane lub czekające
+    na ponowienie, ukrywa grę. Brak nośnika lub niepotwierdzone montowanie nie oznacza awarii.
+  - Wątek profili sprawdza zapisany plik startowy i strukturę prefiksu, bez przeszukiwania katalogów. Sygnalizuje też
+    uszkodzony profil. Sam brak profilu, poprzedniej sesji albo prefiksu nie jest błędem. Folder zapisów utworzony
+    przez chmurę przed pierwszym startem nie wymaga jeszcze rejestru Windows. Filtr niczego nie naprawia ani nie usuwa.
 - **Ustawienia** (10 wierszy): Ekran startowy, Domyślny nośnik, Renderer, Kafelek gry po instalacji, Język gier, Klucz
   SteamGridDB, **Konto Steam** (stan jak przy Epic: „Połączono”, „Ponowne łączenie…”, „Nie połączono”…; krzyżyk otwiera
   ekran konta Steam: kod QR, „Wyloguj z PS5”), Konto Epic Games, **Synchronizuj biblioteki przy starcie** (Tak/Nie,

@@ -294,7 +294,7 @@ paths from the manifest, separator `/`). Rules:
    - **variables** of `[debug] env` only in the title's families (`PW_ DXVK_ MESA_ GALLIUM_ ZINK_ RADV_ VK_ VKD3D_`), at most 2 per
      game, only for the graphics they act on (`DXVK_` with DXVK/D3D12, `MESA_`/`GALLIUM_`/`ZINK_` with OpenGL/WineD3D, `VKD3D_` with
      D3D12 and `vkd3d_env`; any with `auto`) — after the profile's lines, before the engine rules' lines, keeping room for the DXVK
-     budget, `LC_ALL` and VKD3D's line; never `LC_ALL` ("Game language" decides), `PW_CHILDREN`, `PW_CHROMIUM_MEMORY`, `DXVK_CONFIG*`;
+     budget, `LC_ALL` and VKD3D's line; never `LC_ALL` (the game profile decides), `PW_CHILDREN`, `PW_CHROMIUM_MEMORY`, `DXVK_CONFIG*`;
    - **DLL load orders** appended after the graphics table (`dll_overrides`, at most 180 B); never the graphics table's libraries,
      `opengl32`, `winevulkan` (`vulkan-1` only `=b`), XInput, Steam, Wine's core, `amd_ags_x64`, NVIDIA; a native-only entry (`=n`) only when the
      DLL is beside the start file or in the prefix's `system32`/`syswow64`; the player's "Wine ddraw" wins (`ddraw=b` last);
@@ -404,6 +404,24 @@ GOG task arguments) and the player's are appended after them; for local games th
 GOG task), usually none. Compatibility tests: `tests.test_game_profile`
 `test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2` and
 `test_local_batch_targets_keep_the_profile_readable_by_1_4_2` (a reader built from `git archive v1.4.2 src`).
+
+### 4:3 desktops and Windows system language
+
+In **Game profile → Runtime options → Desktop resolution**, 1024×768, 1152×864 and 1280×960 follow 3840×2160.
+The default remains 1920×1080. **Fit (keep aspect)** preserves 4:3 with side bars on a 16:9 display.
+Changing the resolution keeps the selected scaling mode. The `test_four_three_desktops_fit_in_fork` test
+checks all three `[display] desktop` values with `scaling = fit` in the fork parser.
+
+**Windows system language** is available for every provider when the runtime advertises `game_locale`.
+Cross opens the list, left/right cycles the choices and Square restores **Follow game language**. By default Wine
+uses the language selected in the game profile, falling back to the app language. The separate choices are English,
+Polish, German, French, Spanish, Italian, Russian, Japanese, Simplified or Traditional Chinese and Korean.
+This changes only `LC_ALL` at Wine startup. The language the store passes to the game and the files it downloads stay the same.
+
+Your own `LC_ALL` entry takes priority. The choice leaves all editor rows free. At launch the app adds the variable
+only if it fits within the five-line limit. A full recipe such as the one for Alan Wake 2 keeps all five lines.
+The game stores the choice in `<stem>.l.bin` (56 bytes, row number @28, CRC and record binding as in `.h.bin`).
+The record version stays at most 15. Older apps ignore the file and saving in one invalidates the choice. Presets leave it alone.
 
 ### Environment variables `[debug] env`
 

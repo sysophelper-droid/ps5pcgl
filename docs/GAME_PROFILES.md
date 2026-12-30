@@ -290,7 +290,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    - **zmienne** `[debug] env` tylko z rodzin tytułu (`PW_ DXVK_ MESA_ GALLIUM_ ZINK_ RADV_ VK_ VKD3D_`), najwyżej 2 na grę, tylko dla
      grafiki, na którą działają (`DXVK_` przy DXVK/D3D12, `MESA_`/`GALLIUM_`/`ZINK_` przy OpenGL/WineD3D, `VKD3D_` przy D3D12 i
      `vkd3d_env`; przy `auto` każda) — po wierszach profilu, przed wierszami reguł silników, z zapasem na budżet DXVK, `LC_ALL`
-     i wiersz VKD3D; nigdy `LC_ALL` (decyduje „Język gry”), `PW_CHILDREN`, `PW_CHROMIUM_MEMORY`, `DXVK_CONFIG*`;
+     i wiersz VKD3D; nigdy `LC_ALL` (decyduje profil gry), `PW_CHILDREN`, `PW_CHROMIUM_MEMORY`, `DXVK_CONFIG*`;
    - **kolejność ładowania DLL** dopisana za tabelą grafiki (`dll_overrides`, najwyżej 180 B); nigdy biblioteki tabeli grafiki,
      `opengl32`, `winevulkan` (`vulkan-1` tylko `=b`), XInput, Steam, rdzeń Wine, `amd_ags_x64`, NVIDIA; wpis tylko-natywny (`=n`) tylko gdy DLL
      jest obok pliku startowego albo w `system32`/`syswow64` prefiksu; „Wine ddraw” gracza wygrywa (`ddraw=b` na końcu);
@@ -399,6 +399,24 @@ parametry zadania GOG), a parametry gracza są dopisywane po nich; dla gier loka
 GOG), zwykle brak. Testy zgodności: `tests.test_game_profile`
 `test_launch_arguments_are_one_field_for_every_provider_and_stay_readable_by_1_4_2` i
 `test_local_batch_targets_keep_the_profile_readable_by_1_4_2` (czytnik zbudowany z `git archive v1.4.2 src`).
+
+### Pulpit 4:3 i język systemu Windows
+
+W **Profil gry → Opcje runtime → Rozdzielczość pulpitu** po 3840×2160 są też 1024×768, 1152×864 i 1280×960.
+Domyślnie pozostaje 1920×1080. **Dopasuj (proporcje)** zachowuje 4:3 z pasami po bokach na ekranie 16:9.
+Zmiana rozdzielczości zachowuje wybrany sposób skalowania. Test `test_four_three_desktops_fit_in_fork` sprawdza
+wszystkie trzy wartości `[display] desktop` z `scaling = fit` w parserze forka.
+
+**Język systemu Windows** jest dostępny dla wszystkich platform, gdy runtime zgłasza `game_locale`.
+Krzyżyk otwiera listę, lewo/prawo zmienia wybór, a kwadrat przywraca **Jak język gry**. Domyślnie Wine
+dostaje język wybrany w profilu gry, a przy braku wyboru język aplikacji. Osobno można wybrać angielski,
+polski, niemiecki, francuski, hiszpański, włoski, rosyjski, japoński, chiński uproszczony lub tradycyjny i koreański.
+Zmienia się tylko `LC_ALL` przy starcie Wine. Język przekazywany grze przez sklep i pobierane pliki zostają bez zmian.
+
+Własny wpis `LC_ALL` ma pierwszeństwo. Wybór nie zajmuje wiersza w edytorze. Przy starcie aplikacja dodaje
+zmienną tylko wtedy, gdy jest miejsce w limicie pięciu wierszy. Pełny zestaw, np. dla Alan Wake 2, zostaje w całości.
+Wybór gry zapisuje się w `<stem>.l.bin` (56 B, numer wiersza @28, CRC i powiązanie z rekordem jak w `.h.bin`).
+Rekord pozostaje w wersji najwyżej 15. Starsza aplikacja pomija plik, a jej zapis unieważnia wybór. Presety go nie przenoszą.
 
 ### Zmienne środowiska `[debug] env`
 

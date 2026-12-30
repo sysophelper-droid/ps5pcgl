@@ -193,6 +193,7 @@ static void base_model(void)
     model.tab = UI_TAB_ALL; model.sort = 1; /* SORT_NAME_ASC */
     model.total = catalog_total;
     for (int i = 0; i < UI_TAB_COUNT; ++i) model.tab_counts[i] = catalog_total / (uint32_t)(i + 1);
+    model.tab_counts[UI_TAB_ATTENTION] = 0;
     model.tab_counts[UI_TAB_INSTALLED] = 4; model.tab_counts[UI_TAB_FAVORITES] = 3; model.tab_counts[UI_TAB_OTHER] = 12;   /* item 2 */
     model.carousel_kind = UI_CAROUSEL_RECENT; model.carousel_count = 8;
     for (uint32_t i = 0; i < 8; ++i) game(&model.carousel[i], i * 5u + 1u);
@@ -235,6 +236,8 @@ static void sync_model(const UiViewRequest *r)
     if (count > UI_WINDOW_MAX) count = UI_WINDOW_MAX;
     model.window_first = first; model.window_count = count;
     for (uint32_t i = 0; i < count; ++i) game(&model.window[i], first + i);
+    if (model.tab == UI_TAB_ATTENTION)
+        for (uint32_t i = 0; i < count; ++i) model.window[i].attention = (uint8_t)(1 + (first+i) % (UI_CHECK_COUNT-1));
     if (family_install && count) {
         model.window[0].install = family_install;
         model.window[0].family = family_case == 1;
@@ -943,7 +946,7 @@ static int views(const char *dir)
             if (step == 89) { shell.confirm_kind = APP_CONFIRM_SIGN_IN; shell.confirm_appid = 1006; nav_open(&nav, NAV_CONFIRM); nav_focus(&nav, 1); }
         }
         else if (step == 90) { name = "game-profile-language"; shell.game_appid = 1006; profile_model(1006); files_model(1006);
-                               nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, APP_GP_ROWS); nav_focus(&nav, APP_GP_LANGUAGE); }
+                               nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, app_shell_game_profile_rows(&model)); nav_focus(&nav, app_shell_game_profile_visible(&model, APP_GP_LANGUAGE)); }
         else if (step == 91) { name = "pick-language"; shell.game_appid = 1006; profile_model(1006); shell.pick_kind = APP_PICK_LANGUAGE;
                                nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_open(&nav, NAV_PICK); nav_list(&nav, 4); nav_focus(&nav, 1); }
         /* B2 (2026-10-29): one account badge per platform in the top bar (logo, dot, short text); a signed-out platform without
@@ -1185,7 +1188,7 @@ static int views(const char *dir)
             model.presets.appid = 1006; model.presets.state = UI_PRESETS_READY; model.presets.count = 2; model.presets.linked = 8;
             model.presets.entries[0].id = 3; snprintf(model.presets.entries[0].name, UI_PRESET_NAME_BYTES, "Pad");
             model.presets.entries[1].id = 8; model.presets.entries[1].games = 3; snprintf(model.presets.entries[1].name, UI_PRESET_NAME_BYTES, "Klawiatura");
-            nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, APP_GP_ROWS); nav_focus(&nav, APP_GP_PRESETS);
+            nav_open(&nav, NAV_GAME); nav_open(&nav, NAV_GAME_PROFILE); nav_list(&nav, app_shell_game_profile_rows(&model)); nav_focus(&nav, app_shell_game_profile_visible(&model, APP_GP_PRESETS));
             if (step == 154) { shell.menu_kind = APP_MENU_PRESETS; nav_open(&nav, NAV_CONTEXT); focus_item = APP_ITEM_PRESET_SAVE; }
         }
         /* 2026-12-13 (docs/NIGHT_PLAN_2026-12-13.md row 2): Ustawienia "Aktualizacja aplikacji" with an update found, the "Runtime" menu
@@ -2274,6 +2277,29 @@ static int family_pixels(int top,int bottom){
     }
     return changed;
 }
+static int attention_labels(const char *dir)
+{
+    uint64_t clock=1000;
+    for (unsigned en=0;en<2;++en) {
+        view_lang=en?"en":"pl"; setup(7);
+        model.tab=UI_TAB_ATTENTION; model.tab_counts[UI_TAB_ATTENTION]=7; model.providers=15; model.prefs.show_dlc_tab=1;
+        nav_open(&nav,NAV_LICENSES); nav_grid(&nav,7,6);
+        Frame f=capture_frame(&clock);
+        if(check(&f,"attention")||!seen_text(i18n_text(I18N_SHELL_TAB_ATTENTION))||!seen_text(i18n_text(I18N_LIBRARY_ATTENTION_PROFILE)))return 1;
+        if(dir)write_ppm(dir,en?"attention-en":"attention-pl");
+        setup(7);shell.game_appid=1006;profile_model(1006);
+        model.runtime_caps_known=1;model.runtime_caps=UI_RUNTIME_CAP_GAME_LOCALE;
+        nav_open(&nav,NAV_GAME);nav_open(&nav,NAV_GAME_PROFILE);nav_list(&nav,app_shell_game_profile_rows(&model));
+        nav_focus(&nav,app_shell_game_profile_visible(&model,APP_GP_WINDOWS_LANGUAGE));
+        f=capture_frame(&clock);
+        if(check(&f,"windows")||!seen_text(i18n_text(I18N_SHELL_GP_WINDOWS_LANGUAGE))||!seen_text(i18n_text(I18N_SHELL_GP_FOLLOW_GAME)))return 2;
+        if(dir)write_ppm(dir,en?"windows-en":"windows-pl");
+        shell.pick_kind=APP_PICK_WINDOWS_LANGUAGE;nav_open(&nav,NAV_PICK);nav_list(&nav,app_shell_pick_count(&model,shell.pick_kind));
+        f=capture_frame(&clock);
+        if(check(&f,"windows-list")||!seen_text(i18n_text(I18N_SYS_PICK_CHOSEN))||!seen_text(i18n_text(I18N_MOD_GAME_LANGUAGE_GERMAN)))return 3;
+    }
+    printf("{\"attention\":true}\n");return 0;
+}
 static int family_labels(const char *dir)
 {
     uint64_t clock=1000;
@@ -2489,8 +2515,8 @@ static int profile_providers(void)
             leaks[g] += prov_leaks(base, base_count, g);
         }
         /* the pickers (file, folder, language) and the arguments keyboard of the same game */
-        for (unsigned kind = 0; kind < 3; ++kind) {
-            shell.pick_kind = kind == 0 ? APP_PICK_EXECUTABLE : kind == 1 ? APP_PICK_WORKDIR : APP_PICK_LANGUAGE;
+        for (unsigned kind = 0; kind < 4; ++kind) {
+            shell.pick_kind = kind == 0 ? APP_PICK_EXECUTABLE : kind == 1 ? APP_PICK_WORKDIR : kind == 2 ? APP_PICK_LANGUAGE : APP_PICK_WINDOWS_LANGUAGE;
             nav_open(&nav, NAV_PICK); nav_list(&nav, app_shell_pick_count(&model, shell.pick_kind)); nav_focus(&nav, 0);
             if (prov_frame(&clock, "profile-providers-pick")) return 2;
             leaks[g] += prov_leaks(base, base_count, g);
@@ -2670,6 +2696,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "texts")) rc = texts();
     else if (!strcmp(argv[1], "hints")) rc = hints();
     else if (!strcmp(argv[1], "updates")) rc = updates_screens();
+    else if (!strcmp(argv[1], "attention")) rc = attention_labels(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1], "family")) rc = family_labels(argc>2?argv[2]:NULL);
     else if (!strcmp(argv[1], "badges")) rc = badges();
     else if (!strcmp(argv[1], "transitions")) rc = transitions_check();

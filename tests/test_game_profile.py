@@ -869,6 +869,29 @@ class GameProfileTests(unittest.TestCase):
         os.replace(replacement, record)
         self.assertEqual(load(), 0)
 
+    def test_windows_language_only_in_bound_sidecar(self):
+        record, locale = self.store / "steam-40.bin", self.store / "steam-40.l.bin"
+        def load():
+            return self.run_harness("load", self.store, 40)["profile"]["windows_language"]
+
+        self.assertEqual(self.run_harness("save", self.store, 40, 43)["rc"], 0)
+        self.assertEqual(record.read_bytes(), self.record(40, 1))
+        self.assertEqual(load(), 8)
+        self.assertEqual(self.run_harness("save", self.store, 40, 44)["errno"], errno.EINVAL)
+        good = locale.read_bytes()
+        for bad in (good[:-1], good + b"x", self.reseal(good[:28] + b"\xff" + good[29:])):
+            locale.write_bytes(bad)
+            self.assertEqual(load(), 0)
+        locale.write_bytes(good)
+        self.assertEqual(load(), 8)
+        replacement = self.store / "replacement"
+        replacement.write_bytes(record.read_bytes())
+        replacement.chmod(0o600)
+        replacement.replace(record)
+        self.assertEqual(load(), 0)
+        self.assertEqual(self.run_harness("save", self.store, 40, 1)["rc"], 0)
+        self.assertFalse(locale.exists())
+
     def test_pad_switch_save_failure_and_reset(self):
         pad = self.store / "steam-40.h.bin"
         def save(variant, **env):

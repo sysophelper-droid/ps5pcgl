@@ -141,6 +141,8 @@ typedef struct {
     uint32_t dm_revision; unsigned dm_count; int dm_valid;
     uint32_t local_overflow;    /* present local games left out of the install table (UI thread) */
     InstallScanEntry dm_table[UI_INSTALLED_MAX];
+    StorageTargetList dm_targets;
+    uint32_t targets_revision;
     /* "Wyczyść dane odinstalowanych gier…" (docs/GAME_DATA_CLEANUP.md): one thread per scan or removal; data (state) under
      * data_lock; found[] written by a scan thread, read by the next thread / the UI only after the previous one was joined. */
     pthread_mutex_t data_lock; int data_ready, data_started, data_job; pthread_t data_thread;
@@ -217,6 +219,7 @@ static int net_favorites_read(void *context, const char *name, unsigned char *bu
 _Static_assert(UI_FILTER_NOT_GAMES == NETWORK_FILTER_NOT_GAMES, "UI and NetworkClient filter codes");
 _Static_assert(UI_LANGUAGE_CHOICES == STEAMWORKS_LANGUAGE_CHOICES, "language preference indices");
 _Static_assert(UI_RUNTIME_CAP_DEADZONE == RUNTIME_CAP_DEADZONE && UI_RUNTIME_CAP_STICK_KEYS == RUNTIME_CAP_STICK_KEYS &&
+               UI_RUNTIME_CAP_GAME_LOCALE == RUNTIME_CAP_GAME_LOCALE &&
                UI_RUNTIME_CAP_DUALSENSE == RUNTIME_CAP_DUALSENSE && UI_RUNTIME_CAP_WINE_DEBUG == RUNTIME_CAP_WINE_DEBUG &&
                UI_RUNTIME_CAP_MOUSE_WHEEL == RUNTIME_CAP_MOUSE_WHEEL && UI_RUNTIME_CAP_CHILD_PROCESSES == RUNTIME_CAP_CHILD_PROCESSES &&
                UI_RUNTIME_CAP_WINE_D3D_CONFIG == RUNTIME_CAP_WINE_D3D_CONFIG && UI_RUNTIME_CAP_DXVK3 == RUNTIME_CAP_DXVK3, "runtime capability bits");
@@ -486,6 +489,13 @@ static void net_downloads(void *context, UiModel *model)
             d->rate = e->speed; d->eta_seconds = e->eta_known ? e->eta_seconds : UI_UNKNOWN;
             d->retry_seconds = e->state == DL_STATE_WAITING ? e->retry_seconds : 0;
             d->error = e->error;
+            d->verify_failed = e->state == DL_STATE_FAILED && e->op == DL_OP_VERIFY &&
+                               (e->error == DL_ERR_DAMAGED || e->error == DL_ERR_MANIFEST);
+            /* A later successful repair supersedes an older failure still in the queue history. */
+            for (unsigned j = i + 1; d->verify_failed && j < o->queue.count && j < DOWNLOAD_QUEUE_MAX; ++j) {
+                const DownloadEntryStatus *next = &o->queue.entries[j];
+                if (next->appid == e->appid && next->state == DL_STATE_DONE) d->verify_failed = 0;
+            }
             d->stopping = e->state == DL_STATE_RUNNING ? e->stopping : 0;
             /* Local jobs (docs/LOCAL_GAMES.md section 11): their own words for the shared phases. */
             int local = e->op == DL_OP_LOCAL_COPY || e->op == DL_OP_LOCAL_MOVE || e->op == DL_OP_LOCAL_DELETE;
@@ -1263,6 +1273,17 @@ static void net_language(void *context, const char *language)
     atomic_store(&o->language, index);
     if (o->downloads) (void)download_set_language(o->downloads, index ? language : NULL);
 }
+/* The manager refreshes drives on hot-plug, even when the storage picker is closed. */
+static const StorageTargetList *net_install_targets(void *context)
+{
+    NetOps *o = context;
+    if (!o->downloads || !o->queue.ready) return NULL;
+    if (!o->dm_targets.count || o->targets_revision != o->queue.revision) {
+        download_storage_targets(o->downloads, &o->dm_targets);
+        o->targets_revision = o->queue.revision;
+    }
+    return &o->dm_targets;
+}
 static int net_install_table(void *context, uint32_t *revision, InstallScanEntry *out, unsigned capacity, unsigned *count)
 {
     NetOps *o = context;
@@ -1683,9 +1704,64 @@ static int net_storage_refresh(void *context, StorageTargetList *list)
     (void)context;
     return storage_targets_refresh(list);
 }
+/* Profile worker only. Inspect a known path, never enumerate the tree. A missing root, a link in
+ * the path or an I/O failure gives no evidence that a file below the game has gone missing. */
+static int known_directory(char *path)
+{
+    struct stat st;
+    if (path[0] != '/') return 0;
+    for (char *p = path + 1; ; ++p) if (!*p || *p == '/') {
+        char save = *p; *p = 0;
+        int found = !lstat(path, &st);
+        *p = save;
+        if (!found) return 0;
+        if (!S_ISDIR(st.st_mode)) return save ? 0 : -1;
+        if (!save) return 1;
+    }
+}
+static int missing_start_file(void *context, const GameProfile *p)
+{
+    char game[STORAGE_PATH_MAX], path[STORAGE_PATH_MAX]; struct stat st;
+    if (!p->executable[0] && (!p->detected_valid || p->reason != GAME_REASON_NO_EXECUTABLE)) return 0;
+    if (gl_locate(context, p->appid, game, sizeof(game)) || known_directory(game) != 1) return 0;
+    if (!p->executable[0]) return 1;
+    if (storage_relative_path_check(p->executable) != STORAGE_NAME_OK ||
+        snprintf(path, sizeof(path), "%s/%s", game, p->executable) >= (int)sizeof(path)) return 0;
+    for (char *s = path + strlen(game) + 1; ; ++s) if (*s == '/' || !*s) {
+        char save = *s; *s = 0;
+        if (lstat(path, &st)) return errno == ENOENT && known_directory(game) == 1;
+        if (!save) return !S_ISREG(st.st_mode);
+        if (!S_ISDIR(st.st_mode)) return 1;
+        *s = save;
+    }
+}
+/* Cloud may have made save directories before the first launch. Only a stamped prefix is
+ * expected to contain both hives. A reset waiting for the next launch has no live prefix. */
+static int broken_prefix(uint32_t appid)
+{
+    char root[APP_PATHS_MAX], path[APP_PATHS_MAX]; struct stat st;
+    if (app_paths_root_kind() != APP_ROOT_DATA) return 0;
+    if (app_paths_build(APP_PATH_PW_PREFIX, appid, NULL, root, sizeof(root))) return errno == EEXIST; /* conflicting prefix */
+    int dir = known_directory(root);
+    if (dir != 1) return dir < 0;   /* a file or link where the live prefix should be */
+    if (snprintf(path, sizeof(path), "%s/drive_c", root) >= (int)sizeof(path)) return 0;
+    if (lstat(path, &st)) {
+        if (errno != ENOENT || snprintf(path, sizeof(path), "%s/system.reg", root) >= (int)sizeof(path)) return 0;
+        return !lstat(path, &st) && S_ISREG(st.st_mode);
+    }
+    if (!S_ISDIR(st.st_mode)) return 1;
+    if (snprintf(path, sizeof(path), "%s/" RUNTIME_STAMP, root) >= (int)sizeof(path) || lstat(path, &st)) return 0;
+    if (!S_ISREG(st.st_mode)) return 1;
+    const char *hives[] = {"system.reg", "user.reg"};
+    for (unsigned i = 0; i < 2; ++i) {
+        if (snprintf(path, sizeof(path), "%s/%s", root, hives[i]) >= (int)sizeof(path)) return 0;
+        if (lstat(path, &st)) return errno == ENOENT;
+        if (!S_ISREG(st.st_mode) || !st.st_size) return 1;
+    }
+    return 0;
+}
 static int net_profile_read(void *context, uint32_t appid, UiProfileSummary *out)
 {
-    (void)context;
     char dir[APP_PATHS_MAX];
     if (app_paths_build(APP_PATH_GAME_PROFILES, 0, NULL, dir, sizeof(dir))) return -1;
     PrivateStore store;
@@ -1695,7 +1771,12 @@ static int net_profile_read(void *context, uint32_t appid, UiProfileSummary *out
     if (profile) {
         rc = game_profile_load(&store, appid, profile);
         error = errno;
+    }
+    private_store_close(&store); /* release the profile lock before checking paths on removable media */
+    if (profile) {
+        if (rc < 0 && (error == EINVAL || error == ELOOP)) out->attention = UI_CHECK_PROFILE;
         if (rc >= 0) {
+            out->attention = missing_start_file(context, profile) ? UI_CHECK_MISSING : broken_prefix(appid) ? UI_CHECK_PREFIX : UI_CHECK_NONE;
             out->appid = appid; out->valid = rc == 0;
             out->compat = profile->compat; out->drm = profile->drm; out->input_mode = profile->input_mode;
             out->input_default = (uint8_t)(rc == 1 || game_profile_input_default(profile));
@@ -1714,10 +1795,18 @@ static int net_profile_read(void *context, uint32_t appid, UiProfileSummary *out
         memset(profile, 0, sizeof(*profile));
         memory_free(profile);
     }
-    private_store_close(&store);
     errno = error;
     return rc;
 }
+#ifdef UI_BRIDGE_NET_TEST
+unsigned ui_bridge_net_test_attention(uint32_t appid)
+{
+    NetOps o = {.downloads = test_downloads};
+    UiProfileSummary summary = {0};
+    (void)net_profile_read(&o, appid, &summary);
+    return summary.attention;
+}
+#endif
 /* ---------- "Wyczyść dane odinstalowanych gier…" (docs/GAME_DATA_CLEANUP.md) ---------- */
 enum { DATA_JOB_SCAN = 1, DATA_JOB_CLEAN = 2 };
 /* Games whose data stays: every record of the install table (damaged and partial ones too), every queue entry that is not
@@ -1929,7 +2018,7 @@ UiBridge *ui_bridge_net_create(NetworkClient *network, NetworkClient *images, st
         .preferred_target = net_preferred_target,
         .favorites_read = net_favorites_read, .favorites_write = net_favorites_write,
         .storage_refresh = net_storage_refresh, .profile_read = net_profile_read,
-        .install_table = net_install_table, .language = net_language, .perf = net_perf, .cover_light = net_cover_light, .launch_cleanup = net_launch_cleanup,
+        .install_table = net_install_table, .install_targets = downloads ? net_install_targets : NULL, .language = net_language, .perf = net_perf, .cover_light = net_cover_light, .launch_cleanup = net_launch_cleanup,
         .release = net_release,
         .cloud = net_cloud, .cloud_sync = net_cloud_sync, .provider_ready = net_provider_ready, .cloud_resolve = net_cloud_resolve, .cloud_dismiss = net_cloud_dismiss,
         .cloud_pending = net_cloud_pending, .cloud_pending_add = net_cloud_pending_add,

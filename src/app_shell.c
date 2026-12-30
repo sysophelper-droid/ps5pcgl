@@ -414,7 +414,7 @@ void app_shell_app_language_text(const char *preference,char *out,size_t capacit
 const char *app_shell_tab_label(int tab)
 {
     static const unsigned short tabs[UI_TAB_COUNT]={I18N_SHELL_TAB_ALL,I18N_SHELL_TAB_INSTALLED,I18N_SHELL_TAB_FAVORITES,I18N_SHELL_TAB_DLC,
-        I18N_SHELL_TAB_STEAM,I18N_SHELL_TAB_EPIC,I18N_SHELL_TAB_GOG,I18N_SHELL_TAB_LOCAL};
+        I18N_SHELL_TAB_STEAM,I18N_SHELL_TAB_EPIC,I18N_SHELL_TAB_GOG,I18N_SHELL_TAB_LOCAL,I18N_SHELL_TAB_ATTENTION};
     return tab>=0&&tab<UI_TAB_COUNT?tx(tabs[tab]):"";
 }
 const char *app_shell_settings_group_label(unsigned group)
@@ -1139,6 +1139,7 @@ int app_shell_game_profile_shown(const UiModel *m,unsigned row)
     switch(row){
     case APP_GP_STEAM:return provider==PROVIDER_STEAM||(provider==PROVIDER_LOCAL&&(p->steam_api||p->steam_mode));   /* gbe: Steam copies */
     case APP_GP_CLOUD:return provider!=PROVIDER_LOCAL;   /* local games have no cloud (the launch skips it) */
+    case APP_GP_WINDOWS_LANGUAGE:return m->runtime_caps_known&&(m->runtime_caps&UI_RUNTIME_CAP_GAME_LOCALE);
     case APP_GP_PRESETS:return m->preset_feature==UI_FEATURE_READY;
     case APP_GP_CONFIG:return m->config_feature==UI_FEATURE_READY;
     default:return 1;
@@ -1161,7 +1162,7 @@ unsigned app_shell_game_profile_visible(const UiModel *m,unsigned row)
 const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value,size_t capacity)
 {
     static const unsigned short labels[APP_GP_ROWS]={I18N_SHELL_GP_EXECUTABLE,I18N_SHELL_GP_ARGUMENTS,I18N_SHELL_GP_WORKDIR,I18N_SHELL_GP_GRAPHICS,
-        I18N_SHELL_GP_DDRAW,I18N_SHELL_GP_CONTROLS,I18N_SHELL_GP_RUNTIME,I18N_SHELL_GP_CLOUD,I18N_SHELL_GP_STEAM,I18N_SHELL_GP_LANGUAGE,I18N_SHELL_GP_PRESETS,
+        I18N_SHELL_GP_DDRAW,I18N_SHELL_GP_CONTROLS,I18N_SHELL_GP_RUNTIME,I18N_SHELL_GP_CLOUD,I18N_SHELL_GP_STEAM,I18N_SHELL_GP_LANGUAGE,I18N_SHELL_GP_WINDOWS_LANGUAGE,I18N_SHELL_GP_PRESETS,
         I18N_SYS_CONFIG_TITLE};
     if(value&&capacity)value[0]=0;
     if(row>=APP_GP_ROWS)return "";
@@ -1218,6 +1219,7 @@ const char *app_shell_game_profile_row(const UiModel *m,unsigned row,char *value
         if(used[0])snprintf(value,capacity,"%s",used);else put(value,capacity,I18N_SHELL_GP_PRESET_OWN);
         break;
     }
+    case APP_GP_WINDOWS_LANGUAGE:snprintf(value,capacity,"%s",app_shell_windows_language(m,p->windows_language));break;
     case APP_GP_LANGUAGE:{   /* the choice and what a launch uses ("angielski (wybrano: polski)": the game lacks Polish) */
         const char *chosen=p->language<UI_LANGUAGE_CHOICES?m->language_names[p->language]:"",
                    *used=p->language_effective<UI_LANGUAGE_CHOICES?m->language_names[p->language_effective]:"";
@@ -1367,8 +1369,14 @@ const char *app_shell_runtime_row(const UiModel *m,unsigned row,char *value,size
     }
     return label;
 }
+const char *app_shell_windows_language(const UiModel *m,unsigned row)
+{
+    unsigned index=game_windows_language_index(row);
+    return m&&index&&index<UI_LANGUAGE_CHOICES?m->language_names[index]:tx(I18N_SHELL_GP_FOLLOW_GAME);
+}
 unsigned app_shell_pick_count(const UiModel *m,int kind)
 {
+    if(m&&kind==APP_PICK_WINDOWS_LANGUAGE)return GAME_WINDOWS_LANGUAGES;
     if(m&&kind==APP_PICK_LANGUAGE)return 1u+(m->profile.language_count<UI_LANGUAGE_CHOICES?m->profile.language_count:UI_LANGUAGE_CHOICES);
     if(!m||(kind!=APP_PICK_EXECUTABLE&&kind!=APP_PICK_WORKDIR))return 0;
     const UiProfileFiles *f=&m->profile_files;
@@ -1380,6 +1388,7 @@ unsigned app_shell_pick_current(const UiModel *m,int kind)
     if(!m)return 0;
     const UiProfileEdit *p=&m->profile;const UiProfileFiles *f=&m->profile_files;
     unsigned n=app_shell_pick_count(m,kind);
+    if(kind==APP_PICK_WINDOWS_LANGUAGE)return p->windows_language<n?p->windows_language:0;
     if(kind==APP_PICK_LANGUAGE&&p->language){for(unsigned i=1;i<n;++i)if(p->language_choices[i-1]==p->language)return i;}
     if(kind==APP_PICK_EXECUTABLE&&!p->exe_auto){for(unsigned i=1;i<n;++i)if(!strcmp(f->files[i-1].path,p->executable))return i;}
     if(kind==APP_PICK_WORKDIR&&!p->dir_auto){for(unsigned i=1;i<n;++i)if(!strcmp(f->dirs[i-1],p->working_dir))return i;}
@@ -1842,12 +1851,15 @@ static void game_profile_row(AppShell *s,Navigation *n,const UiModel *m,unsigned
         field=UI_PFIELD_CLOUD;v=dir==2?GAME_CLOUD_DEFAULT:dir<0?prev[mode]:next[mode];break;}
     case APP_GP_STEAM:   /* Automatycznie -> steam_api -> steamclient; square back to automatic */
         field=UI_PFIELD_STEAM;v=dir==2?GAME_STEAM_AUTO:((p->steam_mode<=GAME_STEAM_CLIENT?p->steam_mode:0u)+(dir<0?2u:1u))%3u;break;
-    case APP_GP_LANGUAGE:{   /* cross: the list; left/right: previous/next of Automatycznie + the game's languages; square: automatic */
-        if(dir==2){field=UI_PFIELD_LANGUAGE;v=0;break;}
-        unsigned rows=app_shell_pick_count(m,APP_PICK_LANGUAGE),at=app_shell_pick_current(m,APP_PICK_LANGUAGE);
-        if(!dir){s->pick_kind=APP_PICK_LANGUAGE;nav_open(n,NAV_PICK);if(n->view==NAV_PICK){nav_list(n,rows);nav_focus(n,at);}return;}
+    case APP_GP_WINDOWS_LANGUAGE:
+    case APP_GP_LANGUAGE:{   /* cross: list; left/right: previous/next; square: default */
+        int windows=row==APP_GP_WINDOWS_LANGUAGE,kind=windows?APP_PICK_WINDOWS_LANGUAGE:APP_PICK_LANGUAGE;
+        field=windows?UI_PFIELD_WINDOWS_LANGUAGE:UI_PFIELD_LANGUAGE;
+        if(dir==2)break;
+        unsigned rows=app_shell_pick_count(m,kind),at=app_shell_pick_current(m,kind);
+        if(!dir){s->pick_kind=kind;nav_open(n,NAV_PICK);if(n->view==NAV_PICK){nav_list(n,rows);nav_focus(n,at);}return;}
         at=(at+(dir<0?rows-1u:1u))%rows;
-        field=UI_PFIELD_LANGUAGE;v=at?p->language_choices[at-1]:0u;break;
+        v=windows?at:at?p->language_choices[at-1]:0u;break;
     }
     case APP_GP_CONTROLS:if(!dir)nav_open(n,NAV_PROFILE);return;
     case APP_GP_RUNTIME:if(!dir)nav_open(n,NAV_RUNTIME);return;
@@ -2135,7 +2147,7 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
                     add_intent(a,UI_INTENT_PROFILE_SET,m->profile.appid,
                                UI_PROFILE_VALUE(UI_PFIELD_LANGUAGE,b->exit_choice?m->profile.language_choices[b->exit_choice-1]:0u));
                 else add_intent(a,UI_INTENT_PROFILE_SET,m->profile.appid,
-                                UI_PROFILE_VALUE(s->pick_kind==APP_PICK_EXECUTABLE?UI_PFIELD_EXECUTABLE:UI_PFIELD_WORKDIR,b->exit_choice));
+                                UI_PROFILE_VALUE(s->pick_kind==APP_PICK_WINDOWS_LANGUAGE?UI_PFIELD_WINDOWS_LANGUAGE:s->pick_kind==APP_PICK_EXECUTABLE?UI_PFIELD_EXECUTABLE:UI_PFIELD_WORKDIR,b->exit_choice));
                 nav_back(n);
             }
         }else if(b->view==NAV_COVER&&n->view==NAV_COVER){

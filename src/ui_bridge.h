@@ -167,6 +167,7 @@ typedef struct {
     uint64_t last_offset;                   /* CRASH_AT: offset in the module */
     char last_name[SESSION_REASON_NAME];    /* DLL / program / module base name (log text: untrusted, never logged) */
     IssueReportProfile report_profile;
+    uint8_t attention;                     /* UI_CHECK_* from the profile worker */
 } UiProfileSummary;
 
 typedef struct {
@@ -278,6 +279,8 @@ typedef struct {
      * 2 unchanged, 1 not ready yet. When present it replaces install_scan
      * (the bridge never scans the drives for installs itself). */
     int (*install_table)(void *context, uint32_t *revision, InstallScanEntry *out, unsigned capacity, unsigned *count);
+    /* UI thread: the install manager's last drive snapshot, NULL until the queue is ready. No probe. */
+    const StorageTargetList *(*install_targets)(void *context);
     /* UI thread: game language in effect for depots and Steamworks (Steam
      * name, NULL = console language); called after the preferences load and
      * on every change. */
@@ -567,6 +570,7 @@ void ui_bridge_net_set_system(const UiSystemService *service);
 #ifdef UI_BRIDGE_NET_TEST
 /* which: 0 launch_preflight, 1 launch_start (with a fresh NetOps over the test download manager). */
 int ui_bridge_net_test_launch(int which, uint32_t appid, int *error);
+unsigned ui_bridge_net_test_attention(uint32_t appid);
 /* launch_auto (Home tile) of appid with a fresh NetOps over local (may be NULL), first asked at now: the id or 0 (waits). */
 uint32_t ui_bridge_net_test_auto(struct LocalLibrary *local, uint32_t appid, const NetworkStatus *n, uint64_t now);
 #endif

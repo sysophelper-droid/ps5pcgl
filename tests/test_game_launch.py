@@ -471,6 +471,8 @@ class GameLaunchTests(unittest.TestCase):
                     self.assertEqual((cfg['m_eSSAAMethod'], cfg['m_eFSRFGMode'], cfg['m_eDLSSFGMode'], cfg['m_eVSync']), (3, 1, 0, 0))
                     self.assertEqual((windows / 'system32/d3d12core.dll').read_bytes(), core.read_bytes())
                     ini.write_text('mine')
+                    if len(want) == 5:   # Alan Wake 2 keeps the full recipe even with a Windows override.
+                        self.assertEqual(self.h('override', appid=LOCAL_ID, windows_language=8)['rc'], 0)
                     self.assertEqual(self.remedy_prepare(name)[1], env)
                     self.assertEqual(ini.read_text(), 'mine')
 
@@ -2471,7 +2473,7 @@ class GameLaunchTests(unittest.TestCase):
         self.install()
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertFalse([l for l in self.env_lines() if l.startswith('LC_ALL')]); self.assertEqual(r['locale'], [2], r)
-        self.assertEqual(self.h('override', env_a='LC_ALL=de_DE.UTF-8')['rc'], 0)
+        self.assertEqual(self.h('override', windows_language=8, env_a='LC_ALL=de_DE.UTF-8')['rc'], 0)
         r = self.run_launch(); self.assertEqual(r['prepare']['rc'], 0, r)
         self.assertFalse([l for l in self.env_lines() if l.startswith('LC_ALL')])
         shutil.rmtree(self.private / 'profiles', ignore_errors=True); shutil.rmtree(self.work / 'homebrew/PPSA99995')
@@ -2482,13 +2484,19 @@ class GameLaunchTests(unittest.TestCase):
                 self.assertIn(f'LC_ALL={want}', self.env_lines())
         self.assertEqual(self.h('override', game_language=3)['rc'], 0)   # settings index 3: German
         r = self.run_launch(ui_lang='pl'); self.assertIn('LC_ALL=de_DE.UTF-8', self.env_lines())
+        for index, name in enumerate(('en_US', 'pl_PL', 'de_DE', 'fr_FR', 'es_ES', 'it_IT', 'ru_RU', 'ja_JP', 'zh_CN', 'zh_TW', 'ko_KR'), 1):
+            self.assertEqual(self.h('override', windows_language=index)['rc'], 0)
+            r = self.run_launch(ui_lang='pl')
+            self.assertEqual(r['prepare']['lang']['language'], 'german')
+            self.assertEqual([l for l in self.env_lines() if l.startswith('LC_ALL')], [f'LC_ALL={name}.UTF-8'])
         self.assertEqual(self.h('override', env_a='LC_ALL=fr_FR.UTF-8')['rc'], 0)
         r = self.run_launch(); self.assertEqual(r['locale'], [4], r)
         self.assertEqual([l for l in self.env_lines() if l.startswith('LC_ALL')], ['LC_ALL=fr_FR.UTF-8'])
         # Five lines taken: none added.
         shutil.rmtree(self.private / 'profiles', ignore_errors=True)
-        self.assertEqual(self.h('override', env_fill=5)['rc'], 0)
+        self.assertEqual(self.h('override', windows_language=8, env_fill=5)['rc'], 0)
         r = self.run_launch(); self.assertEqual(r['locale'], [3], r)
+        self.assertEqual(len(self.env_lines()), 5)
 
     def test_epic_line_carries_the_engine_words(self):
         """The Epic account line is made from the profile's arguments: the words build_spec adds (NW.js here; Unity, Godot,
@@ -3511,7 +3519,7 @@ class GameLaunchTests(unittest.TestCase):
         self.runtime(caps=('return', 'exit', 'stick_keys', 'library128', 'deadzone'), version='0.2.0-ps5steam.4')
         self.install()
         self.assertEqual(self.run_launch()['prepare']['rc'], 0)
-        want = dict(players=2, audio=1, refresh=1, overlay=2, guard=1, no_frame=2, children=1, dxvk=3, d3dx=2, fps_limit=3)
+        want = dict(players=2, audio=1, refresh=1, overlay=2, guard=1, no_frame=2, children=1, dxvk=3, d3dx=2, fps_limit=3, windows_language=8)
         r = self.h('edit', game=self.game, release=0, controls=0, **want)
         self.assertEqual((r['rc'], {k: r['profile'][k] for k in want}), (0, want), r)
         # a launch-side update (detection, session) keeps the editor's values
@@ -3519,7 +3527,7 @@ class GameLaunchTests(unittest.TestCase):
         p = self.h('edit', game=self.game, release=0, controls=0)['profile']
         self.assertEqual({k: p[k] for k in want}, want, p)
         # back to the defaults
-        back = dict(players=0, audio=0, refresh=0, overlay=0, guard=0, no_frame=0, children=0, dxvk=0, d3dx=0, fps_limit=0)
+        back = dict(players=0, audio=0, refresh=0, overlay=0, guard=0, no_frame=0, children=0, dxvk=0, d3dx=0, fps_limit=0, windows_language=0)
         p = self.h('edit', game=self.game, release=0, controls=0, **back)['profile']
         self.assertEqual({k: p[k] for k in back}, back, p)
 

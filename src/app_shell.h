@@ -147,7 +147,7 @@ enum { APP_PROFILE_TRIGGER_RUMBLE = APP_PROFILE_ROWS, APP_PROFILE_TRIGGER_RESIST
 #define APP_PROFILE_IS_BINDING(row) ((row) >= APP_PROFILE_FIXED && (row) < APP_PROFILE_ROWS)
 /* "Profil gry" hub rows (NAV_GAME_PROFILE). */
 enum { APP_GP_EXECUTABLE, APP_GP_ARGUMENTS, APP_GP_WORKDIR, APP_GP_GRAPHICS, APP_GP_DDRAW, APP_GP_CONTROLS, APP_GP_RUNTIME, APP_GP_CLOUD,
-       APP_GP_STEAM, APP_GP_LANGUAGE /* "Język gry" (2026-10-28) */,
+       APP_GP_STEAM, APP_GP_LANGUAGE /* "Język gry" (2026-10-28) */, APP_GP_WINDOWS_LANGUAGE,
        APP_GP_PRESETS /* "Moje presety" (night 2026-11-15 L3): shown only with UiModel.preset_feature (app_shell_game_profile_rows) */,
        APP_GP_CONFIG, APP_GP_ROWS };
 /* Runtime options rows (NAV_RUNTIME): display and runtime values, "Własne kanały Wine" (a text row, NAV_TEXT), then
@@ -167,7 +167,7 @@ enum { APP_RT_AUDIO = APP_RT_ROWS, APP_RT_REFRESH, APP_RT_OVERLAY, APP_RT_GUARD,
        APP_RT_CPU_CORES /* 1.4.5: "Rdzenie CPU" (PW_ line, every runtime): last */,
        APP_RT_ALL_ROWS };
 /* NAV_PICK lists the game's .exe files, its folders or its languages ("Język gry"); row 0 = Automatycznie. */
-enum { APP_PICK_NONE, APP_PICK_EXECUTABLE, APP_PICK_WORKDIR, APP_PICK_LANGUAGE };
+enum { APP_PICK_NONE, APP_PICK_EXECUTABLE, APP_PICK_WORKDIR, APP_PICK_LANGUAGE, APP_PICK_WINDOWS_LANGUAGE };
 /* NAV_TEXT edits the launch arguments or one environment variable (UI_PTEXT_* field). Errors: PROSPERO_ENV_* for
  * a variable, APP_TEXT_ARGS_ERROR + PROSPERO_ARGS_* for the arguments. */
 #define APP_TEXT_ARGS_ERROR 100
@@ -404,6 +404,7 @@ int app_shell_sign_in_needed(const NetworkStatus *network,const UiModel *model,u
 const char *app_shell_tile_text(int tile);
 const char *app_shell_tile_line(int tile);
 /* Rows of NAV_PICK for a kind (Automatycznie + the listed files/folders/languages). */
+const char *app_shell_windows_language(const UiModel *model,unsigned row);
 unsigned app_shell_pick_count(const UiModel *model,int kind);
 /* Row of the current choice in NAV_PICK (0 = automatic or not listed). */
 unsigned app_shell_pick_current(const UiModel *model,int kind);

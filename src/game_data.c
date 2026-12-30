@@ -99,7 +99,7 @@ int game_data_remove_dir(const char *path,uint64_t *bytes){
  * profile record "<stem>.bin" also its staging copy and its settings and executable choice files (game_profile.c)
  * with their staging copies. 1 something removed, 0 nothing there, -1 errno. */
 static const char *const BESIDE[]={".bin.tmp",".x.bin",".x.bin.tmp",".y.bin",".y.bin.tmp",".exe.bin",".exe.bin.tmp",
-                                  ".d.bin",".d.bin.tmp",".h.bin",".h.bin.tmp"};   /* 1.4.6: .h.bin live controller changes */
+                                  ".d.bin",".d.bin.tmp",".h.bin",".h.bin.tmp",".l.bin",".l.bin.tmp"};   /* 1.4.6: .h.bin live controller changes */
 enum {BESIDE_COUNT=sizeof(BESIDE)/sizeof(BESIDE[0])};
 static int remove_files(int root,const char *file,int beside,uint64_t *bytes){
     char dir[PATH],name[PATH];if(root_path(root,dir))return -1;size_t dl=strlen(dir),bl;

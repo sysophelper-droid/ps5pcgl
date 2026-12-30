@@ -79,6 +79,8 @@ struct UiBridge {
     InstallScanEntry installed[UI_INSTALLED_MAX];
     unsigned installed_count;
     uint32_t installed_revision;
+    uint64_t attention_key;
+    uint8_t attention[UI_INSTALLED_MAX]; /* UI_CHECK_* by install table index */
     StorageTargetList targets;
     int targets_valid, storage_pending;
     uint64_t storage_at;
@@ -730,7 +732,7 @@ static void *worker(void *context)
             for (unsigned i = 0; i < profile_request; ++i) {
                 UiProfileSummary one;
                 memset(&one, 0, sizeof(one));
-                if (b->ops.profile_read(b->ops.context, profile_ids[i], &one) >= 0) {
+                if (b->ops.profile_read(b->ops.context, profile_ids[i], &one) >= 0 || one.attention == UI_CHECK_PROFILE) {
                     one.appid = profile_ids[i];
                     read[read_count++] = one;
                 }
@@ -966,6 +968,10 @@ static void profiles_poll(UiBridge *b, uint32_t detail)
         ++b->profile_revision;
     }
     uint64_t key = fnv(fnv(FNV_SEED, &b->installed_revision, 4), &detail, 4);
+    if (b->installed_count) key = fnv(key, &b->profile_writes, 4);
+    /* A repair may put back the executable without changing the install record. */
+    for (unsigned i = 0; i < b->model.download_count; ++i)
+        if (b->model.downloads[i].state != UI_INSTALL_UNKNOWN) key = fnv(key, &b->model.downloads[i].appid, 4);
     key = fnv(key, b->favorite_owner, strlen(b->favorite_owner));
     if (!b->profile_pending && key != b->profile_key && b->favorite_owner[0]) {
         unsigned n = 0;
@@ -1169,6 +1175,62 @@ static void model_targets(UiBridge *b)
     }
 }
 
+/* Only the copy launch would use. In particular neither an absent drive nor a failed
+ * queue entry by itself is evidence of a damaged installation. */
+static unsigned attention_reason(const UiBridge *b, const StorageTargetList *targets, const InstallScanEntry *e)
+{
+    if (!e->appid || (e->flags & INSTALL_FLAG_MOVING) || installed_find(b, e->appid) != e) return 0;
+    const StorageTarget *t = storage_targets_find(targets, e->target_id);
+    if (!t || !storage_target_listable(t) || (t->kind != STORAGE_KIND_INTERNAL && t->status == STORAGE_STATUS_NOT_WRITABLE)) return 0;
+    if (GAME_ID_PROVIDER(e->appid) == PROVIDER_LOCAL && b->model.local.scanning) return 0;
+    int failed = 0;
+    for (unsigned i = 0; i < b->model.download_count; ++i) {
+        const UiDownload *d = &b->model.downloads[i];
+        if (d->appid != e->appid) continue;
+        if (d->active || d->stopping || d->state != UI_INSTALL_UNKNOWN) return 0; /* queued, waiting or paused too */
+        if (!d->target_id || d->target_id == e->target_id) failed |= d->verify_failed;
+    }
+    if (e->record) return UI_CHECK_DAMAGED;
+    if (failed) return UI_CHECK_VERIFY;
+    switch (e->state) {
+    case INSTALL_STAGING: case INSTALL_DOWNLOADING: return UI_CHECK_INSTALL;
+    case INSTALL_UPDATING: return UI_CHECK_UPDATE;
+    case INSTALL_VERIFYING: return UI_CHECK_VERIFY;
+    case INSTALL_BROKEN: return UI_CHECK_DAMAGED;
+    case INSTALL_INSTALLED: {
+        const UiProfileSummary *p = profile_find(b, e->appid);
+        return p ? p->attention : 0;
+    }
+    default: return 0;
+    }
+}
+/* Key on state changes, never progress bytes. Count before search, like the other tabs. */
+static void attention_poll(UiBridge *b)
+{
+    UiModel *m = &b->model;
+    const StorageTargetList *targets = b->ops.install_targets ? b->ops.install_targets(b->ops.context) : b->targets_valid ? &b->targets : NULL;
+    uint32_t state[] = {b->installed_revision, b->profile_revision, targets ? targets->generation : 0, targets != NULL,
+                        m->local.scanning, m->download_count};
+    uint64_t key = fnv(b->catalog_key, state, sizeof(state));
+    for (unsigned i = 0; i < m->download_count; ++i) {
+        const UiDownload *d = &m->downloads[i];
+        uint32_t entry[] = {d->appid, d->target_id, d->active, d->stopping, d->state, d->verify_failed};
+        key = fnv(key, entry, sizeof(entry));
+    }
+    if (key == b->attention_key) return;
+    b->attention_key = key;
+    m->tab_counts[UI_TAB_ATTENTION] = 0;
+    for (unsigned i = 0; i < b->installed_count; ++i) {
+        unsigned reason = targets ? attention_reason(b, targets, &b->installed[i]) : 0;
+        if (reason && (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY)) {
+            UiGame g; (void)game_lookup(b, b->installed[i].appid, &g);
+            if (g.family) reason = 0;
+        }
+        b->attention[i] = (uint8_t)reason;
+        if (reason) ++m->tab_counts[UI_TAB_ATTENTION];
+    }
+}
+
 /* ---------- local tabs (installed / favourites) ---------- */
 static int compare_games(const UiGame *a, const UiGame *b, int sort)
 {
@@ -1191,6 +1253,11 @@ static void local_rebuild(UiBridge *b)
     UiGame g;
     if (m->tab == UI_TAB_FAVORITES) {
         for (uint32_t i = 0; i < b->favorite_count; ++i) { (void)game_lookup(b, b->favorites[i].appid, &g); b->local[n++] = g; }
+    } else if (m->tab == UI_TAB_ATTENTION) {
+        for (unsigned i = 0; i < b->installed_count; ++i) if (b->attention[i]) {
+            (void)game_lookup(b, b->installed[i].appid, &g);
+            g.attention = b->attention[i]; b->local[n++] = g;
+        }
     } else {
         for (unsigned i = 0; i < b->installed_count && n < UI_INSTALLED_MAX; ++i) { (void)game_lookup(b, b->installed[i].appid, &g); b->local[n++] = g; }
         for (uint32_t i = 0; i < m->download_count && i < UI_DOWNLOAD_MAX; ++i) {
@@ -1212,7 +1279,7 @@ static void local_rebuild(UiBridge *b)
     }
     b->local_count = kept;
 }
-static int local_tab(int tab) { return tab == UI_TAB_INSTALLED || tab == UI_TAB_FAVORITES; }
+static int local_tab(int tab) { return tab == UI_TAB_INSTALLED || tab == UI_TAB_FAVORITES || tab == UI_TAB_ATTENTION; }
 
 /* ---------- catalog / model ---------- */
 static uint64_t catalog_key(const NetworkStatus *n)
@@ -1289,7 +1356,6 @@ static void model_account(UiModel *m, const NetworkStatus *n, int b_has_provider
      * to "Wszystkie". */
     m->family_games = ready && usable && n->steam_catalog ? n->family_games : 0;
     m->providers = ready && usable && b_has_providers ? n->library_providers & LIBRARY_PROVIDERS_ALL : 0;
-    if (!ui_tab_visible(m, m->tab)) m->tab = UI_TAB_ALL;
     m->library_failure = n->licenses_failure; m->retry_seconds = n->licenses_retry_seconds;
     model_steam_sync(&m->steam_sync, n, m->account);
     m->library = !usable ? UI_LIBRARY_SIGNED_OUT : ready ? (n->licenses_total ? UI_LIBRARY_READY : UI_LIBRARY_EMPTY) :
@@ -1318,6 +1384,7 @@ static void model_window(UiBridge *b, const NetworkStatus *n, const UiViewReques
     if (m->library != UI_LIBRARY_READY && m->library != UI_LIBRARY_EMPTY) { m->total = 0; m->window_first = m->window_count = 0; b->window_key = 0; return; }
     if (local_tab(m->tab)) {
         uint64_t key = fnv(fnv(fnv(fnv(FNV_SEED, &b->catalog_key, 8), &b->favorite_revision, 4), &b->installed_revision, 4), &b->titles_revision, 4);
+        if (m->tab == UI_TAB_ATTENTION) key = fnv(key, &b->attention_key, sizeof(b->attention_key));
         int ints[] = {m->tab, m->sort, (int)m->download_count};
         key = fnv(fnv(key, ints, sizeof(ints)), m->query, strlen(m->query));
         if (key != b->local_key) { b->local_key = key; local_rebuild(b); }
@@ -2017,6 +2084,7 @@ static void edit_to_model(UiBridge *b)
     e->pad_switch = g->pad_switch;
     e->players = g->players; e->audio = g->audio; e->refresh = g->refresh; e->overlay = g->overlay; e->guard = g->guard; e->no_frame = g->no_frame;
     e->children = g->children; e->dxvk = g->dxvk; e->d3dx = g->d3dx; e->fps_limit = g->fps_limit;
+    e->windows_language = g->windows_language;
     e->sud = g->sud; e->cpu_cores = g->cpu_cores; e->denuvo = g->detected_valid && (g->detected.import_flags & PE_HINT_DENUVO) ? 1 : 0;   /* 1.4.5 */
     e->mouse_speed = g->mouse_speed;
     for (unsigned i = 0; i < UI_BIND_BUTTONS; ++i) e->bindings[i] = g->buttons[i];
@@ -2325,6 +2393,7 @@ static int edit_set(UiBridge *b, const UiIntent *in)
     case UI_PFIELD_FPS_LIMIT: if (v >= GAME_FPS_LIMIT_COUNT) goto invalid; g->fps_limit = (uint8_t)v; break;   /* runtime .37 */
     case UI_PFIELD_SUD: if (v > GAME_SUD_ON) goto invalid; g->sud = (uint8_t)v; break;   /* 1.4.5 (docs/DENUVO.md) */
     case UI_PFIELD_CPU_CORES: if (v >= GAME_CPU_CORES_COUNT) goto invalid; g->cpu_cores = (uint8_t)v; break;   /* 1.4.5 */
+    case UI_PFIELD_WINDOWS_LANGUAGE: if (v >= GAME_WINDOWS_LANGUAGES) goto invalid; g->windows_language = (uint8_t)v; break;
     case UI_PFIELD_LANGUAGE: {   /* Automatycznie, or one of the game's languages (the picker's rows) */
         int listed_language = v == 0 || v == g->language;
         for (unsigned i = 0; i < e->language_count && i < UI_LANGUAGE_CHOICES; ++i) listed_language |= e->language_choices[i] == v;
@@ -2848,6 +2917,7 @@ static void launch_poll(UiBridge *b, const NetworkStatus *n)
     switch (l->state) {
     case UI_LAUNCH_PREFLIGHT:
         if (done && kind == JOB_PREFLIGHT) {
+            if (rc && (error == UI_LAUNCH_E_EXECUTABLE || error == UI_LAUNCH_E_PREFIX || error == UI_LAUNCH_E_PROFILE)) b->profile_key = 0;
             if (rc) launch_fail_job(b, error);
             else {
                 l->steps[UI_LAUNCH_STEP_CHECK] = UI_STEP_DONE; l->stage = 0; l->stage_done = l->stage_total = 0;
@@ -3000,6 +3070,7 @@ static void winreset_poll(UiBridge *b)
     pthread_mutex_unlock(&b->lock);
     if (!done) return;
     b->winreset_busy = 0;
+    if (!rc) b->profile_key = 0;
     notice(b, rc == 0 ? UI_NOTICE_WINDOWS_RESET : rc > 0 ? UI_NOTICE_WINDOWS_RESET_NONE : UI_NOTICE_WINDOWS_RESET_FAILED);
 }
 /* ---------- "Moje presety" (night 2026-11-15 L3, docs/GAME_PRESETS.md) ---------- */
@@ -3162,7 +3233,6 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     favorites_poll(b);
     storage_poll(b, r);
     installs_poll(b);
-    profiles_poll(b, r ? r->detail_appid : 0);
     int tab = m->tab;
     /* Epic Games account (Ustawienia -> Konto Epic Games) first: the library state needs it (item 15). */
     memset(&m->epic, 0, sizeof(m->epic));
@@ -3190,10 +3260,10 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     }
     m->accounts_known = accounts_known(m, n);
     model_account(m, n, b->ops.catalog_providers != NULL || b->ops.catalog_select != NULL);
-    if (m->tab != tab) { b->window_key = 0; b->local_key = 0; b->jump_key = 0; b->find_stale = 1; }
     m->downloads_feature = UI_FEATURE_MISSING; m->download_count = 0;
     if (b->ops.downloads) b->ops.downloads(b->ops.context, m);
     if (m->download_count > UI_DOWNLOAD_MAX) m->download_count = UI_DOWNLOAD_MAX;
+    profiles_poll(b, r ? r->detail_appid : 0);
     m->install_feature = m->launch_feature = m->manage_feature = m->cloud_feature = m->tile_feature = UI_FEATURE_MISSING;
     m->runtime = UI_RUNTIME_UNKNOWN;
     if (b->ops.features) b->ops.features(b->ops.context, m);
@@ -3242,6 +3312,9 @@ void ui_bridge_sync(UiBridge *b, const NetworkStatus *n, const UiViewRequest *r,
     titles_poll(b, n);
     languages_poll(b);
     b->catalog_key = catalog_key(n) ^ (m->prefs.ext_flags & UI_EXT_HIDE_FAMILY);
+    attention_poll(b);
+    if (!ui_tab_visible(m, m->tab)) m->tab = UI_TAB_ALL;
+    if (m->tab != tab) { b->window_key = 0; b->local_key = 0; b->jump_key = 0; b->find_stale = 1; }
     model_window(b, n, r);
     b->find_stale = 0;   /* lists rebuilt for the current tab/sort */
     model_carousel(b);

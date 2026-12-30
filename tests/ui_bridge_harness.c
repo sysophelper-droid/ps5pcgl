@@ -241,7 +241,7 @@ static int fake_write(void *c, const char *name, const unsigned char *buffer, si
 }
 static StorageTargetList fake_targets;
 static int fake_refresh(void *c, StorageTargetList *list) { (void)c; *list = fake_targets; return (int)fake_targets.ready; }
-static InstallScanEntry installed[4];
+static InstallScanEntry installed[14];
 static unsigned installed_count;
 static atomic_int scan_calls;
 static int fake_scan(void *c, const StorageTargetList *list, InstallScanEntry *out, unsigned capacity, unsigned *count)
@@ -723,6 +723,65 @@ static int family_library(void)
     net.auth_state=3; ++net.catalog_revision;catalog_count=100;family_id=0;
     m = settle(b,0,10,10001); CHECK(!m->detail.game.no_access && !m->detail.game.family,8510);
     ui_bridge_destroy(b);printf("{\"family\":true}\n");return 0;
+}
+static StorageTargetList live_targets;
+static const StorageTargetList *attention_targets(void *c) { (void)c; return live_targets.count ? &live_targets : NULL; }
+static int attention_profile(void *c, uint32_t appid, UiProfileSummary *out)
+{
+    if (appid == 10006) { out->attention = UI_CHECK_PROFILE; errno = EINVAL; return -1; }
+    if (appid == 10007) out->attention = UI_CHECK_PREFIX;
+    if (appid == 10005) out->attention = UI_CHECK_MISSING;
+    if (appid == 10008) return 1;   /* never started */
+    return fake_profile(c, appid, out);
+}
+static int attention_tab(void)
+{
+    targets(); signed_in(); table_ready = 1;
+    fake_targets.targets[2].status = STORAGE_STATUS_NOT_WRITABLE; fake_targets.targets[2].readable = 1;
+    installed_count = 14;
+    for (unsigned i = 0; i < installed_count; ++i)
+        installed[i] = (InstallScanEntry){.appid=10001+i,.state=INSTALL_INSTALLED,.target_id=STORAGE_ID_INTERNAL};
+    installed[0].state = INSTALL_DOWNLOADING;
+    installed[1].state = INSTALL_UPDATING;
+    installed[2].state = INSTALL_VERIFYING;
+    installed[3].record = -1;
+    installed[8].record = 1; installed[8].target_id = STORAGE_ID_USB(1); /* mount unconfirmed */
+    installed[9].state = INSTALL_BROKEN; installed[9].target_id = STORAGE_ID_USB(2); /* absent */
+    installed[10].state = INSTALL_STAGING; installed[10].flags = INSTALL_FLAG_MOVING;
+    installed[11].state = INSTALL_BROKEN; installed[12].appid = installed[11].appid; /* good copy wins */
+    queue_count = 2;
+    queue[0] = (UiDownload){.appid=10014,.state=UI_INSTALL_UNKNOWN,.verify_failed=1};
+    queue[1] = (UiDownload){.appid=10001,.state=UI_INSTALL_DOWNLOADING,.active=1};
+    UiBridgeOps o = ops(); o.install_table = fake_table; o.profile_read = attention_profile; o.install_targets = attention_targets;
+    UiBridge *b = ui_bridge_create(&o); CHECK(b, 1);
+    const UiModel *m = settle(b, 0, 16, 0);
+    CHECK(!ui_tab_visible(m, UI_TAB_ATTENTION), 2); /* manager still loading */
+    live_targets = fake_targets;
+    m = frame_sync(b, 0, 16, 0, 0);
+    CHECK(m->tab_counts[UI_TAB_ATTENTION] == 7 && ui_tab_visible(m, UI_TAB_ATTENTION), 2);
+    live_targets.targets[2].status = STORAGE_STATUS_READY; ++live_targets.generation;
+    CHECK(frame_sync(b, 0, 16, 0, 0)->tab_counts[UI_TAB_ATTENTION] == 8, 2);
+    live_targets.targets[2].status = STORAGE_STATUS_ABSENT; ++live_targets.generation;
+    CHECK(frame_sync(b, 0, 16, 0, 0)->tab_counts[UI_TAB_ATTENTION] == 7, 2);
+    UiIntent tab = {UI_INTENT_TAB, 0, UI_TAB_ATTENTION};
+    CHECK(!ui_bridge_intent(b, &tab, clock_ms), 3);
+    m = frame_sync(b, 0, 16, 0, 0);
+    CHECK(m->total == 7 && m->window[0].appid == 10002 && m->window[6].attention == UI_CHECK_VERIFY, 4);
+    queue[1].active = 0; queue[1].state = UI_INSTALL_PAUSED;
+    CHECK(frame_sync(b, 0, 16, 0, 0)->total == 7, 5);
+    queue[1].state = UI_INSTALL_UNKNOWN; /* same queue count, different state */
+    m = frame_sync(b, 0, 16, 0, 0);
+    CHECK(m->total == 8 && m->window[0].install == UI_INSTALL_PAUSED, 6);
+    for (unsigned i = 0; i < 7; ++i) CHECK(m->window[i].attention == i + 1, 7);
+    snprintf(net.catalog_query, sizeof(net.catalog_query), "00005");
+    m = frame_sync(b, 0, 16, 0, 0);
+    CHECK(m->total == 1 && m->window[0].attention == UI_CHECK_MISSING && m->tab_counts[UI_TAB_ATTENTION] == 8, 8);
+    net.catalog_query[0] = 0; queue_count = 0;
+    installed_count = 1; installed[0] = installed[7]; ++table_rev;
+    m = settle(b, 0, 16, 0);
+    CHECK(!ui_tab_visible(m, UI_TAB_ATTENTION) && m->tab == UI_TAB_ALL && ui_bridge_intent(b, &tab, clock_ms) == -1, 9);
+    ui_bridge_destroy(b);
+    printf("{\"attention\":true}\n"); return 0;
 }
 static int installed_tabs(void)
 {
@@ -3219,6 +3278,12 @@ static int profile_game(void)
           !strcmp(ui_bridge_model(b)->profile.arguments, "-x \"a b\"") && !ui_bridge_model(b)->profile.args_auto, 2710);
     CHECK(ui_bridge_profile_text(b, 10003, UI_PTEXT_ARGUMENTS, "-x \"open", clock_ms) == 1 &&
           ui_bridge_model(b)->notice == UI_NOTICE_PROFILE_INVALID, 2711);
+    for (unsigned i = 6; i <= 8; ++i) {
+        CHECK(!SET(UI_PFIELD_DESKTOP, i), 2712);
+        CHECK(m->profile.desktop_width == 1024 + (i-6)*128 && m->profile.desktop_height == 768 + (i-6)*96, 2712);
+    }
+    CHECK(SET(UI_PFIELD_WINDOWS_LANGUAGE, GAME_WINDOWS_LANGUAGES) == -1 && !SET(UI_PFIELD_WINDOWS_LANGUAGE, 8), 2712);
+    CHECK(m->profile.windows_language == 8 && !m->profile.language && !m->profile.env_count, 2712);
     CHECK(!SET(UI_PFIELD_DESKTOP, 1) && !SET(UI_PFIELD_SCALING, GAME_SCALING_INTEGER) && !SET(UI_PFIELD_VIEW, 1) && !SET(UI_PFIELD_CPU, 2) &&
           !SET(UI_PFIELD_THREADS, 1) && !SET(UI_PFIELD_SHARED_INPUT, 1) && !SET(UI_PFIELD_FAST_CLOCK, 1), 2712);
     CHECK(SET(UI_PFIELD_DESKTOP, UI_DESKTOP_CHOICES) == -1 && SET(UI_PFIELD_SCALING, 3) == -1 && SET(UI_PFIELD_CPU, 3) == -1, 2713);
@@ -3261,6 +3326,7 @@ static int profile_game(void)
     CHECK(profile_saves == 1 && !strcmp(g->executable, "tools/Alt Game.exe") && g->arch == 32 && !strcmp(g->working_dir, "tools") &&
           !strcmp(g->arguments, "-x \"a b\"") && (g->overrides & (GAME_OVERRIDE_EXECUTABLE | GAME_OVERRIDE_ARGUMENTS | GAME_OVERRIDE_WORKING_DIR)) == 7 &&
           !(g->overrides & GAME_OVERRIDE_INPUT) && g->pad_switch, 2725);
+    CHECK(g->windows_language == 8 && !g->language, 2726);
     CHECK(g->runtime.desktop_width == 1280 && g->runtime.show_fps && g->runtime.env_count == 1 && !strcmp(g->runtime.env[0], "MESA_DEBUG=silent") &&
           g->wine_debug == GAME_WINE_DEBUG_VERBOSE, 2726);
     CHECK(g->runtime.show_fps == GAME_FPS_EXTENDED && g->trigger_rumble == 40 && g->trigger_resistance == 100 && g->light_bar == GAME_LIGHT_ORANGE &&
@@ -4520,6 +4586,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "window")) rc = window();
     else if (!strcmp(argv[1], "select_view")) rc = select_view();
     else if (!strcmp(argv[1], "family")) rc = family_library();
+    else if (!strcmp(argv[1], "attention")) rc = attention_tab();
     else if (!strcmp(argv[1], "installed")) rc = installed_tabs();
     else if (!strcmp(argv[1], "intents")) rc = intents();
     else if (!strcmp(argv[1], "covers")) rc = covers();

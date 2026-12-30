@@ -444,7 +444,7 @@ static int write_game(const GamePresetEnv *env,uint32_t game,const GameProfile *
   game_preset_apply(p,settings);
   if(game_file&&game_file->game==game)game_preset_apply_game(p,&game_file->settings);
   if(own&&own->appid==game){p->cloud_on=own->cloud_on&&!p->cloud_off;p->fps_limit=own->fps_limit;p->sud=own->sud;p->cpu_cores=own->cpu_cores;
-   p->pad_switch=own->pad_switch;
+   p->pad_switch=own->pad_switch;p->windows_language=own->windows_language;
    if(p->refresh!=GAME_REFRESH_120)p->refresh=own->refresh==GAME_REFRESH_OFF?GAME_REFRESH_OFF:GAME_REFRESH_DEFAULT;}   /* 1.4.4: sidecar too */
   rc=env->profile_save(env->context,p);error=errno;
  }

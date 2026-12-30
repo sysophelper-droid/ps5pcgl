@@ -215,6 +215,14 @@ class RuntimeProsperoTests(unittest.TestCase):
         self.assertEqual(out.returncode,0,out.stderr.decode(errors='replace'))
         return json.loads(out.stdout.decode('utf-8','replace'))
 
+    def test_four_three_desktops_fit_in_fork(self):
+        for w,h in ((1024,768),(1152,864),(1280,960)):
+            rc,text,path=self.render(desktop=f'{w}x{h}',scaling=0)
+            self.assertEqual(rc,0)
+            self.assertIn(f'[display]\ndesktop = {w}x{h}\nscaling = fit\n'.encode(),text)
+            parsed=self.fork_parse(path)
+            self.assertEqual((parsed['status'],parsed['width'],parsed['height'],parsed['scaling']),(PW_OK,w,h,0))
+
     def test_profile_game_runtime_options_and_env_parse_in_pinned_and_fork_runtime(self):
         """"Profil gry" -> Opcje runtime: every value the editor offers, five [debug] env lines; the pinned v0.2.0 parser
         and our fork's parser (patched pw_game_profile) both accept the profile and read the same values."""

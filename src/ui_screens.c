@@ -581,7 +581,15 @@ static void card(UiCanvas *c, const UiFrameInput *in, DlRect r, const UiGame *g,
     if (!g) return;
     int s = g->install;
     int bar = s == UI_INSTALL_DOWNLOADING || s == UI_INSTALL_PAUSED || s == UI_INSTALL_QUEUED;
-    if (s != UI_INSTALL_NONE && s != UI_INSTALL_UNKNOWN && s < UI_INSTALL_STATE_COUNT) {
+    if (g->attention && g->attention < UI_CHECK_COUNT) {
+        static const unsigned reasons[UI_CHECK_COUNT] = {I18N_KEY_COUNT, I18N_LIBRARY_ATTENTION_INSTALL, I18N_LIBRARY_ATTENTION_UPDATE,
+            I18N_LIBRARY_ATTENTION_VERIFY, I18N_LIBRARY_ATTENTION_DAMAGED, I18N_LIBRARY_ATTENTION_MISSING,
+            I18N_LIBRARY_ATTENTION_PROFILE, I18N_LIBRARY_ATTENTION_PREFIX};
+        bar = 0;
+        ui_panel(c, dl_make_rect(r.x + 6, r.y + 6, r.w - 12, 72), UI_RADIUS_SMALL, c->colors->overlay, 0.92f);
+        (void)ui_text_wrap(c, UI_FONT_SMALL, i18n_text(reasons[g->attention]), r.x + 14, r.y + 35,
+                           r.w - (g->favorite ? 56 : 28), 2, 31, c->colors->warning);
+    } else if (s != UI_INSTALL_NONE && s != UI_INSTALL_UNKNOWN && s < UI_INSTALL_STATE_COUNT) {
         char text[32];
         if (s == UI_INSTALL_DOWNLOADING && g->progress <= 100) snprintf(text, sizeof(text), "%u%%", g->progress);
         else snprintf(text, sizeof(text), "%s", install_text(s));
@@ -768,6 +776,9 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
           pad = 40.0f, gap = 12.0f;
     if (shown && tabs_w + (float)shown * (pad + gap) > room - sort_w) { pad = 24.0f; gap = 6.0f; }
     if (tabs_w + (float)shown * (pad + gap) > room - sort_w) { sort = ""; sort_w = 0.0f; }
+    if (tabs_w + (float)shown * (pad + gap) > room && ui_tab_visible(m, UI_TAB_ATTENTION)) {
+        for (int i = 0; i < UI_TAB_COUNT; ++i) if (i != m->tab) { numbers[i][0] = 0; number_w[i] = 0; }
+    }
     rec(c, ui_icon_draw(c->dl, c->colors, UI_ICON_L1, UI_MARGIN_X, 150, 40, UI_ICON_STYLE_MONO));
     float x = 190;
     for (unsigned at = 0; at < UI_TAB_COUNT; ++at) {
@@ -799,7 +810,7 @@ static void draw_library(UiViewState *v, UiCanvas *c, const UiFrameInput *in)
     }
     int bar = app_shell_runtime_reminder(in->shell, m) ? RUNTIME_BAR_SPACE : 0;
     DlRect area = dl_make_rect(UI_MARGIN_X, UI_GRID_CLIP_TOP, DL_VIRTUAL_WIDTH - 2 * UI_MARGIN_X, UI_GRID_CLIP_BOTTOM - bar - UI_GRID_CLIP_TOP);
-    if (m->library != UI_LIBRARY_READY || !m->total) {
+    if ((m->library != UI_LIBRARY_READY && m->tab != UI_TAB_ATTENTION) || !m->total) {
         unsigned title = I18N_LIBRARY_EMPTY, body = I18N_KEY_COUNT;   /* I18N_KEY_COUNT: no body */
         int spinner = 0;
         if (m->library == UI_LIBRARY_SIGNED_OUT) {

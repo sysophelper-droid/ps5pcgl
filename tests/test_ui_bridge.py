@@ -71,6 +71,9 @@ class UiBridgeTests(unittest.TestCase):
     def test_family_marker_filter_reload_and_installed_game_after_loss(self):
         self.assertTrue(self.run_scenario("family")["family"])
 
+    def test_attention_tab_uses_confirmed_install_profile_and_queue_state(self):
+        self.assertTrue(self.run_scenario("attention")["attention"])
+
     def test_installed_tab_recent_carousel_profiles_and_download_overlay(self):
         self.assertTrue(self.run_scenario("installed")["installed"])
 
@@ -130,7 +133,7 @@ class UiBridgeTests(unittest.TestCase):
         subprocess.run(["/usr/bin/clang", "-std=c11", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-pthread",
                         "-fsanitize=thread", "-I", str(ROOT / "src"), *[str(ROOT / s) for s in SOURCES], "-o", str(program)],
                        check=True)
-        for name in ["favorites", "installed", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers", "cloud_policy"]:
+        for name in ["favorites", "installed", "attention", "prefs", "profile", "profile_race", "launch", "result", "pipeline", "wave4", "review_launch", "review_result", "review_reset", "profile_launch", "profile_game", "disk_covers", "cloud_policy"]:
             result = subprocess.run([str(program), name], capture_output=True, text=True, timeout=300,
                                     env={"TSAN_OPTIONS": "halt_on_error=1 exitcode=66"})
             self.assertEqual(result.returncode, 0, name + ": " + result.stderr[-4000:])

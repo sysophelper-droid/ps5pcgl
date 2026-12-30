@@ -446,7 +446,7 @@ static void print_profile(uint32_t appid)
         printf("\"graphics\":%u,\"detected_graphics\":%u,\"ddraw\":%u,\"imports\":%u,\"cloud_off\":%u,\"steam_mode\":%u,\"wine_debug\":%u,", p->graphics, p->detected.graphics, p->ddraw,
                p->detected.import_flags, p->cloud_off, p->steam_mode, p->wine_debug);
         json_text("wine_channels", p->wine_channels); printf(",");
-        printf("\"game_language\":%u,", p->language);
+        printf("\"game_language\":%u,\"windows_language\":%u,", p->language, p->windows_language);
         printf("\"trigger_deadzone\":%u,\"rumble\":%u,\"trigger_rumble\":%u,\"trigger_resistance\":%u,\"light_bar\":%u,\"input_switch\":%u,\"switch_preset\":%u,",
                p->trigger_deadzone, p->rumble, p->trigger_rumble, p->trigger_resistance, p->light_bar, p->input_switch, p->switch_preset);
         printf("\"players\":%u,\"audio\":%u,\"refresh\":%u,\"overlay\":%u,\"guard\":%u,\"no_frame\":%u,\"children\":%u,\"dxvk\":%u,",
@@ -768,6 +768,7 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "trigger_rumble", -1)) >= 0) p->trigger_rumble = (uint8_t)v;
             if ((v = num(argc, argv, "trigger_resistance", -1)) >= 0) p->trigger_resistance = (uint8_t)v;
             if ((v = num(argc, argv, "light_bar", -1)) >= 0) p->light_bar = (uint8_t)v;
+            if ((v = num(argc, argv, "windows_language", -1)) >= 0) p->windows_language = (uint8_t)v;
             if ((v = num(argc, argv, "pad_switch", -1)) >= 0) p->pad_switch = (uint8_t)v;
             if ((v = num(argc, argv, "input_switch", -1)) >= 0) p->input_switch = (uint8_t)v;
             if ((v = num(argc, argv, "switch_preset", -1)) >= 0) p->switch_preset = (uint8_t)v;
@@ -992,6 +993,7 @@ int main(int argc, char **argv)
             if ((v = num(argc, argv, "input_switch", -1)) >= 0) snap->input_switch = (uint8_t)v;
             if ((v = num(argc, argv, "switch_preset", -1)) >= 0) snap->switch_preset = (uint8_t)v;
             if (num(argc, argv, "input_auto", 0)) snap->overrides &= ~(uint32_t)GAME_OVERRIDE_INPUT;
+            snap->windows_language = (uint8_t)num(argc, argv, "windows_language", snap->windows_language);
             long long game_language = num(argc, argv, "game_language", -1);
             if (game_language >= 0 && game_profile_set_language(snap, (unsigned)game_language)) rc = -1;
             /* "Opcje runtime" of record versions 12-14 (ui_bridge edit_set: players .. no_frame, children, dxvk) */

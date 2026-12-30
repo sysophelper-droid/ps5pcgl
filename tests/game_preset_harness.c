@@ -226,13 +226,14 @@ static void scenario_flow(const char *work){
   * own Włączona under a preset that is not Off, an Off preset turns it off */
  {char dir2[512];snprintf(dir2,sizeof(dir2),"%s/presets2",work);e.store_dir=dir2;
   *edit=store[slot(A)];edit->cloud_off=0;edit->cloud_on=1;edit->fps_limit=GAME_FPS_LIMIT_60;   /* unsaved */
-  edit->pad_switch=1;
+  edit->windows_language=8;edit->pad_switch=1;
   CHECK(!store[slot(A)].pad_switch&&!store[slot(A)].cloud_on&&store[slot(A)].fps_limit!=GAME_FPS_LIMIT_60);
   c=cmd(GAME_PRESET_CMD_SAVE,A,0);snprintf(c.name,sizeof(c.name),"Chmura");c.profile=edit;
   CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(A)].cloud_on==1&&!store[slot(A)].cloud_off&&store[slot(A)].fps_limit==GAME_FPS_LIMIT_60);
   uint32_t cid=r->preset;
   store[slot(B)].cloud_off=0;store[slot(B)].cloud_on=1;
   c=cmd(GAME_PRESET_CMD_APPLY,B,cid);CHECK(!game_preset_run(&e,&c,set,r)&&store[slot(B)].cloud_on==1&&!store[slot(B)].cloud_off);
+  CHECK(store[slot(A)].windows_language==8&&!store[slot(B)].windows_language);
   CHECK(store[slot(A)].pad_switch&&!store[slot(B)].pad_switch);
   edit->pad_switch=0;store[slot(B)].pad_switch=1;
   edit->cloud_on=0;edit->cloud_off=1;c=cmd(GAME_PRESET_CMD_UPDATE,A,cid);c.profile=edit;

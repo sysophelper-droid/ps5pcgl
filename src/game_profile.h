@@ -67,6 +67,13 @@
  * sud and cpu_cores live in "<stem>.d.bin" the same way (game_profile.c), which 1.4.4 and older never open.
  * 1.4.6 keeps pad_switch in "<stem>.h.bin" so a rollback to 1.4.5 leaves live controller changes off. */
 #define GAME_LANGUAGE_CHOICES 31u   /* == STEAMWORKS_LANGUAGE_CHOICES (asserted in game_launch.c) */
+/* <stem>.l.bin stores the row, append only. Map to the stable game language indices for labels and LC_ALL.
+ * Follow, English, Polish, German, French, Spanish, Italian, Russian, Japanese, Simplified/Traditional Chinese, Korean. */
+#define GAME_WINDOWS_LANGUAGES 12u
+static inline unsigned game_windows_language_index(unsigned row){
+ static const uint8_t indices[GAME_WINDOWS_LANGUAGES]={0,2,1,3,4,5,7,10,23,25,26,24};
+ return row<GAME_WINDOWS_LANGUAGES?indices[row]:0;
+}
 #define GAME_PROFILE_RECORD_MAX 4096u
 #define GAME_PROFILE_PATH PE_PATH_MAX
 #define GAME_PROFILE_ARGUMENTS 512
@@ -273,6 +280,7 @@ typedef struct GameProfileTag {
     uint8_t sud;                         /* file <stem>.d.bin (1.4.5, not in the record): "Denuvo: bezpośrednie wywołania", GAME_SUD_* */
     uint8_t cpu_cores;                   /* file <stem>.d.bin (1.4.5): "Rdzenie CPU", GAME_CPU_CORES_* */
     uint8_t pad_switch;                  /* file <stem>.h.bin (1.4.6): live controller changes, 0 off (default), 1 on */
+    uint8_t windows_language;            /* <stem>.l.bin: 0 follows the game, only affects Wine LC_ALL */
 } GameProfile;
 /* Cloud saves of a game (1.4.3 UX, docs/GAME_PROFILES.md): GAME_CLOUD_DEFAULT follows Ustawienia -> Domyślne ustawienia gier ->
  * "Zapisy w chmurze", OFF / ON are the game's own choice (record cloud_off / sidecar cloud_on). */
