@@ -53,8 +53,8 @@
       "debug_registers",
       "steam_online"
     ],
-    "eboot_sha256": "",
-    "eboot_build_id": "",
+    "eboot_sha256": "783c7baea2d623f42b42837d6d402eee773c906968a1d81612d8fe2cdf4f7e25",
+    "eboot_build_id": "5d36594a25df0b4eb5c3d228a613a0e3966cd6ff",
     "child_loader_sha256": "ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd",
     "control_eboot_sha256": "1ef41e834ca522cb9f5fde573f7cb742c2d26290aa3a3d7e2468644c6bc124e1",
     "patches": [
@@ -2775,7 +2775,7 @@
       },
       "runtime_0.2.0-ps5pcgl.47": {
         "date": "2026-12-29",
-        "changed_vs_0.2.0-ps5pcgl.46": "0181-0183, Wine 1321-1322, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001",
+        "changed_vs_0.2.0-ps5pcgl.46": "0181-0184, Wine 1321-1322, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001",
         "wine_series": "322 patches, f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97"
       }
     },
