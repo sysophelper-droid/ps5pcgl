@@ -204,7 +204,7 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    | Death Stranding (od 1.4.3) | `DeathStranding.exe` (wersja Epic; nie ogólne `ds.exe`) | wiersz env `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512), chyba że profil sam ma `PW_PS5_VIRTUAL_LIMIT`: przestrzeń adresowa podawana grze kończy się tam, gdzie tytuł może mapować (Wine 1260 w runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); od 1.4.4 także wiersz `PW_PS5_HIGH_RESERVE_SHIFT=1` (każdy wiersz osobno: profil z `PW_PS5_HIGH_RESERVE_SHIFT=0` wyłącza tylko ten): stałe rezerwacje poza przestrzenią tytułu przesuwane o jedno przesunięcie poniżej jego limitu (Wine 1266 w runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); starszy runtime ignoruje obie zmienne |
    | Death Stranding ze Steama i Director's Cut (od 1.4.5) | Steam 1190460 i 1850570 (dowolny plik startowy); poza Steamem (Epic: Director's Cut) `ds.exe` tylko z cechami pliku: PE 64-bit, 8–2048 MiB, w zasobie wersji `ProductName` albo `FileDescription` zawiera „DEATH STRANDING” (dowolna wielkość liter; `pe_version_string`) | te same dwa wiersze env co wyżej (bit `RECIPE_ENV` 512, każdy ustępuje profilowi); inne `ds.exe` (bez zasobu wersji, inna nazwa produktu, mniejsze, 32-bit) nie pasują. Cechy wersji spoza Epic przyjęte z silnika (Decima) — niesprawdzone na kopii Steam/DC (testy hosta na syntetycznych PE) |
 
-   **Age of Wonders III (lokalny kandydat 1.5.2).** Na świeżym prefiksie gra ze Steama przekazała sterowanie
+   **Age of Wonders III (lokalny kandydat 1.6.0).** Na świeżym prefiksie gra ze Steama przekazała sterowanie
    z powrotem do launchera. Przy ustawieniach automatycznych i wyłączonym Steam Online ekran startowy podpowiada,
    by w launcherze wybrać grę jako **gość** i nacisnąć **Graj**. Aplikacja uruchamia launcher bez dodawania argumentów
    gościa. Launcher tworzy profil i przekazuje grę aplikacji. Ta od razu uruchamia `AoW3.exe` z przekazanymi argumentami
@@ -438,7 +438,7 @@ Input”). Domyślnie wyłączona (wbudowana lista: No Man's Sky → `auto`); ru
 Druga taka linia (poz. 33b, gry lokalne): `PW_LOCAL_STEAM=1|0` (też `on|off`) — `1` daje posiadanej kopii gry Steam warstwę gbe
 (zapis w folderze kopii), `0` przywraca warstwę zapisaną wcześniej; bez linii kopia nie jest ruszana ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md)
 „Lokalne kopie gier Steam”).
-Od 1.5.2 aplikacja odczytuje `PW_STEAM_LOBBY=1|0` (także `on|off`) i pomija ten wiersz w profilu przekazywanym do runtime’u.
+Od 1.6.0 aplikacja odczytuje `PW_STEAM_LOBBY=1|0` (także `on|off`) i pomija ten wiersz w profilu przekazywanym do runtime’u.
 Wartość `1` pozwala na lokalne lobby bez sieci gbe, `0` przywraca odmowę. Bez wiersza lobby jest włączone tylko dla
 Ale & Tale Tavern (2683150). Zobacz [lokalne lobby w trybie offline](STEAMWORKS_LAYER.md).
 Linie czytane przez aplikację i pomijane przez runtime także: `PW_CEF_PROXY=0` (bez pośrednika `libcef.dll`, 2e) i `PW_GAME_FIXES=0`

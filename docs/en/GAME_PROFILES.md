@@ -205,7 +205,7 @@ paths from the manifest, separator `/`). Rules:
    | Death Stranding (since 1.4.3) | `DeathStranding.exe` (Epic build; not the generic `ds.exe`) | env line `PW_PS5_VIRTUAL_LIMIT=1` (bit `RECIPE_ENV` 512) unless the profile names `PW_PS5_VIRTUAL_LIMIT` itself: the address space the game is told of ends where the title can map (Wine 1260 in runtime `.37`, [RUNTIME_37.md](RUNTIME_37.md) §6); since 1.4.4 also the line `PW_PS5_HIGH_RESERVE_SHIFT=1` (each line on its own: a profile with `PW_PS5_HIGH_RESERVE_SHIFT=0` turns off only that one): fixed reservations beyond the title's address space are moved by one offset below its limit (Wine 1266 in runtime `.38`, [RUNTIME_38.md](RUNTIME_38.md)); an older runtime ignores both variables |
    | Death Stranding from Steam and Director's Cut (since 1.4.5) | Steam 1190460 and 1850570 (any start file); outside Steam (Epic: Director's Cut) `ds.exe` only with the file's traits: 64-bit PE, 8–2048 MiB, its version resource's `ProductName` or `FileDescription` holds "DEATH STRANDING" (any case; `pe_version_string`) | the same two env lines as above (bit `RECIPE_ENV` 512, each yields to the profile); other `ds.exe` files (no version resource, another product name, smaller, 32-bit) do not match. The traits of the non-Epic builds are assumed from the engine (Decima) — not checked on a Steam/DC copy (host tests on synthetic PEs) |
 
-   **Age of Wonders III (local 1.5.2 candidate).** On a fresh prefix, the Steam game handed control back to the launcher.
+   **Age of Wonders III (local 1.6.0 candidate).** On a fresh prefix, the Steam game handed control back to the launcher.
    With automatic settings and Steam Online off, the launch screen now prompts you to choose **Guest** and press **Play**
    in the launcher. The app starts the launcher without adding the guest arguments. The launcher creates the profile
    and hands the game back to the app. The app runs `AoW3.exe` immediately with the supplied arguments and working
@@ -443,7 +443,7 @@ map"). Off by default (built-in list: No Man's Sky → `auto`); the runtime gets
 A second such line (item 33b, local games): `PW_LOCAL_STEAM=1|0` (also `on|off`) — `1` gives an owned copy of a Steam game the
 gbe layer (written into the copy's folder), `0` puts back a layer written earlier; without the line the copy is not touched
 ([STEAMWORKS_LAYER.md](STEAMWORKS_LAYER.md) "Local copies of Steam games").
-As of 1.5.2 the app reads `PW_STEAM_LOBBY=1|0` (also `on|off`) and omits the line from the profile sent to the runtime.
+As of 1.6.0 the app reads `PW_STEAM_LOBBY=1|0` (also `on|off`) and omits the line from the profile sent to the runtime.
 The value `1` allows a local lobby with gbe networking disabled, and `0` restores the refusal. With no line, only
 Ale & Tale Tavern (2683150) gets lobbies. See [local lobbies in offline mode](STEAMWORKS_LAYER.md).
 Lines read by the app and skipped by the runtime as well: `PW_CEF_PROXY=0` (no `libcef.dll` proxy, 2e) and `PW_GAME_FIXES=0`

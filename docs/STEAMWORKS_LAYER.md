@@ -49,7 +49,7 @@ w imieniu tego właściciela:
   Windows znane gbe, ścieżki bez `..`, `:`, `%`, nieznanych `{}`; reguły innych
   platform i `gameinstall` pomijane), `create_specific_dirs=1` gdy jest choć jedna.
 
-## Lokalne lobby w trybie offline (1.5.2)
+## Lokalne lobby w trybie offline (1.6.0)
 
 **Ale & Tale Tavern** (Steam 2683150) tworzy lobby także dla jednego gracza. Tylko dla tej gry aplikacja domyślnie
 zapisuje `disable_lobby_creation=0`. Pozostałe gry nadal dostają `1`. Gry, które po odmowie przechodzą do trybu solo,

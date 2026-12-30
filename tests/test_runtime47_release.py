@@ -176,8 +176,8 @@ class Inputs(unittest.TestCase):
     def test_app_handoff(self):
         if LOCK['fork']['runtime_version'] == V:
             version = (ROOT / 'VERSION').read_text().strip()
-            self.assertEqual(version, '1.5.2')
-            self.assertEqual(json.loads((ROOT / 'packaging/sce_sys/param.json').read_text())['contentVersion'], '01.005.002')
+            self.assertEqual(version, '1.6.0')
+            self.assertEqual(json.loads((ROOT / 'packaging/sce_sys/param.json').read_text())['contentVersion'], '01.006.000')
             pin = b.PIN_HEADER.read_text()
             if f'#define RUNTIME_PIN_VERSION "{OLD}"' in pin:
                 self.assertEqual(rr.sha256_file(b.PIN_HEADER),
@@ -196,7 +196,7 @@ class Inputs(unittest.TestCase):
     def test_documentation(self):
         for lang in ('docs', 'docs/en'):
             text = (ROOT / lang / 'RUNTIME_47.md').read_text()
-            for word in (V, '1.5.2', '0181', '0182', '0183', '0184', '0185', '0186', '1321', '1322', '1323', '323', rc.SERIES, '0026',
+            for word in (V, '1.6.0', '0181', '0182', '0183', '0184', '0185', '0186', '1321', '1322', '1323', '323', rc.SERIES, '0026',
                          'PW_GUARD_PIECES=0', 'usable_mib', 'largest_mib', 'build.sh wintrust', 'record --base-only',
                          'PW_TS4_DMEM=0', 'PW_SHOW_PS5STEAM=1', 'PW_DEATHLOOP_HEAP=0', 'RUNTIME_46.md',
                          'PW_DEATHLOOP_CS=0', 'PW_DL cs', 'vkTrimCommandPool', 'USE_SPIN_LOCKS=1', 'MMAP_CLEARS=1',

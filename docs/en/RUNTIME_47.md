@@ -1,4 +1,4 @@
-# Runtime 0.2.0-ps5pcgl.47 — release candidate for 1.5.2
+# Runtime 0.2.0-ps5pcgl.47 — release candidate for 1.6.0
 
 [Wersja polska](../RUNTIME_47.md)
 
@@ -179,7 +179,7 @@ If the driver changes before the first full build, refresh just its reviewed inp
 
 ## 4. Package and app
 
-`VERSION` is `1.5.2` and `packaging/sce_sys/param.json` carries `contentVersion` `01.005.002`. After acceptance, `bash .local/runtime47-rc/build.sh local-pins` runs `python3 scripts/runtime_build.py publish --sync-private-version` locally. It writes `dist/release/runtime-0.2.0-ps5pcgl.47/`, generates `src/runtime_pin_data.h` and sets `PS5PCGL_PRIVATE_RUNTIME_VERSION` in `src/runtime_prospero.h`. Refresh the previous candidate’s local .47 headers after both hosts have been rebuilt and repacked. Build the app only after this step. The app includes `pw.bin`. Complete the table from the final run and record the build ID and repeatability separately.
+`VERSION` is `1.6.0` and `packaging/sce_sys/param.json` carries `contentVersion` `01.006.000`. After acceptance, `bash .local/runtime47-rc/build.sh local-pins` runs `python3 scripts/runtime_build.py publish --sync-private-version` locally. It writes `dist/release/runtime-0.2.0-ps5pcgl.47/`, generates `src/runtime_pin_data.h` and sets `PS5PCGL_PRIVATE_RUNTIME_VERSION` in `src/runtime_prospero.h`. Refresh the previous candidate’s local .47 headers after both hosts have been rebuilt and repacked. Build the app only after this step. The app includes `pw.bin`. Complete the table from the final run and record the build ID and repeatability separately.
 
 Dashes mark outputs pending a new build or handoff. The `pw_child.elf` row gives the required digest from .46 and the previous .47 candidate. Both title builds must reproduce it. The two private graphics files have already been checked against their .47 receipts.
 

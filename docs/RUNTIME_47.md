@@ -1,4 +1,4 @@
-# Runtime 0.2.0-ps5pcgl.47 — kandydat do wydania z aplikacją 1.5.2
+# Runtime 0.2.0-ps5pcgl.47 — kandydat do wydania z aplikacją 1.6.0
 
 [English version](en/RUNTIME_47.md)
 
@@ -179,7 +179,7 @@ Jeżeli sterownik zmieni się przed pierwszą pełną kompilacją, najpierw odś
 
 ## 4. Pakiet i aplikacja
 
-`VERSION` zawiera `1.5.2`, a `packaging/sce_sys/param.json` ma `contentVersion` `01.005.002`. Po akceptacji `bash .local/runtime47-rc/build.sh local-pins` uruchamia lokalnie `python3 scripts/runtime_build.py publish --sync-private-version`. Zapisuje `dist/release/runtime-0.2.0-ps5pcgl.47/`, generuje `src/runtime_pin_data.h` i ustawia `PS5PCGL_PRIVATE_RUNTIME_VERSION` w `src/runtime_prospero.h`. Po przebudowaniu i spakowaniu obu wariantów tytułu trzeba odświeżyć lokalne nagłówki .47 z poprzedniego kandydata. Dopiero wtedy zbuduj aplikację. Zawiera ona `pw.bin`. Wpisz wyniki ostatniego przebiegu do tabeli, a identyfikator kompilacji i wynik sprawdzenia powtarzalności podaj osobno.
+`VERSION` zawiera `1.6.0`, a `packaging/sce_sys/param.json` ma `contentVersion` `01.006.000`. Po akceptacji `bash .local/runtime47-rc/build.sh local-pins` uruchamia lokalnie `python3 scripts/runtime_build.py publish --sync-private-version`. Zapisuje `dist/release/runtime-0.2.0-ps5pcgl.47/`, generuje `src/runtime_pin_data.h` i ustawia `PS5PCGL_PRIVATE_RUNTIME_VERSION` w `src/runtime_prospero.h`. Po przebudowaniu i spakowaniu obu wariantów tytułu trzeba odświeżyć lokalne nagłówki .47 z poprzedniego kandydata. Dopiero wtedy zbuduj aplikację. Zawiera ona `pw.bin`. Wpisz wyniki ostatniego przebiegu do tabeli, a identyfikator kompilacji i wynik sprawdzenia powtarzalności podaj osobno.
 
 Kreski oznaczają wyniki oczekujące na przebudowę lub przekazanie do aplikacji. Wiersz `pw_child.elf` podaje wymaganą sumę z .46 i poprzedniego kandydata .47. Oba warianty tytułu muszą ją odtworzyć. Dwa prywatne pliki graficzne sprawdzono już z zapisami pochodzenia .47.
 

@@ -49,7 +49,7 @@ on behalf of that owner:
   known to gbe, paths without `..`, `:`, `%`, unknown `{}`; rules for other
   platforms and `gameinstall` are skipped), `create_specific_dirs=1` when there is at least one.
 
-## Local lobbies in offline mode (1.5.2)
+## Local lobbies in offline mode (1.6.0)
 
 **Ale & Tale Tavern** (Steam 2683150) creates a lobby even for one player. This is the only game that gets
 `disable_lobby_creation=0` by default. Other games keep `1`. Games that fall back to solo play when lobby creation fails
