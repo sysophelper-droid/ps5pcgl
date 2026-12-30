@@ -1111,12 +1111,18 @@ static int aow3_guest_ready(const char *prefix)
     }
     closedir(dir);return aps&&apd;
 }
+/* The arguments our compatibility list told players of 1.5.1 to type, or the launcher's own hand-off saved: word for word the
+ * automatic ones on Steam, so not a choice that turns the first-start check off (a reinstall would only bounce to the launcher). */
+static int aow3_same_words(const GameRecipe *recipe,uint32_t appid,const char *args)
+{
+    return game_id_steam_appid(appid)&&!strcmp(args,recipe->arguments);
+}
 /* Keep the detected engine in the game profile. Substitute its actual sibling
  * only in the runtime command, using Z: for Wine's hand-off back into the install. */
 static int aow3_first_launch(Work *w)
 {
     const GameProfile *p=&w->profile;RuntimeLaunchSpec *s=&w->spec;
-    if((p->overrides&GAME_OVERRIDE_EXECUTABLE)||aow3_guest_ready(w->prefix)||!start_file_present(w->game,p->executable))return 0;
+    if(aow3_guest_ready(w->prefix)||!start_file_present(w->game,p->executable))return 0;
     char folder[GAME_PROFILE_PATH],dir[PATH];folder_of(p->executable,folder,sizeof(folder));
     if(join(dir,sizeof(dir),w->game,folder[0]?folder:"."))return 0;
     DIR *d=opendir(dir);if(!d)return 0;
@@ -1428,7 +1434,7 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
      * A stale continuation must never automatically run a different program. */
     const GameLaunchHandoff *handoff=o->handoff;
     if(handoff&&(!recipe||recipe->program!=aow3_engine||handoff->appid!=appid||!ieq(handoff->exe,p->executable)||
-                 (p->overrides&(GAME_OVERRIDE_EXECUTABLE|GAME_OVERRIDE_ARGUMENTS))||!start_file_present(w->game,p->executable)))
+                 ((p->overrides&GAME_OVERRIDE_ARGUMENTS)&&!aow3_same_words(recipe,appid,p->arguments))||!start_file_present(w->game,p->executable)))
         return fail(r,GAME_LAUNCH_E_CANCELLED,ECANCELED,NO_REASON);
     const D3d12Game *kit=recipe?d3d12_game(p->executable):NULL;
     if(kit) {   /* w->runtime is empty when Epic builds its line again */
@@ -1537,6 +1543,9 @@ static int build_spec(const GameLaunchOps *o,Work *w,uint32_t appid,uint32_t cap
             r->handoff=*handoff;
             copy_utf8(s->arguments,sizeof(s->arguments),handoff->args);
             if(!(p->overrides&GAME_OVERRIDE_WORKING_DIR))copy_utf8(s->working_dir,sizeof(s->working_dir),handoff->wd);
+        }else if(aow3_same_words(recipe,appid,s->arguments)){
+            r->aow3_launcher=(uint8_t)aow3_first_launch(w);
+            if(r->aow3_launcher)s->arguments[0]=0;
         }else if(!(p->overrides&GAME_OVERRIDE_ARGUMENTS)&&!aow3_mode(s->arguments)&&
                  !aow3_mode(task_args(w))&&!aow3_mode(w->epic.launch_command)){
             r->aow3_launcher=(uint8_t)aow3_first_launch(w);

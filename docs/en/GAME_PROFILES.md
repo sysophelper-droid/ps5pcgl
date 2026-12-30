@@ -216,8 +216,9 @@ paths from the manifest, separator `/`). Rules:
    case and follows no symbolic links. The app never creates or edits the guest files. With both files present,
    subsequent starts go straight to the game. GOG, Epic and local copies use the same file name rule.
 
-   The app keeps the player's start file. Selecting the engine manually retains its usual offline arguments.
-   Custom arguments (even an empty override), a command that specifies a profile or online/offline mode, and
+   The app keeps the player's start file. Choosing `AoW3.exe` itself by hand works like the automatic choice, including the
+   guest setup. On Steam so do saved arguments identical to the automatic ones (`-profile "GUEST" -offline`), e.g. typed
+   from the advice for 1.5.1. Other custom arguments (even an empty override), a command that specifies a profile or online/offline mode, and
    Steam Online all disable automatic guest setup and the guest arguments. A manually entered `-offline` still passes
    through. To clear a launcher choice saved by an older build, restore automatic file and argument selection.
 

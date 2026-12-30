@@ -714,7 +714,7 @@ class GameLaunchTests(unittest.TestCase):
         # With an incomplete profile, explicit choices still win.
         (folder / 'GUEST[OFFLINE].APS').unlink()
         (folder / 'save').write_bytes(b'keep')
-        for args in (guest, '-PROFILE "Other"', '-online'):
+        for args in ('-PROFILE "Other"', '-online', guest + ' -windowed'):
             r = self.run_launch(appid=226840, exe='AoW3.exe', args=args)
             self.assertEqual(r['prepare']['rc'], 0, r)
             self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
@@ -722,9 +722,11 @@ class GameLaunchTests(unittest.TestCase):
         for program in ('AoW3.exe', 'AoW3_Debug.exe', 'AoW3Launcher.exe', 'AoW3_Editor.exe'):
             self.assertEqual(self.h('override', appid=226840, exe_override=program)['rc'], 0)
             r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
-            self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['prepare']['aow3_launcher']), (0, program, 0), r)
-            self.assertIn('\\' + program + '\n', self.profile_text(226840))
-            self.assertEqual('-offline' in self.profile_text(226840), program == 'AoW3.exe')
+            # Choosing the game itself is what the automatic choice does too: the first-start check stays.
+            first = program == 'AoW3.exe'
+            self.assertEqual((r['prepare']['rc'], r['profile']['executable'], r['prepare']['aow3_launcher']), (0, program, first), r)
+            self.assertIn('\\' + ('AoW3Launcher.exe' if first else program) + '\n', self.profile_text(226840))
+            self.assertNotIn('-offline', self.profile_text(226840))
         for args in ('-windowed', '-profile "My Hero"', ''):
             self.assertEqual(self.h('override', appid=226840, exe_override='AoW3.exe', arguments=args)['rc'], 0)
             r = self.run_launch(appid=226840, exe='AoW3Launcher.exe')
@@ -733,6 +735,38 @@ class GameLaunchTests(unittest.TestCase):
             if args:
                 self.assertIn(f'arguments = {args}\n', self.profile_text(226840))
         self.assertEqual((folder / 'save').read_bytes(), b'keep')
+
+    def test_aow3_saved_automatic_words_do_not_disable_guest_setup(self):
+        """1.5.1: the words typed from our list, or a hand-off saved as the player's choice; then a reinstall (PS5 2026-12-30)."""
+        self.aow3_handoff_setup()
+        self.install_aow3()
+        words = '-profile "GUEST" -offline'
+        self.assertEqual(self.h('override', appid=226840, exe_override='AoW3.exe', arguments=words, working_dir='data')['rc'], 0)
+        opts = dict(appid=226840, exe='AoW3Launcher.exe', args='')
+        first = self.run_launch('start', **opts)
+        self.assertEqual((first['start']['rc'], first['prepare']['aow3_launcher']), (0, 1), first)
+        text = self.profile_text(226840)
+        self.assertIn('\\AoW3Launcher.exe\n', text)
+        self.assertNotIn('GUEST', text)
+        guest = self.aow3_guest()
+        guest.mkdir(parents=True)
+        for ext in ('APD', 'APS'):
+            (guest / f'GUEST[OFFLINE].{ext}').write_bytes(b'game')
+        dos = 'Z:' + str(self.game).replace('/', '\\')
+        path = dos + '\\AoW3.exe'
+        (self.work / 'prospero/prefixes/steam-226840/.ps5steam-handoff').write_text(f'{path}\n"{path}" {words}\n{dos}\n')
+        self.logs(rec(1, f'WINESERVER wine-ps5: hand-off to {path}: this program ends and the title starts it') + CLEAN_LOG,
+                  profile='steam-226840')
+        back = self.h('recover', 'from=prospero-win', f'session={first["start"]["session"]}', 'exit=0', game=self.game,
+                      now=1700000050, **opts)
+        self.assertEqual((back['handoff_stage'], back['continue_prepare']['aow3_launcher'], back['continue_start']['rc']), (1, 0, 0), back)
+        self.assertEqual((back['profile']['executable'], back['profile']['arguments']), ('AoW3.exe', words))
+        later = self.run_launch(**opts)
+        self.assertEqual((later['prepare']['rc'], later['prepare']['aow3_launcher']), (0, 0), later)
+        text = self.profile_text(226840)
+        self.assertIn('\\AoW3.exe\n', text)
+        self.assertIn(f'arguments = {words}\n', text)
+        self.assertEqual(text.count('GUEST'), 1)
 
     def test_aow3_arguments_alone_disable_guest_setup(self):
         self.runtime()

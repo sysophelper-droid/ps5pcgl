@@ -215,10 +215,11 @@ Wejście: `SteamAppInstallInfo.launch[]` (WP-B) i lista plików instalacji (`PeI
    liter i nie podąża za dowiązaniami symbolicznymi. Nie tworzy ani nie zmienia plików gościa. Gdy oba pliki są na miejscu,
    przy kolejnych startach uruchamia grę bezpośrednio. Ta sama reguła według nazwy pliku obejmuje GOG, Epic i gry lokalne.
 
-   Aplikacja zachowuje plik startowy wybrany przez gracza. Przy ręcznym wyborze silnika nadal dodaje zwykłe argumenty
-   offline. Własne argumenty (nawet puste), polecenie określające profil albo tryb online/offline oraz Steam Online
+   Aplikacja zachowuje plik startowy wybrany przez gracza. Ręczny wybór samego `AoW3.exe` działa jak automatyczny, także
+   przy zakładaniu profilu. Na Steamie dotyczy to też zapisanych argumentów identycznych z automatycznymi
+   (`-profile "GUEST" -offline`), np. wpisanych według porad dla 1.5.1. Inne własne argumenty (nawet puste), polecenie określające profil albo tryb online/offline oraz Steam Online
    wyłączają automatyczne zakładanie profilu gościa i dodawanie jego argumentów. Aplikacja nadal przekazuje ręcznie
-   wpisane `-offline`. Aby usunąć wybór launchera zapisany przez starszą wersję, przywróć automatyczny wybór pliku i argumentów.
+   wpisane `-offline`. Aby usunąć wybór launchera lub inne argumenty zapisane przez starszą wersję, przywróć automatyczny wybór pliku i argumentów.
 
    Pamięć DXVK z przepisu (2048–6144 MiB) zastępuje 4096 MiB w `DXVK_CONFIG=dxgi.maxDeviceMemory=…`; linie `dxvk.conf` przepisu
    trafiają razem z budżetem do `<prefiks>/drive_c/.ps5pcgl-dxvk.conf` (`DXVK_CONFIG_FILE=C:/.ps5pcgl-dxvk.conf` — wartość wiersza env
