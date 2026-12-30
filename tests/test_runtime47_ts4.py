@@ -93,15 +93,19 @@ class TopSpin(unittest.TestCase):
         env = dict(OFFLINE, GIT_CEILING_DIRECTORIES=str(cls.work))
         subprocess.run(['git', 'apply', '--whitespace=error', next(PATCHES.glob('0183-*'))], cwd=fork, env=env, check=True)
         subprocess.run(['git', 'apply', '--whitespace=error', next(PATCHES.glob('0184-*'))], cwd=fork, env=env, check=True)
+        for number in ('0185', '0186'):
+            subprocess.run(['git', 'apply', '--whitespace=error', next(PATCHES.glob(number + '-*'))],
+                           cwd=fork, env=env, check=True)
         series = sorted((fork / 'wine/patches').glob('*.patch'))
-        if (hashlib.sha256(b''.join(p.read_bytes() for p in series[:-2])).hexdigest() !=
-                LOCK['wine_ps5']['wine_series']['previous'][PREVIOUS]['sha256'] or [p.name[:4] for p in series[-2:]] != ['1321', '1322']):
-            raise AssertionError('expected .46 plus Wine 1321 and 1322')
+        if (hashlib.sha256(b''.join(p.read_bytes() for p in series[:-3])).hexdigest() !=
+                LOCK['wine_ps5']['wine_series']['previous'][PREVIOUS]['sha256'] or [p.name[:4] for p in series[-3:]] != ['1321', '1322', '1323']):
+            raise AssertionError('expected .46 plus Wine 1321 to 1323')
         stats = LOCK['wine_ps5']['wine_series']
         actual = {'patches': len(series), 'sha256': hashlib.sha256(b''.join(p.read_bytes() for p in series)).hexdigest()}
         expected = stats['previous'].get(VERSION, stats)
-        if actual != {k: expected[k] for k in actual} or actual['patches'] != 322:
+        if actual != {k: expected[k] for k in actual} or actual['patches'] != 323:
             raise AssertionError('wrong .47 Wine series')
+        series = series[:-1]  # 1323 only touches wintrust
         paths = ['include', 'server', 'dlls/ntdll']
         replay(wine, ROOT / '.toolchain/runtime/src/wine', LOCK['build']['wine']['revision'], paths,
                ['--include=' + p + '/*' for p in paths] + series[:-1])

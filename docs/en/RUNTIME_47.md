@@ -12,11 +12,13 @@
 | 0182 / Wine 1321 | All PS5 games | Omit the exact name `.ps5steam` in directory listings |
 | 0183 / Wine 1322 | Top Spin 4 Recomp, issue 21 | Back large shared sections on demand in ntdll and wineserver |
 | 0184 | Both title builds | Guard usable direct memory and contiguous requests, with a fast exit on measured exhaustion |
+| 0185 | Both title builds | Mask individual Steam IDs in session diagnostics |
+| 0186 / Wine 1323 | x64 and i386 | Retry a missing Authenticode issuer or root with nine legacy certificates |
 | DXVK 0008 | Shared 2.6.2-prospero3 x64 and x86 | DEATHLOOP memory queries and two optional limits |
 | VKD3D-Proton 0008 | DEATHLOOP only | Skip blocked loading presents before acquisition and retry a device OOM once after releasing idle scratch |
 | RADV 0026 and heap 0001 | DEATHLOOP only | Share reset command stream storage, measure live bytes and return idle mappings |
 
-The Wine series has **322 patches**. SHA-256 of their concatenated contents in build order is `f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97`. Rebuild `ntdll.prx`, `ntdll.prx.elf` and `wineserver.prx` together. The server exports `pw_wineserver_rex`. There is no new capability bit.
+The fork has **185 patch files** through 0186 and the Wine series has **323 patches**. The SHA-256 of the concatenated Wine patches in build order is `10b5fcc24e34c80f0379d6d519cd5252b34b54e4fc93d86a71ad1a51cb2264ec`. The existing .47 pins already cover the joint 1321–1322 rebuild of `ntdll.prx`, `ntdll.prx.elf` and `wineserver.prx`. The server exports `pw_wineserver_rex`. There is no new capability bit.
 
 ## 2. Behaviour and compatibility
 
@@ -108,15 +110,45 @@ As in .46, a fall of 1 GiB in 5 seconds (about 205 MiB/s) can outrun the one-sec
 
 **Reading the trace.** `PW_WINE64 guard pool` reports on warnings, close and every 30th sample including the first. `usable_mib` is the measured value or fallback, `largest_mib` the original sample, `ranges` the contributing ranges, `wine_kib` and `prx_kib` independently sampled shares. Missing values are −1. Heap and live BOs are already included. `calls` and `us` measure the extra walk. `status` is 0 complete, 1 budget, 2 error, 3 moved or inconsistent, 4 unread, 5 no pieces, 6 disabled. `urgent` marks the short exit. `verdict` is 0 fine, 1 warning, 2 close. No identifiers. `PW_DL pool` retains the largest and component detail at that cadence. The overlay and session minimum use the guard input. A diagnostic walk above the pressure band does not affect that input.
 
+### 0185 · Session privacy
+
+The diagnostics writer masks each digit with `*` in its private batch before rotation and ps5log forwarding, outside both locks. It recognizes decimal runs of exactly 17 digits from `76561197960265728` through `76561202255233023` inclusive. Letters count as boundaries. Other numbers stay intact. The account field of `[U:1:n]`, `userdata\<accountid>` or `userdata/<accountid>` accepts one to ten digits through 4294967295. The directory match ignores ASCII case and accepts doubled backslashes in Wine traces. A bare account number is ambiguous and stays visible.
+
+Wine, stdout and server readers already assemble lines across writes and reads. On forced 1023-byte cuts, each reader carries up to 20 bytes to the next record. Child output also handles the 511-byte boundary and the shorter tail ring. The writer sees text after conversion, including UTF-16 converted to UTF-8. Raw UTF-16 and arbitrary encodings are outside this filter. The session header, truncated records and closing message get the same protection. The emergency handler emits fixed labels and 16-digit hex fields only. It is unchanged. No new locks or allocations. The scan is linear and keeps byte counts. `pw_online_trace_line` still classifies the original child line before private logging discards free text. Process traffic, restart detection and game files are unchanged. Review other personal information before sharing a log.
+
+On an arm64 host with Clang `-O2`, the scan alone took about 1.0 ms of CPU per 10,000 synthetic 128-byte records and 8.6 ms per 10,000 1024-byte records, with or without one ID each. These measurements cover 320 batches of 512 KiB per case and exclude formatting, I/O and console scheduling.
+
+### 0186 · Authenticode
+
+Metal Gear Solid V checks the signature of `steam_api64.dll`. The two supplied patches contain identical root arrays and engine code. Wine 1323 adapts Leonardo Lobato’s Playden 1051, `leolobato/prospero-win` commit `ced042091a73341542e4312579b320330566b4b2` (LGPL-2.1-or-later). PC5 0257 / Wine 1121 (GPL-3.0) served only as a comparison. The origin of the DER files from Microsoft’s root program is in `dlls/wintrust/codesign_roots.h`. Host checks compared all 8147 bytes with both inputs.
+
+| Certificate | Valid through UTC | SHA-1 | SHA-256 |
+|---|---|---|---|
+| VeriSign Class 3 G5 | 2036-07-16 | `4eb6d578499b1ccf5f581ead56be3d9b6744a5e5` | `9acfab7e43c8d880d06b262a94deeee4b4659989c3d0caf19baf6405e41ab7df` |
+| VeriSign Universal | 2037-12-01 | `3679ca35668772304d30a5fb873b0fa77bb70d54` | `2399561127a57125de8cefea610ddf2fa078b5c8067f4e828290bfb860e84b3c` |
+| VeriSign Class 3 G3 | 2036-07-16 | `132d0d45534b6997cdb2d5c339e25576609b5cc6` | `eb04cf5eb1f39afa762f2bb120f296cba520c1b97db1589565b81cb9a17b7244` |
+| VeriSign Class 3 | 2028-08-01 | `742c3192e607e424eb4549542be1bbc53e6174e2` | `e7685634efacf69ace939a6b255b7b4fabef42935b50a265acb5cb6027e44e70` |
+| VeriSign Class 3 | 2028-08-02 | `a1db6393916f17e4185509400415c70240b0ae6b` | `a4b6b3996fc2f306b3fd8681bd63413d8c5009cc4fa329c2ccf0e2fa1b140305` |
+| thawte Primary | 2036-07-16 | `91c6d6ee3e8ac86384e548c299295c756c817b81` | `8d722f81a9c113c0791df136a2966db26c950a971db46b4199f4ea54b78bfb9f` |
+| Thawte Timestamping | 2020-12-31 | `be36a4562fb2ee05dbb3d32323adf445084ed656` | `6b6c1e01f590f5afc5fcf85cd0b9396884048659fc2c6d1170d68b045216c3fd` |
+| GeoTrust Primary | 2036-07-16 | `323c118e1bf7b8b65254e2e2100dd6029037f096` | `37d51006c512eaab626421f1ec8c92013fc5f82ae98ee533eb4619b8deb4d06c` |
+| GeoTrust Global | 2022-05-21 | `de28f4a4ffe5b92fa3c503d1a349a7f9962a8212` | `ff856a2d251dcd88d36656f450126798cfabaade40799c722de4d2b5db36a73a` |
+
+The default engine runs first. Only a missing root or issuer for a PE file under `WINTRUST_ACTION_GENERIC_VERIFY_V2` with no custom engine or requested usage triggers a retry. The per-call collection combines system Root with an in-memory store through `hExclusiveRoot`. It requests code signing and keeps the normal image hash, signer and final policy checks. Nothing is imported into Root. Generic certificates, catalogs, crypt32, WinHTTP, Schannel and the TLS bundle keep their existing trust paths. None of the nine DER certificates is in the stock TLS bundle of 121 certificates. The audit checks its SHA-256 separately in both ZIPs.
+
+Wine at the pinned revision reads the counter-signing date without authenticating it and can fall back to file creation time. The new retry checks the signed content digest and accepts a historical date only for a verified legacy RSA PKCS #9 countersignature bound to the primary signature, with timestamping usage and a valid chain at that date. Otherwise it checks at current time, including lifetime signing. There is no global expiry exception. Thawte Timestamping and GeoTrust Global were valid in 2015 and expired by 2026. Host tests use OpenSSL, a signed Wine test PE and simulated chain results. The retry does not backdate an RFC 3161 token. Windows equivalence for all policies, actual linked WinVerifyTrust calls and the MGSV file remain unverified.
+
 ## 3. Sources and build
 
-0181 adapts Leonardo Lobato’s Playden prospero-win b4f240364 (LGPL-2.1-or-later). VKD3D-Proton 0008 independently implements observations from Playden PS5_Mesa b691dcd3d and ee4ab404 (MIT). RADV 0026 uses maps adapted in 0023 from e9b8b93. 0183 ports PC5 0270 / Wine 1129 from bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b` (GPL-3.0). DXVK 0008 is Zlib. See `ps5steam-source/deathloop/NOTICE.txt` and `SOURCES.txt`.
+0185 and the 1323 adaptation are LGPL-2.1-or-later. 0181 adapts Leonardo Lobato’s Playden prospero-win b4f240364 (LGPL-2.1-or-later). VKD3D-Proton 0008 independently implements observations from Playden PS5_Mesa b691dcd3d and ee4ab404 (MIT). RADV 0026 uses maps adapted in 0023 from e9b8b93. 0183 ports PC5 0270 / Wine 1129 from bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b` (GPL-3.0). DXVK 0008 is Zlib. See `ps5steam-source/deathloop/NOTICE.txt` and `SOURCES.txt`.
 
 A clean checkout needs the native RADV source export. `python3 scripts/radv_build.py build` uses `third_party/radv/UPSTREAM.json` and `docker/radv/build-radv.sh` to archive the SDK commit with Git. The offline build expects the exported file or an identical cached copy at `.toolchain/radv/1ba9874f4786/sources/PS5_PayloadSDK-611893fc25ef3e138f5bc2c90d829d8b58174cd2.tar.gz`. SHA-256 is `3b9dc1eade09e07180c7ae87cf2f5b6480f38fbd15e0196ba0bdc485154adaad`. The driver also verifies both source files. Doug Lea’s dlmalloc 2.8.6 (`malloc.c`, MIT-0) and Mihawk’s `mspace.c` (GPL-3.0-or-later) replace only `mspace.o` in a disposable copy. The runtime RADV volume from `python3 scripts/runtime_build.py radv` retains SDK 95c08f2, its mappings and wrappers. The two builds supply different inputs.
 
-**0184 on the existing .47 candidate.** Klaudiusz can use `bash .local/runtime47-rc/build.sh title` after review. It checks the local inputs, runs `python3 scripts/runtime47.py record --title-only`, builds `title` and `title --in-title` in order, packages both layouts, pins and verifies. The check accepts the exact Wine receipt through 0183 for already pinned binaries or the full receipt through 0184. It checks all shipped modules, DXVK, the private pair and the existing template. Keep the original receipt. No new Wine series, PRX, driver, core, DXVK, GBE or template build is needed. The title targets also produce the unchanged child loader. Both `eboot.bin` and `pw.bin` need rebuilding. The old local .47 app pins remain stale until the separate handoff in section 4. The following full build is for a clean start.
+**Incremental build from 0184.** Run `bash .local/runtime47-rc/build.sh wintrust`. Repeat the command to resume. It verifies the old inputs with `python3 scripts/runtime47.py record --base-only`. The exact 0183 or 0184 receipt for Wine 1322 remains valid only for the 160 unchanged pinned modules. The new `wine-ps5 --wintrust-only` targets get a separate 0186 receipt under `patched/wintrust`. A full build uses one current receipt. The script rechecks completed steps by SHA-256 and rebuilds both hosts in order. The title builds also emit the unchanged child. DXVK, the private pair, GBE and the base template are reused.
 
-**Driver-only changes after 0184.** Keep `USE_SPIN_LOCKS=1`, `MMAP_CLEARS=1` and `MLOCK_T dl_lock` in heap 0001. The pthread configuration called a NULL `pthread_mutexattr_init` at startup. The host checks the eight undefined symbols of the rebuilt PS5 object including `sched_yield`. The native 611893f archive differs. `build47.sh` compares directly with the runtime SDK object. With the native Mesa export and PyYAML available, the host also cross-compiles the stream, BO and platform files before and after 0026 and compares partial-link imports. The existing final `tests.test_runtime47_release.Inputs` step checks the linked private PRX for added undefined dynamic symbols and providers against the pinned stock `libvulkan.prx`. Both checks matter because a missing linker target may never appear in the final import table.
+The only Wine changes against 0184 are `x86_64-windows/wintrust.dll` and `i386-windows/wintrust.dll`. The lock pairs each runtime path with its template copy under `build.template.wine_pe_0.2.0-ps5pcgl.47`. Rebuild the overlay so the same DLLs reach `drive_c/windows/system32` and `drive_c/windows/syswow64` respectively. No wineboot. Both packages must be recreated. The audit checks 18 other unshipped outputs too, then compares all 1633 Wine paths in each ZIP and all 1934 template files against 0184 before pinning. Keep the local `.local/runtime47-rc/0184-files.json` for detailed diagnostics. Use a fresh prefix or refresh the old .47 base and prefix before testing. The version string alone cannot distinguish the two candidates.
+
+**Driver-only changes after 0186.** Keep `USE_SPIN_LOCKS=1`, `MMAP_CLEARS=1` and `MLOCK_T dl_lock` in heap 0001. The pthread configuration called a NULL `pthread_mutexattr_init` at startup. The host checks the eight undefined symbols of the rebuilt PS5 object including `sched_yield`. The native 611893f archive differs. `build47.sh` compares directly with the runtime SDK object. With the native Mesa export and PyYAML available, the host also cross-compiles the stream, BO and platform files before and after 0026 and compares partial-link imports. The existing final `tests.test_runtime47_release.Inputs` step checks the linked private PRX for added undefined dynamic symbols and providers against the pinned stock `libvulkan.prx`. Both checks matter because a missing linker target may never appear in the final import table.
 
 The following order assumes populated images, volumes, downloads, PE source checkouts and the base template. `prepare` runs the normal bump on a temporary .46 lock or validates the existing candidate. `record` checks Wine provenance, every shipped module, both DXVK architectures and the private pair before updating hashes.
 
@@ -135,7 +167,8 @@ python3 scripts/runtime_build.py components
 python3 scripts/runtime_build.py template-overlay
 python3 scripts/runtime_build.py package
 python3 scripts/runtime_build.py package --in-title
-python3 scripts/runtime_build.py pin --derivation 'Base .1 with .47 overlay including DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template' --changed '0181-0184, Wine 1321-1322, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001'
+python3 scripts/runtime47.py audit
+python3 scripts/runtime_build.py pin --derivation 'Base .1 with .47 overlay including wintrust.dll x64/i386 and DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template' --changed '0181-0186, Wine 1321-1323, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001'
 python3 scripts/runtime_build.py verify
 .toolchain/contract-python/bin/python -m unittest discover -s tests -p 'test_runtime47*.py'
 ```
@@ -148,6 +181,8 @@ If the driver changes before the first full build, refresh just its reviewed inp
 
 `VERSION` is `1.5.2` and `packaging/sce_sys/param.json` carries `contentVersion` `01.005.002`. After acceptance, `bash .local/runtime47-rc/build.sh local-pins` runs `python3 scripts/runtime_build.py publish --sync-private-version` locally. It writes `dist/release/runtime-0.2.0-ps5pcgl.47/`, generates `src/runtime_pin_data.h` and sets `PS5PCGL_PRIVATE_RUNTIME_VERSION` in `src/runtime_prospero.h`. Refresh the previous candidate’s local .47 headers after both hosts have been rebuilt and repacked. Build the app only after this step. The app includes `pw.bin`. Complete the table from the final run and record the build ID and repeatability separately.
 
+Dashes mark outputs pending a new build or handoff. The `pw_child.elf` row gives the required digest from .46 and the previous .47 candidate. Both title builds must reproduce it. The two private graphics files have already been checked against their .47 receipts.
+
 | Artifact | Bytes | SHA-256 |
 |---|---:|---|
 | `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (release) | — | — |
@@ -159,10 +194,15 @@ If the driver changes before the first full build, refresh just its reviewed inp
 | `package.json` (standalone) | — | — |
 | `package.json` (in-title) | — | — |
 | `UPSTREAM-0.2.0-ps5pcgl.47.json` | — | — |
-| `d3d12core.dll` | — | — |
-| `libvulkan-deathloop.prx` | — | — |
+| `x86_64-windows/wintrust.dll` | — | — |
+| `i386-windows/wintrust.dll` | — | — |
+| `pw_child.elf` | 223528 | `ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd` |
+| `d3d12core.dll` | 5730304 | `b4db603bdb4b05fdb9e2249c20cded40e34e50dc0a357753713cf8b997aa5953` |
+| `libvulkan-deathloop.prx` | 24752812 | `f457b7659d91d0b0a904252c9161ff7cb622852aedf9933f2476423c8488f0b6` |
 
 ## 5. Acceptance and rollback
+
+**0185 and 1323 on console, pending.** Use synthetic IDs at both ends of the interval and a number just outside it. Split writes across Wine, stdout and stderr. Check the header, rotated file, child, converted text, exit and Steam Online category codes locally. Compare frame times and drops during a 10,000-line/s burst. Check that the game receives the original input. With the new template, start MGSV using its original signed DLL. Run x64 and i386 signature probes with a trusted historical sample, an unrelated untrusted file and a modified disposable copy. Require the latter two to fail. Check that a TLS-only chain to one of the added roots still fails under the default engine.
 
 **Short 0184 check for Klaudiusz.** On the matching rebuilt app, load the same Tavern save, play past the old ten-second close and compare the log before and after the load. Compare one restart with `PW_GUARD_PIECES=0`. Repeat the DEATHLOOP transitions and a Remedy reload. Check the first BeamNG map change against the old guard. Record U, L, range count, status, component shares, walk time, frame gaps and return to the launcher. Stop at a real pressure warning, repeated budget misses or a stall. Keep forced exhaustion in the host tests.
 

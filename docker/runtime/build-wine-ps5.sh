@@ -93,21 +93,23 @@ mkdir -p "$tools/nls"; cp /work/wine-source/nls/locale.nls "$tools/nls/locale.nl
 # The PRX foundation (module exports, name-form export hashes) and its
 # ps5-native-tool, compiled exactly as its tools/build.sh does.
 prxf=/work/prx-foundation
-fetch "$prxf" "$PRX_FOUNDATION_REPOSITORY" "$PRX_FOUNDATION_COMMIT"
-if [[ ! -x $prxf/build/host/ps5-native-tool || $(cat "$prxf/build/host/.stamp" 2>/dev/null) != "$PRX_FOUNDATION_COMMIT" ]]; then
-    log "$variant: ps5-native-tool of $PRX_FOUNDATION_COMMIT"
-    mkdir -p "$prxf/.deps/native/zlib"
-    cp "/downloads/$ZLIB_TARBALL" "$prxf/.deps/native/zlib/$ZLIB_TARBALL"
-    bash "$prxf/tools/setup-native-dependencies.sh" --skip-sdk > /work/prx-foundation-deps.log 2>&1 ||
-        { tail -20 /work/prx-foundation-deps.log >&2; fail "PRX foundation zlib"; }
-    zlib_root=$prxf/.deps/native/zlib/root
-    zlib_archive=$(find "$zlib_root" -type f -name libz.a -print -quit)
-    mkdir -p "$prxf/build/host"
-    clang++-18 -std=c++20 -O2 -Wall -Wextra -Werror -I "$zlib_root/usr/include" \
-        "$prxf/tooling/native/native_app_builder.cpp" "$prxf/tooling/native/self_container.cpp" \
-        "$prxf/tooling/native/elf_object.cpp" "$prxf/tooling/native/sce_module_writer.cpp" \
-        "$zlib_archive" -o "$prxf/build/host/ps5-native-tool" || fail "ps5-native-tool"
-    echo "$PRX_FOUNDATION_COMMIT" > "$prxf/build/host/.stamp"
+if [[ ${PROSPERO_WINTRUST_ONLY:-0} != 1 ]]; then
+    fetch "$prxf" "$PRX_FOUNDATION_REPOSITORY" "$PRX_FOUNDATION_COMMIT"
+    if [[ ! -x $prxf/build/host/ps5-native-tool || $(cat "$prxf/build/host/.stamp" 2>/dev/null) != "$PRX_FOUNDATION_COMMIT" ]]; then
+        log "$variant: ps5-native-tool of $PRX_FOUNDATION_COMMIT"
+        mkdir -p "$prxf/.deps/native/zlib"
+        cp "/downloads/$ZLIB_TARBALL" "$prxf/.deps/native/zlib/$ZLIB_TARBALL"
+        bash "$prxf/tools/setup-native-dependencies.sh" --skip-sdk > /work/prx-foundation-deps.log 2>&1 ||
+            { tail -20 /work/prx-foundation-deps.log >&2; fail "PRX foundation zlib"; }
+        zlib_root=$prxf/.deps/native/zlib/root
+        zlib_archive=$(find "$zlib_root" -type f -name libz.a -print -quit)
+        mkdir -p "$prxf/build/host"
+        clang++-18 -std=c++20 -O2 -Wall -Wextra -Werror -I "$zlib_root/usr/include" \
+            "$prxf/tooling/native/native_app_builder.cpp" "$prxf/tooling/native/self_container.cpp" \
+            "$prxf/tooling/native/elf_object.cpp" "$prxf/tooling/native/sce_module_writer.cpp" \
+            "$zlib_archive" -o "$prxf/build/host/ps5-native-tool" || fail "ps5-native-tool"
+        echo "$PRX_FOUNDATION_COMMIT" > "$prxf/build/host/.stamp"
+    fi
 fi
 
 # ---- the variant's tree (UPSTREAM_ROOT, its own volume) ------------------------------
@@ -147,6 +149,46 @@ if [[ $(cat "$sdk/.ps5steam-sdk" 2>/dev/null) != "$SDK_SHA256" ]]; then
     unzip -q "/downloads/$SDK_ZIP" -d "$(dirname "$sdk")"
     [[ -x $sdk/bin/prospero-clang ]] || fail "SDK incomplete"
     echo "$SDK_SHA256" > "$sdk/.ps5steam-sdk"
+fi
+
+# Keep the original PRX/PE build and its receipts intact. A partial
+# run owns only the two DLLs in its subdirectory. Publish the receipt
+# last, after both targets succeed with the full source series.
+write_receipt() {
+    echo "prospero-win: $PW_REPOSITORY $PW_COMMIT + ${#patches[@]} patch(es) (upstream, then the fork's); HEAD $(git -C "$root" rev-parse HEAD)"
+    echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH (PE link stamps)"
+    for patch in "${patches[@]}"; do echo "  $(basename "$patch") $(sha256sum "$patch" | cut -c1-64)"; done
+    echo "wine: $WINE_REPOSITORY $WINE_COMMIT, $(echo "$series" | wc -l) patches (series sha256 $series_sha)"
+    [[ ${PROSPERO_WINTRUST_ONLY:-0} == 1 ]] || echo "prx foundation: $PRX_FOUNDATION_REPOSITORY $PRX_FOUNDATION_COMMIT"
+    echo "sdk: $SDK_ZIP $SDK_SHA256"
+    echo "freetype: $FREETYPE_TARBALL $FREETYPE_SHA256"
+    [[ -z $ffcommit ]] || echo "ffmpeg: ${FFMPEG_REPOSITORY:-} $ffcommit (tools/build_ffmpeg_ps5.sh), nasm $(nasm -v | cut -d' ' -f3)"
+    echo "root: $root"
+    echo "clang: $(clang-18 --version | head -1)"
+    echo "packages:"; dpkg-query -W -f '  ${Package} ${Version}\n' clang-18 lld-18 llvm-18 gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 nasm
+}
+
+if [[ ${PROSPERO_WINTRUST_ONLY:-0} == 1 ]]; then
+    [[ $variant == patched ]] || fail "wintrust needs the patched tree"
+    out=$out/wintrust
+    mkdir -p "$out"
+    rm -f "$out/PROVENANCE.txt"
+    log "wintrust: PS5 Wine $series_sha"
+    # Same configure and paths as the full build, even on a retry. The
+    # re-applied configure must not rerun under make's host environment.
+    rm -rf "$root/.deps/wine-ps5/build"
+    (cd "$root" && PROSPERO_FREETYPE_TARBALL="/downloads/$FREETYPE_TARBALL" \
+        sh tools/build_wine_ps5.sh --source /work/wine-source --host-tools "$tools" --jobs "$JOBS")
+    for arch in i386 x86_64; do
+        mkdir -p "$out/pe/$arch-windows"
+        cp "$root/.deps/wine-ps5/build/dlls/wintrust/$arch-windows/wintrust.dll" "$out/pe/$arch-windows/"
+    done
+    (cd "$out" && sha256sum pe/*-windows/wintrust.dll > SHA256SUMS)
+    printf 'variant: wintrust\nseries: %s patches, sha256 %s\n' "$(echo "$series" | wc -l)" "$series_sha" > "$out/checks.txt"
+    ffcommit=
+    write_receipt > "$out/PROVENANCE.txt.tmp"
+    mv "$out/PROVENANCE.txt.tmp" "$out/PROVENANCE.txt"
+    exit 0
 fi
 
 # FFmpeg for the media modules (fork 0006 = PC5 0009): a checkout at the commit
@@ -509,6 +551,7 @@ sys.exit(1 if bad else 0)
 PY
     for arch in i386 x86_64; do
         [[ -f $out/pe/$arch-windows/winegstreamer.dll ]] || fail "no $arch winegstreamer.dll"
+        [[ -f $out/pe/$arch-windows/wintrust.dll ]] || fail "no $arch wintrust.dll (0186)"
         [[ -f $out/pe/$arch-windows/dnsapi.dll ]] || fail "no $arch dnsapi.dll (0014)"
         # PS5 PC Game Launcher 0.2.0-ps5steam.21 (fork 0061-0070): the PE modules the new Wine patches change.
         for module in iphlpapi msvcp80 msvcp90 dbghelp quartz colorcnv msvproc mfplat mfreadwrite mf \
@@ -607,17 +650,5 @@ PY
     done
 fi
 (cd "$out" && sha256sum prx/*.prx prx/*.prx.elf $(ls pe/*-windows/*.dll 2>/dev/null) > SHA256SUMS)
-{
-    echo "prospero-win: $PW_REPOSITORY $PW_COMMIT + ${#patches[@]} patch(es) (upstream, then the fork's); HEAD $(git -C "$root" rev-parse HEAD)"
-    echo "SOURCE_DATE_EPOCH: $SOURCE_DATE_EPOCH (PE link stamps)"
-    for patch in "${patches[@]}"; do echo "  $(basename "$patch") $(sha256sum "$patch" | cut -c1-64)"; done
-    echo "wine: $WINE_REPOSITORY $WINE_COMMIT, $(echo "$series" | wc -l) patches (series sha256 $series_sha)"
-    echo "prx foundation: $PRX_FOUNDATION_REPOSITORY $PRX_FOUNDATION_COMMIT"
-    echo "sdk: $SDK_ZIP $SDK_SHA256"
-    echo "freetype: $FREETYPE_TARBALL $FREETYPE_SHA256"
-    [[ -z $ffcommit ]] || echo "ffmpeg: ${FFMPEG_REPOSITORY:-} $ffcommit (tools/build_ffmpeg_ps5.sh), nasm $(nasm -v | cut -d' ' -f3)"
-    echo "root: $root"
-    echo "clang: $(clang-18 --version | head -1)"
-    echo "packages:"; dpkg-query -W -f '  ${Package} ${Version}\n' clang-18 lld-18 llvm-18 gcc-mingw-w64-x86-64 gcc-mingw-w64-i686 nasm
-} > "$out/PROVENANCE.txt"
+write_receipt > "$out/PROVENANCE.txt"
 log "$variant: ntdll.prx $(sha256sum "$out/prx/ntdll.prx" | cut -c1-64)"

@@ -6,6 +6,16 @@ adds Wine 1321 (LGPL-2.1-or-later). Fork 0183 and Wine 1322 port the
 Top Spin 4 Recomp policy from bornaradusin/PC5, patch 0270, Wine 1129,
 ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b (GPL-3.0). See the patch headers.
 
+Fork 0185 masks account identifiers in title diagnostics (sysophelper,
+LGPL-2.1-or-later). Fork 0186 / Wine 1323 adapts Wine 1051 by Leonardo
+Lobato, Playden https://github.com/leolobato/prospero-win at
+ced042091a73341542e4312579b320330566b4b2, LGPL-2.1-or-later.
+Original patch author prospero-win <prospero-win@invalid>. The private
+PE verification retry and timestamp checks are by sysophelper under
+the same licence. The nine public certificates come from Microsoft's
+root program. See codesign_roots.h for subjects, SHA-1 and origin.
+PC5 0257 / Wine 1121 (GPL-3.0) was used only for comparison.
+
 DXVK 2.6.2-prospero3 includes dxvk/0001-0007 and 0008-deathloop-dxgi-samples
 (Zlib, sysophelper) for both architectures. BeamNG uses its own 0008 and
 0009 on 0001-0007. The private VKD3D-Proton 0008 implementation

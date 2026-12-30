@@ -126,6 +126,42 @@ def patch_header(path: Path) -> tuple[str, str]:
     return author, subject
 
 
+def paired_pe(doc: dict) -> dict:
+    """A title-only bump inherits the most recent pair without copying history."""
+    fork = doc["fork"]
+    template = doc.get("build", {}).get("template", {})
+    # As in version_key, a release keeps its number across a family rename.
+    pairs = {key[8:].replace("-ps5steam.", "-ps5pcgl."): spec
+             for key, spec in template.items() if key.startswith("wine_pe_")}
+    for version in [fork["runtime_version"], *reversed(fork.get("previous_runtime_versions", []))]:
+        key = version.replace("-ps5steam.", "-ps5pcgl.")
+        if key in pairs:
+            return pairs[key]
+    return {}
+
+
+def wine_pe_problems(doc: dict, *, pinned: bool) -> list[str]:
+    """One pin per DLL, shared by the runtime and the two Windows directories."""
+    fork = doc["fork"]
+    pair = paired_pe(doc)
+    if not pair and not any(p.get("file", "").startswith("0186-wine-wintrust-") for p in fork.get("patches", [])):
+        return []
+    expected = {"x86_64-windows/wintrust.dll": "drive_c/windows/system32/wintrust.dll",
+                "i386-windows/wintrust.dll": "drive_c/windows/syswow64/wintrust.dll"}
+    if set(pair) != expected.keys() or set(pair).intersection(doc["wine_ps5"]["ship"]):
+        return ["expected exactly two separate wintrust PE replacements"]
+    pending = {spec.get("sha256") == PENDING for spec in pair.values()}
+    if len(pending) != 1 or (True in pending and pinned):
+        return ["record both wintrust PE hashes together before pin"]
+    errors = []
+    for name, spec in pair.items():
+        size, sha = spec.get("size"), spec.get("sha256")
+        if (spec.get("template") != expected[name] or not isinstance(size, int) or
+                (size != 0 if sha == PENDING else size <= 0 or not HEX64.fullmatch(sha or ""))):
+            errors.append(f"invalid paired Wine PE pin for {name}")
+    return errors
+
+
 def problems(doc: dict, patch_dir: Path, capabilities: tuple[str, ...], *, pinned: bool) -> list[str]:
     """What makes the lock unfit for a release step. pinned: the current release must carry its title and template pins
     (bump); otherwise they may be pending (pin)."""
@@ -182,6 +218,9 @@ def problems(doc: dict, patch_dir: Path, capabilities: tuple[str, ...], *, pinne
         out.append(f"fork.child_loader_sha256 of {version} is not pinned yet: runtime_build.py pin first")
     if pinned and previous and zip_sha in template.get("previous_zip_sha256", {}).values():
         out.append("build.template.zip_sha256 is a previous release's")
+    # This layer handles generic template archives too. Require built PE
+    # hashes when binding a Windows prefix below and in verify_tree.
+    out += wine_pe_problems(doc, pinned=False)
     listed = [p.get("file", "") for p in fork.get("patches", [])]
     if listed != sorted(listed) or len(set(listed)) != len(listed):
         out.append("fork.patches is not in file order (git am order)")
@@ -356,7 +395,8 @@ def unpin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], deployed
         ot_items = list(ot.items())
         ot.clear()
         for key, value in ot_items:
-            ot[{f"derivation_{old}": f"derivation_{version}", f"files_{old}": f"files_{version}"}.get(key, key)] = \
+            ot[{f"derivation_{old}": f"derivation_{version}", f"files_{old}": f"files_{version}",
+                f"wine_pe_{old}": f"wine_pe_{version}"}.get(key, key)] = \
                 rename(value) if key == f"derivation_{old}" else value
         checks = (out.get("wine_ps5") or {}).get("checks")
         if isinstance(checks, dict) and f"runtime_{old}" in checks:
@@ -387,7 +427,7 @@ def title_pins(title_dir: Path, doc: dict) -> tuple[str, str]:
     return sha256_file(eboot), build_id
 
 
-def template_pins(template_zip: Path, version: str) -> tuple[str, int]:
+def template_pins(template_zip: Path, version: str, *, doc: dict | None = None) -> tuple[str, int]:
     """(zip sha256, file count) of the template zip of version, its template.json checked."""
     if not Path(template_zip).is_file():
         raise ReleaseError(f"no {template_zip}: runtime_build.py template-overlay (or template-retag) first")
@@ -404,6 +444,16 @@ def template_pins(template_zip: Path, version: str) -> tuple[str, int]:
     listed = {base + f.get("path", "") for f in meta["files"]}
     if listed != members:
         raise ReleaseError(f"{Path(template_zip).name}: its files are not those its template.json lists")
+    if doc and paired_pe(doc) and (meta.get("kind") == "wine-prefix-template" or
+                                   any(p.startswith(base + "drive_c/windows/") for p in members)):
+        errors = wine_pe_problems(doc, pinned=True)
+        if errors:
+            raise ReleaseError("; ".join(errors))
+        with zipfile.ZipFile(template_zip) as archive:
+            for spec in paired_pe(doc).values():
+                member = base + spec["template"]
+                if member not in members or sha256_bytes(archive.read(member)) != spec["sha256"]:
+                    raise ReleaseError(f"template DLL differs from its Wine pin: {member}")
     return sha256_file(template_zip), len(meta["files"])
 
 
@@ -441,7 +491,7 @@ def pin(doc: dict, *, patch_dir: Path, capabilities: tuple[str, ...], title_dir:
             raise ReleaseError(f"fork.child_loader_sha256 is already {f['child_loader_sha256']}, the build gives {loader_sha}: "
                                f"a pinned release does not move (runtime_build.py bump for a new one)")
         f["child_loader_sha256"] = loader_sha
-    zip_sha, files = template_pins(template_zip, version)
+    zip_sha, files = template_pins(template_zip, version, doc=doc)
     if t["zip_sha256"] not in (PENDING, zip_sha):
         raise ReleaseError(f"build.template.zip_sha256 is already {t['zip_sha256']}, the zip gives {zip_sha}")
     t["zip_sha256"] = zip_sha

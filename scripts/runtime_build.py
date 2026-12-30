@@ -234,6 +234,7 @@ def verify_tree(downloads: Path = DOWNLOADS, *, need_downloads: bool = True) -> 
         if any(not ship_name_ok(name) for name in wine["ship"]) or set(wine["modules_sha256"]) != set(wine["ship"]):
             problems.append("wine_ps5: ship names x86_64-unix/*.prx(.elf) or {i386,x86_64}-windows/*.dll of the release's "
                             "win/wine/lib/wine, each pinned in modules_sha256")
+    problems += rr.wine_pe_problems(pw, pinned=bool(pw["fork"].get("eboot_sha256")))
     components = pw.get("components", {})
     for name, spec in components.items():
         for entry in spec.get("files_in_repo", []):
@@ -506,9 +507,11 @@ def clang_rt_builtins() -> Path:
     raise BuildError("no pinned libclang_rt.builtins-x86_64.a: run scripts/radv_build.py first (third_party/radv/UPSTREAM.json)")
 
 
-def run_wine_ps5_container(variant: str, pw: dict, jobs: int) -> None:
+def run_wine_ps5_container(variant: str, pw: dict, jobs: int, *, wintrust_only=False) -> None:
     platform = native_platform()
     options = build_image("Dockerfile.wineps5", WINEPS5_IMAGE)
+    if wintrust_only:
+        options += ["-e", "PROSPERO_WINTRUST_ONLY=1"]
     out = OUT / "wine-ps5"
     out.mkdir(parents=True, exist_ok=True)
     name = wine_ps5_container(variant)
@@ -521,7 +524,7 @@ def run_wine_ps5_container(variant: str, pw: dict, jobs: int) -> None:
     # root, so __FILE__ strings and the build_wine_ps5.sh layout match.
     parent = pw["wine_ps5"]["upstream_root"].rstrip("/").rsplit("/", 1)[0]
     # 0.2.0-ps5steam.15: RADV with PC5's patches (runtime_build.py radv) linked into libvulkan.prx (build_wine_ps5.sh --radv).
-    radv = pw["wine_ps5"].get("radv") if variant == "patched" else None
+    radv = pw["wine_ps5"].get("radv") if variant == "patched" and not wintrust_only else None
     radv_args = ["-v", f"{radv['volume']}:/radv:ro", "-e", "PROSPERO_RADV=/radv/PS5_Vulkan",
                  "-v", f"{clang_rt_builtins()}:/usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.builtins-x86_64.a:ro"] if radv else []
     docker("run", "--name", name, *options, "--platform", platform, "-v", f"{WINEPS5_DEPS_VOLUME}:/work", *radv_args,
@@ -642,7 +645,7 @@ def built_module(built: Path, name: str) -> Path:
 def wine_ps5_outputs(pw: dict, variant: str = "patched") -> dict[str, Path]:
     """The shipped modules of a finished build, checked against their pins."""
     built = OUT / "wine-ps5" / variant
-    modules = {}
+    modules, changes = {}, []
     for name in pw["wine_ps5"]["ship"]:
         path = built_module(built, name)
         if not path.is_file():
@@ -650,10 +653,32 @@ def wine_ps5_outputs(pw: dict, variant: str = "patched") -> dict[str, Path]:
         pinned = pw["wine_ps5"]["modules_sha256"].get(name)
         digest = rm.sha256_file(path)
         if pinned and digest != pinned:
-            raise BuildError(f"{name} {digest} is not the locked {pinned}; review the change and update "
-                             f"third_party/prospero-win/UPSTREAM.json")
+            changes.append(f"{name} {pinned} -> {digest}")
         modules[name] = path
+    if changes:
+        raise BuildError("unexpected Wine changes:\n" + "\n".join(changes))
     return modules
+
+
+paired_pe = rr.paired_pe
+
+
+def paired_path(name: str) -> Path:
+    folder = OUT / "wine-ps5/patched"
+    if (folder / "wintrust").is_dir():
+        folder /= "wintrust"
+    return built_module(folder, name)
+
+
+def check_paired(name: str, spec: dict, path: Path) -> Path:
+    if (not spec["sha256"] or path.is_symlink() or not path.is_file() or
+            path.stat().st_size != spec["size"] or rm.sha256_file(path) != spec["sha256"]):
+        raise BuildError(f"unrecorded or changed {name}, run runtime47.py record")
+    return path
+
+
+def paired_outputs(pw: dict) -> dict[str, Path]:
+    return {name: check_paired(name, spec, paired_path(name)) for name, spec in paired_pe(pw).items()}
 
 
 def wine_ps5_cmd(args) -> int:
@@ -664,6 +689,11 @@ def wine_ps5_cmd(args) -> int:
     if problems:
         raise BuildError("verify first: " + "; ".join(problems))
     variant = "control" if args.control else "patched"
+    if args.wintrust_only:
+        if args.control or not paired_pe(pw):
+            raise BuildError("--wintrust-only needs the patched wintrust overlay")
+        run_wine_ps5_container(variant, pw, args.jobs, wintrust_only=True)
+        return 0
     run_wine_ps5_container(variant, pw, args.jobs)
     built = OUT / "wine-ps5" / variant
     release_zip = DOWNLOADS / pw["release"]["file"]
@@ -801,7 +831,7 @@ def template_cmd(args) -> int:
         # The same overlay and registries template-overlay adds to the previous template's files.
         overlay = out / "overlay"
         shutil.rmtree(overlay, ignore_errors=True)
-        for rel, source in template_overlay_files(pw).items():
+        for rel, source in complete_overlay(pw).items():
             (overlay / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, overlay / rel)
         mounts = ["-v", f"{overlay}:/overlay:ro"]
@@ -1219,6 +1249,18 @@ def template_overlay_files(pw: dict) -> dict[str, Path]:
     for name in comps.get("liberation_fonts", {}).get("fonts", {}):
         files[f"{comps['liberation_fonts']['template']}/{name}"] = dirs["liberation_fonts"] / "fonts" / name
     files.update(template_cjk_files(pw))
+    for name, spec in paired_pe(pw).items():
+        files[spec["template"]] = paired_path(name)
+    return files
+
+
+def complete_overlay(pw: dict) -> dict[str, Path]:
+    """Check the selected Wine PE files before staging either kind of template."""
+    files = template_overlay_files(pw)
+    pins = {spec["template"]: (name, spec) for name, spec in paired_pe(pw).items()}
+    for target, path in files.items():
+        if target in pins:
+            check_paired(*pins[target], path)
     return files
 
 
@@ -1322,6 +1364,10 @@ def package_extras(pw: dict) -> tuple[dict[str, Path], list[str]]:
         # 0.2.0-ps5steam.23: Zink is no longer the unmodified pin (its patches ship as files_in_repo, as DXVK's).
         notes.append(f"Mesa WGL/Zink ({zink['repository']} {zink['commit']}, {zink['license']}) with\n"
                      f"zink/0001-{len(zink['patches']):04d}: opengl32.dll and libgallium_wgl.dll of {zink['to']};")
+    if paired_pe(pw):
+        notes += [p["origin"] for p in pw["fork"]["patches"] if p["file"].startswith(("0185-", "0186-"))]
+        notes.append("Wine 1323 builds wintrust.dll for i386 and x86_64. The other pinned modules can be "
+                     "reused unchanged from Wine 1322. See ps5steam-source/deathloop/NOTICE.txt.")
     return extras, notes
 
 
@@ -1508,6 +1554,8 @@ def package_cmd(args) -> int:
         gbe_extract(DOWNLOADS / gbe["release"]["file"], gbe_dir, gbe)
     version = pw["fork"]["runtime_version"] if eboot else pw["fork"]["upstream_runtime_version"]
     wine_modules = wine_ps5_outputs(pw) if eboot and "wine_ps5" in pw else None
+    if wine_modules:
+        wine_modules.update(paired_outputs(pw))
     extras, notes = package_extras(pw) if eboot and "components" in pw else (None, None)
     pin_key = "in_title_eboot_sha256" if in_title else "eboot_sha256"
     if eboot and pw["fork"].get(pin_key) and rm.sha256_file(eboot) != pw["fork"][pin_key]:
@@ -1692,13 +1740,15 @@ def template_overlay_cmd(_args) -> int:
     comps = pw["components"]
     note = {"vkd3d_proton": comps["vkd3d_proton"]["version"], "winegstreamer": "wine_ps5 patched (fork 0006-0008)",
             "dotnet": comps["dotnet"]["source"]}
+    if paired_pe(pw):
+        note["wine_pe"] = {name: data["sha256"] for name, data in paired_pe(pw).items()}
     if "dxvk" in comps:
         note["dxvk"] = comps["dxvk"]["build"]
     if "liberation_fonts" in comps:
         note["liberation_fonts"] = comps["liberation_fonts"]["version"]
     if (cjk := comps.get("cjk_fonts")):
         note["cjk_fonts"] = {"version": cjk["version"], "license": cjk["license"], "sha256": cjk["font"]["sha256"]}
-    doc = overlay_template(source_zip, source, version, out, template_overlay_files(pw), template_registries(pw), note,
+    doc = overlay_template(source_zip, source, version, out, complete_overlay(pw), template_registries(pw), note,
                            template_user_registries(pw), THIN_LAYOUT if "liberation_fonts" in comps else None)
     name = rm.template_zip_name(version)
     digest = rm.sha256_file(out / name)
@@ -2013,7 +2063,7 @@ def sources_text(pw: dict, doc: dict, package_sources: str) -> str:
         if kit.get("heap_source"):
             lines += ["", *deathloop_sources(kit)]
             for item in components["dxvk"]["patches"] + pw["fork"]["patches"]:
-                if item["file"].startswith(("dxvk/", "0181-", "0182-", "0183-", "0184-")):
+                if item["file"].startswith(("dxvk/", "0181-", "0182-", "0183-", "0184-", "0185-", "0186-")):
                     lines.append(f"  {item['file']}  {item['origin']}")
     lines += ["", "The package's own source notes (pw-<version>/SOURCES.txt):", "", package_sources.rstrip(), ""]
     return "\n".join(lines)
@@ -2347,6 +2397,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=title_cmd)
     sub.add_parser("lapy").set_defaults(func=lapy_cmd)
     p = sub.add_parser("wine-ps5")
+    p.add_argument("--wintrust-only", action="store_true", help="build the two PE targets with a separate receipt")
     p.add_argument("--control", action="store_true", help="v0.2.0 alone, compared with the release's modules")
     p.add_argument("--jobs", type=int, default=8)
     p.set_defaults(func=wine_ps5_cmd)

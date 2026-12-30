@@ -12,11 +12,13 @@
 | 0182 / Wine 1321 | Wszystkie gry na PS5 | Pomijanie dokładnej nazwy `.ps5steam` na listach plików |
 | 0183 / Wine 1322 | Top Spin 4 Recomp, zgłoszenie 21 | Fizyczna pamięć dużych sekcji współdzielonych na żądanie w ntdll i wineserver |
 | 0184 | Obie kompilacje tytułu | Strażnik sprawdza użyteczną pamięć i ciągłe przydziały, a przy zmierzonym wyczerpaniu przyspiesza wyjście |
+| 0185 | Obie kompilacje tytułu | Maskowanie indywidualnych identyfikatorów Steam w dzienniku sesji |
+| 0186 / Wine 1323 | x64 i i386 | Ponowna weryfikacja Authenticode z dziewięcioma starszymi certyfikatami przy braku wystawcy lub korzenia |
 | DXVK 0008 | Wspólny 2.6.2-prospero3 x64 i x86 | Pomiary zapytań o pamięć i dwa opcjonalne limity dla DEATHLOOP |
 | VKD3D-Proton 0008 | Tylko DEATHLOOP | Pomijanie zablokowanych prezentacji przed pobraniem obrazu podczas wczytywania i jedna ponowna próba po zwolnieniu bezczynnej pamięci roboczej przy braku pamięci urządzenia |
 | RADV 0026 i heap 0001 | Tylko DEATHLOOP | Wspólna pamięć strumieni poleceń po resecie, pomiar żywych bajtów i zwrot pustych mapowań |
 
-Seria Wine zawiera **322 łatki**. SHA-256 ich połączonej treści w kolejności kompilacji wynosi `f5a16273c8400b2e3070b8a2d2d6eb219ff50e83d14a38695d70a83fc6c1ca97`. Razem trzeba przebudować `ntdll.prx`, `ntdll.prx.elf` i `wineserver.prx`. Serwer eksportuje `pw_wineserver_rex`. Bez nowego bitu funkcji.
+Fork zawiera **185 plików łatek** do 0186 włącznie, a seria Wine liczy **323 łatki**. SHA-256 połączonej treści łatek Wine w kolejności kompilacji wynosi `10b5fcc24e34c80f0379d6d519cd5252b34b54e4fc93d86a71ad1a51cb2264ec`. Obecne sumy .47 obejmują już wspólną kompilację `ntdll.prx`, `ntdll.prx.elf` i `wineserver.prx` z 1321–1322. Serwer eksportuje `pw_wineserver_rex`. Zestaw funkcji się nie zmienił.
 
 ## 2. Działanie i zgodność
 
@@ -108,15 +110,45 @@ Tak jak w .46, przy spadku o 1 GiB w 5 sekund (około 205 MiB/s) pomiary co seku
 
 **Odczyt dziennika.** `PW_WINE64 guard pool` pojawia się przy ostrzeżeniach, zamknięciu i co 30 próbek, począwszy od pierwszej. `usable_mib` to zmierzona wartość lub wartość zastępcza, `largest_mib` to pierwotny odczyt, `ranges` to liczba uwzględnionych zakresów, `wine_kib` i `prx_kib` to niezależne pomiary udziałów. Brak danych oznacza −1. Sterta i aktywne BO są już wliczone. `calls` i `us` mierzą dodatkowy przegląd. `status` wynosi 0 dla pełnego wyniku, 1 dla limitu, 2 dla błędu, 3 dla zmiany lub niespójności, 4 przy braku pomiaru, 5 przy braku obsługi fragmentów i 6 przy wyłączeniu. `urgent` oznacza skróconą procedurę wyjścia. `verdict` wynosi 0 przy zwykłej pracy, 1 przy ostrzeżeniu, 2 przy zamknięciu. Bez identyfikatorów. `PW_DL pool` zachowuje największy blok i szczegóły składników z tą samą częstotliwością. Nakładka i minimum sesji używają wartości przekazanej strażnikowi. Pomiar diagnostyczny powyżej pasma ostrzegania nie wpływa na tę wartość.
 
+### 0185 · Prywatność w dzienniku sesji
+
+Wątek zapisu zastępuje cyfry znakiem `*` we własnym buforze przed rotacją i wysyłką do ps5log, poza obiema blokadami. Rozpoznaje ciągi dokładnie 17 cyfr od `76561197960265728` do `76561202255233023` włącznie. Litery też wyznaczają granicę. Pozostałe liczby zostają bez zmian. Pole konta w `[U:1:n]`, `userdata\<accountid>` lub `userdata/<accountid>` może mieć od jednej do dziesięciu cyfr o wartości do 4294967295. Przy nazwie katalogu wielkość liter ASCII nie ma znaczenia. Dopuszczalne są też podwójne ukośniki odwrotne w śladach Wine. Sam numer konta jest niejednoznaczny i pozostaje widoczny.
+
+Czytniki Wine, stdout i serwera składają wiersze z wielu zapisów i odczytów. Przy wymuszonym podziale po 1023 bajtach każdy czytnik przenosi do 20 bajtów do następnego rekordu. Obsługa procesów potomnych uwzględnia też granicę 511 bajtów i krótszy bufor ostatnich wierszy. Do zapisu trafia tekst po konwersji, w tym z UTF-16 na UTF-8. Filtr nie dekoduje surowego UTF-16 ani dowolnych kodowań. Obejmuje także nagłówek sesji, ucięte rekordy i komunikat końcowy. Niezmieniona obsługa sygnałów wypisuje tylko stałe etykiety i 16 cyfr szesnastkowych na pole. Nie dodano blokad ani alokacji. Skanowanie ma koszt liniowy i zachowuje liczbę bajtów. `pw_online_trace_line` nadal rozpoznaje kategorię wiersza procesu potomnego przed odrzuceniem dowolnego tekstu w trybie prywatnym. Komunikacja procesów, rozpoznawanie restartu i pliki gry pozostają bez zmian. Przed publikacją dziennika sprawdź, czy nie ma w nim innych danych osobowych.
+
+Na hoście arm64 z Clang `-O2` sam filtr zużywał około 1,0 ms czasu procesora na 10 000 sztucznych rekordów po 128 bajtów i 8,6 ms na 10 000 rekordów po 1024 bajty, z jednym identyfikatorem w każdym lub bez niego. Pomiar obejmuje po 320 buforów po 512 KiB w każdym wariancie. Nie obejmuje formatowania, operacji wejścia i wyjścia ani planowania wątków na konsoli.
+
+### 0186 · Authenticode
+
+Metal Gear Solid V sprawdza podpis `steam_api64.dll`. Obie dostarczone łatki zawierają identyczne tablice certyfikatów i kod silnika. Wine 1323 adaptuje łatkę Playden 1051 Leonarda Lobato z `leolobato/prospero-win`, rewizja `ced042091a73341542e4312579b320330566b4b2` (LGPL-2.1-or-later). PC5 0257 / Wine 1121 (GPL-3.0) posłużyła tylko do porównania. Pochodzenie plików DER z programu certyfikatów Microsoftu opisuje `dlls/wintrust/codesign_roots.h`. Testy na hoście porównały wszystkie 8147 bajtów z obiema łatkami.
+
+| Certyfikat | Ważny do UTC | SHA-1 | SHA-256 |
+|---|---|---|---|
+| VeriSign Class 3 G5 | 2036-07-16 | `4eb6d578499b1ccf5f581ead56be3d9b6744a5e5` | `9acfab7e43c8d880d06b262a94deeee4b4659989c3d0caf19baf6405e41ab7df` |
+| VeriSign Universal | 2037-12-01 | `3679ca35668772304d30a5fb873b0fa77bb70d54` | `2399561127a57125de8cefea610ddf2fa078b5c8067f4e828290bfb860e84b3c` |
+| VeriSign Class 3 G3 | 2036-07-16 | `132d0d45534b6997cdb2d5c339e25576609b5cc6` | `eb04cf5eb1f39afa762f2bb120f296cba520c1b97db1589565b81cb9a17b7244` |
+| VeriSign Class 3 | 2028-08-01 | `742c3192e607e424eb4549542be1bbc53e6174e2` | `e7685634efacf69ace939a6b255b7b4fabef42935b50a265acb5cb6027e44e70` |
+| VeriSign Class 3 | 2028-08-02 | `a1db6393916f17e4185509400415c70240b0ae6b` | `a4b6b3996fc2f306b3fd8681bd63413d8c5009cc4fa329c2ccf0e2fa1b140305` |
+| thawte Primary | 2036-07-16 | `91c6d6ee3e8ac86384e548c299295c756c817b81` | `8d722f81a9c113c0791df136a2966db26c950a971db46b4199f4ea54b78bfb9f` |
+| Thawte Timestamping | 2020-12-31 | `be36a4562fb2ee05dbb3d32323adf445084ed656` | `6b6c1e01f590f5afc5fcf85cd0b9396884048659fc2c6d1170d68b045216c3fd` |
+| GeoTrust Primary | 2036-07-16 | `323c118e1bf7b8b65254e2e2100dd6029037f096` | `37d51006c512eaab626421f1ec8c92013fc5f82ae98ee533eb4619b8deb4d06c` |
+| GeoTrust Global | 2022-05-21 | `de28f4a4ffe5b92fa3c503d1a349a7f9962a8212` | `ff856a2d251dcd88d36656f450126798cfabaade40799c722de4d2b5db36a73a` |
+
+Najpierw działa domyślny silnik. Ponowną próbę wywołuje tylko brak korzenia lub wystawcy dla pliku PE przy `WINTRUST_ACTION_GENERIC_VERIFY_V2`, bez własnego silnika i wskazanego zastosowania. Kolekcja tworzona na czas wywołania łączy systemowy Root z magazynem w pamięci przez `hExclusiveRoot`. Wymaga użycia do podpisywania kodu i zachowuje sprawdzanie skrótu obrazu, podpisu i końcowej polityki. Do Root nic nie trafia. Zwykłe certyfikaty, katalogi, crypt32, WinHTTP, Schannel i pakiet TLS zachowują dotychczasowe zasady. Żaden z dziewięciu certyfikatów DER nie występuje w podstawowym pakiecie 121 certyfikatów TLS. Kontrola sprawdza jego SHA-256 osobno w obu archiwach ZIP.
+
+Ta rewizja Wine odczytuje datę kontrasygnaty bez jej uwierzytelnienia i może użyć czasu utworzenia pliku. Nowa próba sprawdza podpisany skrót zawartości. Datę historyczną dopuszcza tylko dla zweryfikowanej kontrasygnaty RSA PKCS #9 powiązanej z podpisem głównym, z zastosowaniem do znakowania czasem i prawidłowym łańcuchem w tej dacie. W pozostałych przypadkach obowiązuje czas bieżący, także przy ograniczeniu do okresu ważności podpisu. Nie ma globalnego wyjątku dla upływu ważności. Thawte Timestamping i GeoTrust Global były ważne w 2015 roku, a w 2026 już wygasły. Testy na hoście korzystają z OpenSSL, podpisanego pliku testowego PE z Wine i symulacji wyników budowy łańcucha. Ponowna próba nie używa daty z tokenu RFC 3161. Nadal brak potwierdzenia pełnej zgodności z politykami Windows, rzeczywistych wywołań WinVerifyTrust po linkowaniu i wyniku dla pliku MGSV.
+
 ## 3. Źródła i kompilacja
 
-0181 adaptuje zmianę Leonarda Lobato z Playden prospero-win b4f240364 (LGPL-2.1-or-later). VKD3D-Proton 0008 niezależnie realizuje pomysł z Playden PS5_Mesa b691dcd3d i ee4ab404 (MIT). RADV 0026 korzysta z map zaadaptowanych w 0023 z e9b8b93. 0183 przenosi PC5 0270 / Wine 1129 z bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b` (GPL-3.0). DXVK 0008 ma licencję Zlib. Zobacz `ps5steam-source/deathloop/NOTICE.txt` i `SOURCES.txt`.
+0185 i adaptacja 1323 mają licencję LGPL-2.1-or-later. 0181 adaptuje zmianę Leonarda Lobato z Playden prospero-win b4f240364 (LGPL-2.1-or-later). VKD3D-Proton 0008 niezależnie realizuje pomysł z Playden PS5_Mesa b691dcd3d i ee4ab404 (MIT). RADV 0026 korzysta z map zaadaptowanych w 0023 z e9b8b93. 0183 przenosi PC5 0270 / Wine 1129 z bornaradusin/PC5 `ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b` (GPL-3.0). DXVK 0008 ma licencję Zlib. Zobacz `ps5steam-source/deathloop/NOTICE.txt` i `SOURCES.txt`.
 
 Czysta kopia repozytorium wymaga eksportu źródeł z kompilacji natywnego RADV. `python3 scripts/radv_build.py build` korzysta z `third_party/radv/UPSTREAM.json` i `docker/radv/build-radv.sh`, aby zarchiwizować rewizję SDK za pomocą Git. Kompilacja offline oczekuje wyeksportowanego pliku lub identycznej kopii pod ścieżką `.toolchain/radv/1ba9874f4786/sources/PS5_PayloadSDK-611893fc25ef3e138f5bc2c90d829d8b58174cd2.tar.gz`. SHA-256 wynosi `3b9dc1eade09e07180c7ae87cf2f5b6480f38fbd15e0196ba0bdc485154adaad`. Sterownik sprawdza też oba pliki źródłowe. Z dlmalloc 2.8.6 Douga Lei (`malloc.c`, MIT-0) i `mspace.c` Mihawka (GPL-3.0-or-later) powstaje wyłącznie zamiennik `mspace.o` w tymczasowej kopii. Wolumin RADV runtime z `python3 scripts/runtime_build.py radv` zachowuje SDK 95c08f2, jego mapowania i funkcje pośredniczące. Obie kompilacje dostarczają różnych składników.
 
-**0184 na gotowym kandydacie .47.** Po przeglądzie Klaudiusz może uruchomić `bash .local/runtime47-rc/build.sh title`. Skrypt sprawdza lokalne dane wejściowe, wykonuje `python3 scripts/runtime47.py record --title-only`, buduje kolejno `title` i `title --in-title`, pakuje oba warianty, przypina i weryfikuje. Dla przypiętych plików akceptuje dokładny wykaz źródeł Wine do 0183 lub pełny wykaz do 0184. Sprawdza wszystkie dostarczane moduły, DXVK, prywatną parę i dotychczasowy szablon. Zachowaj oryginalny wykaz. Nie trzeba zmieniać serii Wine ani przebudowywać Wine, PRX, sterowników, rdzenia, DXVK, GBE czy szablonu. Kompilacje tytułu tworzą też niezmieniony program ładujący procesy potomne. Trzeba przebudować zarówno `eboot.bin`, jak i `pw.bin`. Stare lokalne przypięcia aplikacji do .47 pozostają nieaktualne do oddzielnego kroku z części 4. Poniższa pełna kompilacja służy do rozpoczęcia od zera.
+**Kompilacja przyrostowa od 0184.** Uruchom `bash .local/runtime47-rc/build.sh wintrust`. To samo polecenie wznawia pracę. Skrypt sprawdza stare dane przez `python3 scripts/runtime47.py record --base-only`. Dokładny zapis pochodzenia 0183 lub 0184 dla Wine 1322 jest ważny tylko dla 160 niezmienionych modułów ze znanymi sumami. Nowe cele `wine-ps5 --wintrust-only` mają osobny zapis 0186 w `patched/wintrust`. Pełna kompilacja ma jeden aktualny zapis. Skrypt sprawdza SHA-256 gotowych kroków i kolejno przebudowuje oba warianty tytułu. Powstaje też niezmieniony program ładujący procesy potomne. DXVK, prywatna para, GBE i bazowy szablon pozostają z poprzedniej kompilacji.
 
-**Zmiany samego sterownika po 0184.** Zachowaj `USE_SPIN_LOCKS=1`, `MMAP_CLEARS=1` i `MLOCK_T dl_lock` w heap 0001. Wersja z pthread wywołała przy starcie `pthread_mutexattr_init` pod adresem NULL. Host sprawdza osiem niezdefiniowanych symboli przebudowanego obiektu PS5, w tym `sched_yield`. Natywne archiwum 611893f różni się od SDK runtime. `build47.sh` porównuje bezpośrednio z obiektem tego SDK. Gdy dostępne są natywny eksport Mesy i PyYAML, host kompiluje też na PS5 pliki obsługi strumieni, BO i platformy przed i po 0026 oraz porównuje importy po częściowym linkowaniu. Istniejący końcowy krok `tests.test_runtime47_release.Inputs` sprawdza, czy po linkowaniu prywatny PRX zawiera nowe niezdefiniowane symbole dynamiczne lub nowych dostawców względem przypiętego standardowego `libvulkan.prx`. Potrzebne są oba testy, bo brakujący cel wywołania może nie trafić do końcowej tabeli importów.
+Jedyne zmiany Wine względem 0184 to `x86_64-windows/wintrust.dll` i `i386-windows/wintrust.dll`. Blokada łączy każdą ścieżkę runtime z kopią w szablonie w `build.template.wine_pe_0.2.0-ps5pcgl.47`. Przebuduj nakładkę, aby te same biblioteki trafiły odpowiednio do `drive_c/windows/system32` i `drive_c/windows/syswow64`. Bez wineboot. Trzeba ponownie spakować oba warianty. Kontrola sprawdza też 18 niewysyłanych wyników kompilacji, a przed zatwierdzeniem sum porównuje z 0184 wszystkie 1633 ścieżki Wine w obu archiwach i 1934 pliki szablonu. Zachowaj lokalny `.local/runtime47-rc/0184-files.json` do szczegółowej diagnostyki. Przed próbą użyj świeżego prefiksu lub odśwież poprzednią bazę .47 i prefiks. Sam numer wersji nie rozróżnia obu kandydatów.
+
+**Zmiany samego sterownika po 0186.** Zachowaj `USE_SPIN_LOCKS=1`, `MMAP_CLEARS=1` i `MLOCK_T dl_lock` w heap 0001. Wersja z pthread wywołała przy starcie `pthread_mutexattr_init` pod adresem NULL. Host sprawdza osiem niezdefiniowanych symboli przebudowanego obiektu PS5, w tym `sched_yield`. Natywne archiwum 611893f różni się od SDK runtime. `build47.sh` porównuje bezpośrednio z obiektem tego SDK. Gdy dostępne są natywny eksport Mesy i PyYAML, host kompiluje też na PS5 pliki obsługi strumieni, BO i platformy przed i po 0026 oraz porównuje importy po częściowym linkowaniu. Istniejący końcowy krok `tests.test_runtime47_release.Inputs` sprawdza, czy po linkowaniu prywatny PRX zawiera nowe niezdefiniowane symbole dynamiczne lub nowych dostawców względem przypiętego standardowego `libvulkan.prx`. Potrzebne są oba testy, bo brakujący cel wywołania może nie trafić do końcowej tabeli importów.
 
 Poniższa kolejność zakłada gotowe obrazy, woluminy, pobrane pliki, drzewa źródeł PE i bazowy szablon. `prepare` uruchamia zwykły bump na tymczasowej kopii blokady .46 lub sprawdza już przygotowanego kandydata. `record` przed zapisaniem sum sprawdza pochodzenie Wine, każdy dołączony moduł, obie architektury DXVK i prywatną parę.
 
@@ -135,7 +167,8 @@ python3 scripts/runtime_build.py components
 python3 scripts/runtime_build.py template-overlay
 python3 scripts/runtime_build.py package
 python3 scripts/runtime_build.py package --in-title
-python3 scripts/runtime_build.py pin --derivation 'Base .1 with .47 overlay including DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template' --changed '0181-0184, Wine 1321-1322, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001'
+python3 scripts/runtime47.py audit
+python3 scripts/runtime_build.py pin --derivation 'Base .1 with .47 overlay including wintrust.dll x64/i386 and DXVK 2.6.2-prospero3 0001-0008 on x64/x86, private pair outside template' --changed '0181-0186, Wine 1321-1323, DXVK 0008, DEATHLOOP vkd3d 0008, RADV 0026 and heap 0001'
 python3 scripts/runtime_build.py verify
 .toolchain/contract-python/bin/python -m unittest discover -s tests -p 'test_runtime47*.py'
 ```
@@ -148,6 +181,8 @@ Jeżeli sterownik zmieni się przed pierwszą pełną kompilacją, najpierw odś
 
 `VERSION` zawiera `1.5.2`, a `packaging/sce_sys/param.json` ma `contentVersion` `01.005.002`. Po akceptacji `bash .local/runtime47-rc/build.sh local-pins` uruchamia lokalnie `python3 scripts/runtime_build.py publish --sync-private-version`. Zapisuje `dist/release/runtime-0.2.0-ps5pcgl.47/`, generuje `src/runtime_pin_data.h` i ustawia `PS5PCGL_PRIVATE_RUNTIME_VERSION` w `src/runtime_prospero.h`. Po przebudowaniu i spakowaniu obu wariantów tytułu trzeba odświeżyć lokalne nagłówki .47 z poprzedniego kandydata. Dopiero wtedy zbuduj aplikację. Zawiera ona `pw.bin`. Wpisz wyniki ostatniego przebiegu do tabeli, a identyfikator kompilacji i wynik sprawdzenia powtarzalności podaj osobno.
 
+Kreski oznaczają wyniki oczekujące na przebudowę lub przekazanie do aplikacji. Wiersz `pw_child.elf` podaje wymaganą sumę z .46 i poprzedniego kandydata .47. Oba warianty tytułu muszą ją odtworzyć. Dwa prywatne pliki graficzne sprawdzono już z zapisami pochodzenia .47.
+
 | Plik | Bajty | SHA-256 |
 |---|---:|---|
 | `ps5pcgl-runtime-0.2.0-ps5pcgl.47.zip` (wydanie) | — | — |
@@ -159,10 +194,15 @@ Jeżeli sterownik zmieni się przed pierwszą pełną kompilacją, najpierw odś
 | `package.json` (samodzielny) | — | — |
 | `package.json` (w tytule) | — | — |
 | `UPSTREAM-0.2.0-ps5pcgl.47.json` | — | — |
-| `d3d12core.dll` | — | — |
-| `libvulkan-deathloop.prx` | — | — |
+| `x86_64-windows/wintrust.dll` | — | — |
+| `i386-windows/wintrust.dll` | — | — |
+| `pw_child.elf` | 223528 | `ef32bd3a066437d4ca7b2fe0ae89403bcb6237e0a06c5ccb1901b70c27a42ebd` |
+| `d3d12core.dll` | 5730304 | `b4db603bdb4b05fdb9e2249c20cded40e34e50dc0a357753713cf8b997aa5953` |
+| `libvulkan-deathloop.prx` | 24752812 | `f457b7659d91d0b0a904252c9161ff7cb622852aedf9933f2476423c8488f0b6` |
 
 ## 5. Odbiór i powrót do .46
+
+**0185 i 1323 na konsoli, próba do wykonania.** Użyj sztucznych identyfikatorów z obu końców przedziału i liczby tuż poza nim. Podziel zapisy w Wine, stdout i stderr. Lokalnie sprawdź nagłówek, poprzedni plik po rotacji, proces potomny, tekst po konwersji, wyjście i kody kategorii Steam Online. Porównaj czasy klatek i straty przy 10 000 wierszy/s. Sprawdź, czy gra otrzymuje niezmienione dane. Z nowym szablonem uruchom MGSV z oryginalną podpisaną biblioteką. Wykonaj próby podpisów dla x64 i i386 z zaufaną próbką historyczną, obcym niezaufanym plikiem i zmodyfikowaną kopią testową. Ostatnie dwie próby muszą się nie powieść. Sprawdź, czy domyślny silnik nadal odrzuca łańcuch TLS oparty wyłącznie na jednym z dodanych korzeni.
 
 **Krótka próba 0184 dla Klaudiusza.** Na zgodnej, przebudowanej aplikacji wczytaj ten sam zapis Tavern, graj dłużej niż dawne dziesięć sekund do zamknięcia i porównaj dziennik przed wczytaniem i po nim. Porównaj z jednym ponownym uruchomieniem z `PW_GUARD_PIECES=0`. Powtórz zmiany poziomu w DEATHLOOP i wczytanie w jednej grze Remedy. Porównaj pierwszą zmianę mapy BeamNG z dawnym strażnikiem. Zapisz U, L, liczbę zakresów, stan, udziały składników, czas pomiaru, przerwy między klatkami i powrót do aplikacji. Przerwij przy ostrzeżeniu o rzeczywistym braku pamięci, wielokrotnym przekroczeniu budżetu lub zastoju. Wymuszone wyczerpanie pozostaw testom na hoście.
 

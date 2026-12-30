@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: sysophelper <sysophelper@gmail.com>
+Date: Wed, 30 Dec 2026 03:00:00 +0100
+Subject: [PATCH] title: mask individual Steam IDs in session diagnostics
+
+Filter complete batches in the writer, plus the identity repeated on
+rotation. Keep incomplete tokens across forced output breaks. Leave
+the signal handler (fixed labels and 16 hex digits), restart detection,
+private trace policy, game files and process channels alone.
+LGPL-2.1-or-later as prospero-win.
+---
+diff --git a/native/pw_steam_log.h b/native/pw_steam_log.h
+new file mode 100644
+index 000000000000..168e0f89a2ea
+--- /dev/null
++++ b/native/pw_steam_log.h
+@@ -0,0 +1,87 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++#ifndef PW_STEAM_LOG_H
++#define PW_STEAM_LOG_H
++#include <stddef.h>
++#include <string.h>
++
++/* Byte spans in log storage only. Never use locale, parse a number or
++ * expand a record. In particular a one-digit account can take one '*'. */
++static inline int steam_digit(char c) { return c >= '0' && c <= '9'; }
++static inline int steam_separator(char c) { return c == '/' || c == '\\'; }
++static inline int steam_delimiter(char c)
++{
++    return steam_separator(c) || c == '"' || c == '\'' || c == '=' || c == ':' ||
++           c == '(' || c == ')' || c == ',' || c == ';' || (unsigned char)c <= ' ';
++}
++static inline int steam_userdata(const char *s, size_t n)
++{
++    for (size_t i = 0; i < n; i++)
++        if ((s[i] | 32) != "userdata"[i]) return 0;
++    return 1;
++}
++
++/* Return the account position, or zero. Allow the doubled backslash of
++ * Wine debug strings. Require an actual path component on both sides. */
++static inline size_t steam_path(const char *s, size_t n, size_t i)
++{
++    if (n - i < 9 || (i && !steam_delimiter(s[i - 1])) ||
++        !steam_userdata(s + i, 8) || !steam_separator(s[i + 8])) return 0;
++    i += 9;
++    if (i < n && s[i] == '\\' && s[i - 1] == '\\') i++;
++    return i;
++}
++
++static inline void steam_mask(char *s, size_t n)
++{
++    for (size_t i = 0; i < n; ) {
++        int user = s[i] == '[' && n - i >= 5 && !memcmp(s + i, "[U:1:", 5);
++        size_t a = user ? i + 5 : (s[i] == 'u' || s[i] == 'U') ? steam_path(s, n, i) : 0;
++        if (a) {
++            size_t end = a;
++            while (end < n && end - a < 10 && steam_digit(s[end])) end++;
++            if (end > a && (end - a < 10 || memcmp(s + a, "4294967295", 10) <= 0) &&
++                (user ? end < n && s[end] == ']' : end == n || steam_delimiter(s[end]))) {
++                memset(s + a, '*', end - a);
++                i = end;
++                continue;
++            }
++        }
++        if (!steam_digit(s[i])) { i++; continue; }
++        size_t start = i++;
++        while (i < n && steam_digit(s[i])) i++;
++        if (i - start == 17 && !memcmp(s + start, "76561", 5) &&
++            memcmp(s + start, "76561197960265728", 17) >= 0 &&
++            memcmp(s + start, "76561202255233023", 17) <= 0)
++            memset(s + start, '*', 17);
++    }
++}
++
++/* Normal reads and writes already accumulate to newline. At a forced
++ * 1023-byte break, carry an unfinished token to the next log record.
++ * At most userdata + two slashes + ten digits. Per reader, after the
++ * argument filter, without changing the chunk seen by restart or CEF. */
++typedef struct { char text[21]; } PwSteamTail;
++
++static inline size_t steam_cut(const char *s, size_t n)
++{
++    for (size_t i = n > 20 ? n - 20 : 0; i < n; i++) {
++        size_t left = n - i;
++        if (s[i] == '[' && left < 16 && !memcmp(s + i, "[U:1:", left < 5 ? left : 5)) {
++            size_t j = i + 5;
++            while (j < n && steam_digit(s[j])) j++;
++            if (j >= n) return i;
++        }
++        if ((s[i] == 'u' || s[i] == 'U') && (!i || steam_delimiter(s[i - 1]))) {
++            if (left <= 8 && steam_userdata(s + i, left)) return i;
++            size_t a = steam_path(s, n, i);
++            if (a && n - a <= 10) {
++                while (a < n && steam_digit(s[a])) a++;
++                if (a == n) return i;
++            }
++        }
++    }
++    size_t i = n;
++    while (i && n - i < 18 && steam_digit(s[i - 1])) i--;
++    return i;
++}
++#endif
+diff --git a/native/pw_diagnostics.c b/native/pw_diagnostics.c
+index 389b76b433b2..3ca06dec64ed 100644
+--- a/native/pw_diagnostics.c
++++ b/native/pw_diagnostics.c
+@@ -1,6 +1,7 @@
+ /* SPDX-License-Identifier: LGPL-2.1-or-later */
+ #define _POSIX_C_SOURCE 200809L
+ #include "pw_diagnostics.h"
++#include "pw_steam_log.h"
+ #include "ps5log/ps5log.h"
+ #include <errno.h>
+ #include <fcntl.h>
+@@ -155,6 +156,9 @@
+     }
+     writing = 1;
+     pthread_mutex_unlock(&lock);
++    /* Whole records in the writer's private batch, outside both locks.
++     * Filter before rotation and ps5log forwarding, including drop records. */
++    steam_mask(draining, length);
+     save(draining, length);
+     send_records(draining, length);
+     pthread_mutex_lock(&lock);
+@@ -266,9 +270,12 @@
+     fd = open(current, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+     if (fd < 0) { disk_error = errno; goto out; }
+     /* Identity repeats on rotation so a retained tail can be identified. */
+-    snprintf(identity, sizeof(identity), "PW_REPORT/1 build=%s profile=%s cycle=%u pid=%ld time=%lld\n",
++    char header[sizeof(identity) + sizeof(PwSteamTail)];
++    snprintf(header, sizeof(header), "PW_REPORT/1 build=%s profile=%s cycle=%u pid=%ld time=%lld\n",
+              build ? build : "unknown", profile ? profile : "launcher", cycle,
+              (long)getpid(), (long long)time(NULL));
++    steam_mask(header, strlen(header));
++    snprintf(identity, sizeof(identity), "%s", header);
+     bytes = strlen(identity);
+     if (put_all(fd, identity, bytes) != 0) { disk_error = errno; close(fd); fd = -1; goto out; }
+     counter = open(index, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+@@ -327,14 +334,17 @@
+     /* The same capacity as ps5log's own records; a longer message is cut and
+      * says so, in the saved file and on the network alike. */
+     static const char marker[] = " [truncated]";
+-    char message[PS5LOG_MAX_LINE];
++    /* Inspect through the end of a token straddling the cut. */
++    char message[PS5LOG_MAX_LINE + sizeof(PwSteamTail)];
+     va_list arguments;
+     va_start(arguments, format);
+     int length = vsnprintf(message, sizeof(message), format, arguments);
+     va_end(arguments);
+     if (length < 0) message[0] = 0;
+-    else if ((size_t)length >= sizeof(message))
+-        memcpy(message + sizeof(message) - sizeof(marker), marker, sizeof(marker));
++    else if (length >= PS5LOG_MAX_LINE) {
++        steam_mask(message, sizeof(message) - 1 < (size_t)length ? sizeof(message) - 1 : (size_t)length);
++        memcpy(message + PS5LOG_MAX_LINE - sizeof(marker), marker, sizeof(marker));
++    }
+     pthread_mutex_lock(&lock);
+     size_t size = format_record(pending + used, PW_DIAGNOSTICS_PENDING - used, message);
+     if (used + size < PW_DIAGNOSTICS_PENDING) {
+@@ -366,8 +376,12 @@
+     wait_for_writer();
+     if (fd >= 0) { (void)fsync(fd); close(fd); fd = -1; }
+     pthread_mutex_unlock(&lock);
++    /* ps5log's BYE bypasses send_records. Its entire line fits in 192 bytes. */
++    char bye[192 + sizeof(PwSteamTail)];
++    snprintf(bye, sizeof(bye), "%s", reason ? reason : "closed");
++    steam_mask(bye, strlen(bye));
+     pthread_mutex_lock(&net_lock);
+-    ps5log_close(reason);
++    ps5log_close(bye);
+     pthread_mutex_unlock(&net_lock);
+ }
+ 
+diff --git a/native/wine64_main.c b/native/wine64_main.c
+index ee2ec7cfe1a1..f4af98aa5f8e 100644
+--- a/native/wine64_main.c
++++ b/native/wine64_main.c
+@@ -44,6 +44,7 @@
+ #include "pw_children_helper.h"
+ #include "pw_online.h"
+ #include "pw_log_redact.h"
++#include "pw_steam_log.h"
+ #include "pw_audio_ps5.h"
+ #include "pw_audio_queue.h"
+ #include "pw_pad_ps5.h"
+@@ -485,6 +486,14 @@
+     if (census->fds > fds_peak) fds_peak = census->fds;
+ }
+ 
++static void log_fragment(PwSteamTail *tail, const char *tag, const char *line, int more)
++{
++    size_t length = strlen(line);
++    size_t cut = more ? steam_cut(line, length) : length;
++    PS5LOG_LOG("%s %s%.*s", tag, tail->text, (int)cut, line);
++    memcpy(tail->text, line + cut, length - cut + 1);
++}
++
+ static void wine_output_sink(const char *str, size_t len)
+ {
+     sink_calls++;
+@@ -497,7 +506,8 @@
+ #if PW_IN_TITLE
+             if (restart_host) pw_restart_note(&self_restart, sink_line);
+ #endif
+-            PS5LOG_LOG("WINE %s", sink_line);
++            static PwSteamTail tail; /* protected by sink_lock */
++            log_fragment(&tail, "WINE", sink_line, str[i] != '\n');
+             if (strstr(sink_line, "Too many open files") && emfile_lines++ < PW_WINE64_EMFILE_CENSUS_MAX) {
+                 PwFileCensus census;
+                 file_census_note(&census);
+@@ -909,6 +919,7 @@
+ static void *forward_fd(void *arg)
+ {
+     const PwFdForward *forward = arg;
++    PwSteamTail tail = {{0}};
+     int continuation = 0;
+     char buffer[1024];
+     size_t used = 0;
+@@ -931,7 +942,7 @@
+             }
+             else {
+                 (void)pw_log_redact(buffer, line + 1);   /* runtime .31: a program printing its command line */
+-                PS5LOG_LOG("%s %s", forward->tag, buffer);
++                log_fragment(&tail, forward->tag, buffer, !newline);
+             }
+             line += newline ? 1u : 0u;
+             memmove(buffer, buffer + line, used - line);
+diff --git a/native/pw_children_run.c b/native/pw_children_run.c
+index 92a0831a2cc6..4149b658e945 100644
+--- a/native/pw_children_run.c
++++ b/native/pw_children_run.c
+@@ -12,6 +12,7 @@
+ #include "pw_cef_budget.h"
+ #include "pw_children_io.h"
+ #include "pw_log_redact.h"
++#include "pw_steam_log.h"
+ #include "../wine/ps5/children/pw_children_log.h"
+ 
+ #include <errno.h>
+@@ -192,7 +193,11 @@
+         child->ring_lost++;
+         return;
+     }
+-    snprintf(child->ring[child->ring_writes % PW_CHILDREN_LOG_TAIL], PW_CHILDREN_RUN_RING_LINE, "%s", line);
++    /* The tail ring has a shorter record limit than live output. */
++    char copy[PW_CHILDREN_LINE];
++    snprintf(copy, sizeof(copy), "%s", line);
++    steam_mask(copy, strlen(copy));
++    snprintf(child->ring[child->ring_writes % PW_CHILDREN_LOG_TAIL], PW_CHILDREN_RUN_RING_LINE, "%s", copy);
+     child->ring_writes++;
+ }
+ 
+@@ -279,6 +284,35 @@
+         child->names_failed);
+ }
+ 
++/* Reuse the wire decoder unchanged. Only the title's text reader
++ * needs to keep a possible ID together across its 511-byte limit. */
++static void feed_output(Child *child, const char *data, size_t n)
++{
++    struct pw_children_lines *out = &child->out;
++    while (n) {
++        size_t room = sizeof(out->line) - 1 - out->used;
++        if (!room && *data != '\n' && !child->cef_role) {
++            /* Apply the argument filter before moving a suffix. Otherwise
++             * part of a secret could escape onto a fresh line. */
++            out->line[out->used] = 0;
++            (void)pw_log_redact(out->line, sizeof(out->line));
++            size_t len = strlen(out->line);
++            size_t cut = steam_cut(out->line, len);
++            char saved = out->line[cut];
++            out->line[cut] = 0;
++            if (cut) emit_line(child, out->line);
++            out->line[cut] = saved;
++            out->used = len - cut;
++            memmove(out->line, out->line + cut, out->used);
++            continue;
++        }
++        size_t count = !room ? 1 : n < room ? n : room;
++        pw_children_lines_feed(out, data, count, emit_line, child);
++        n -= count;
++        data += count;
++    }
++}
++
+ static void *read_output(void *arg)
+ {
+     Child *child = arg;
+@@ -288,7 +322,7 @@
+         long n = ops.stream_recv(ops.ctx, child->stream, buffer, sizeof(buffer));
+         if (n < 0 && errno == EINTR) continue;
+         if (n <= 0) break;
+-        pw_children_lines_feed(&child->out, buffer, (size_t)n, emit_line, child);
++        feed_output(child, buffer, (size_t)n);
+         pthread_mutex_lock(&lock);
+         child->received += (uint64_t)n;
+         pthread_mutex_unlock(&lock);

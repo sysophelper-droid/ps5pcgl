@@ -106,35 +106,41 @@ class Inputs(unittest.TestCase):
         self.assertEqual(LOCK['build']['template']['previous_zip_sha256'][OLD],
                          '3460d9548ad0c4c5a6c4e0ea6a4594c3d8937c4f1d97bd9722624e93538fa22f')
         series = w['wine_series']['previous'].get(V, w['wine_series'])
-        self.assertEqual((series['patches'], series['sha256']), (322, rc.SERIES))
+        self.assertEqual((series['patches'], series['sha256']), (323, rc.SERIES))
         self.assertEqual(w['wine_series']['previous'][OLD]['patches'], 320)
         self.assertEqual(set(w['previous_modules_sha256'][OLD]), set(rc.MODULES))
         self.assertEqual(b.verify_tree(need_downloads=False), [])
-        new = [p for p in fork['patches'] if '0181' <= p['file'][:4] <= '0184']
-        self.assertEqual([p['file'][:4] for p in new], ['0181', '0182', '0183', '0184'])
-        self.assertEqual([p['capabilities'] for p in new], [[], [], [], []])
-        self.assertEqual(new[-1]['file'], rc.GUARD)
+        new = [p for p in fork['patches'] if '0181' <= p['file'][:4] <= '0186']
+        self.assertEqual([p['file'][:4] for p in new], ['0181', '0182', '0183', '0184', '0185', '0186'])
+        self.assertEqual([p['capabilities'] for p in new], [[]] * 6)
+        self.assertEqual([x['file'] for x in new[-3:]], [rc.GUARD, rc.MASK, rc.TRUST])
         paths = {line.split()[-1] for line in (b.PATCH_DIR / rc.GUARD).read_text().splitlines()
                  if line.startswith('diff --git ')}
         self.assertEqual(paths, {'b/native/wine64_main.c', 'b/native/pw_guard_direct.h',
                                  'b/src/pw_memory_guard.c', 'b/src/pw_memory_guard.h'})
         self.assertIn('Playden', new[0]['origin'])
         self.assertIn('ad763b5612b4dbfc9c1c416f8d928b15b3dfa40b', new[2]['origin'])
-        for item, author in zip(new, (rr.OWN_AUTHOR, rr.OWN_AUTHOR, 'PC5 <pc5@invalid>', rr.OWN_AUTHOR)):
+        for item, author in zip(new, (rr.OWN_AUTHOR, rr.OWN_AUTHOR, 'PC5 <pc5@invalid>', rr.OWN_AUTHOR,
+                                      rr.OWN_AUTHOR, 'prospero-win <prospero-win@invalid>')):
             self.assertEqual(rr.patch_header(b.PATCH_DIR / item['file'])[0], author)
         if fork['runtime_version'] == V:
             rc.check_inputs(LOCK)
             self.assertEqual(rc.digest(release46()), rc.OLD_LOCK)
-            pending = {name for name, value in w['modules_sha256'].items() if not value}
-            if pending:
-                self.assertEqual(pending, set(rc.MODULES))
-                self.assertFalse(fork['eboot_sha256'])
-                self.assertTrue(all(w['modules_size'][k] == 0 for k in pending))
-            else:
-                for name in rc.MODULES:
-                    self.assertRegex(w['modules_sha256'][name], rr.HEX64)
-                    self.assertNotEqual(w['modules_sha256'][name], w['previous_modules_sha256'][OLD][name])
-                    self.assertGreater(w['modules_size'][name], 0)
+            self.assertEqual(len(w['ship']), 160)
+            self.assertTrue(all(w['modules_sha256'].values()))
+            for name, pair in zip(rc.MODULES, rc.PRX47):
+                self.assertEqual((w['modules_sha256'][name], w['modules_size'][name]), pair)
+                self.assertNotEqual(pair[0], w['previous_modules_sha256'][OLD][name])
+            self.assertEqual(b.paired_pe(LOCK).keys(), rc.WINTRUST.keys())
+            for name, spec in b.paired_pe(LOCK).items():
+                if not spec['sha256']:
+                    self.assertFalse(spec['size'])
+                    self.assertFalse(fork['eboot_sha256'])
+                    self.assertFalse(LOCK['build']['template']['zip_sha256'])
+                else:
+                    self.assertRegex(spec['sha256'], rr.HEX64)
+                    self.assertNotEqual(spec['sha256'], spec['previous_sha256'])
+                    self.assertGreater(spec['size'], 0)
 
     def test_component_sources(self):
         kit, dx = component('deathloop'), component('dxvk')
@@ -164,7 +170,7 @@ class Inputs(unittest.TestCase):
         self.assertIn(LOCK['components']['vkd3d_proton']['commit'], core)
         sources = b.sources_text(LOCK, {'version': V}, '')
         for word in ('Playden', 'PC5', 'GPL-3.0', 'MIT-0', 'dlmalloc', rc.SDK['sha256'], rc.SDK['revision'],
-                     rc.VKD3D, rc.RADV, rc.HEAP, rc.DXVK, rc.GUARD, 'Zlib'):
+                     rc.VKD3D, rc.RADV, rc.HEAP, rc.DXVK, rc.GUARD, rc.MASK, rc.TRUST, 'ced042091a', 'Zlib'):
             self.assertIn(word, sources)
 
     def test_app_handoff(self):
@@ -190,8 +196,8 @@ class Inputs(unittest.TestCase):
     def test_documentation(self):
         for lang in ('docs', 'docs/en'):
             text = (ROOT / lang / 'RUNTIME_47.md').read_text()
-            for word in (V, '1.5.2', '0181', '0182', '0183', '0184', '1321', '1322', '322', rc.SERIES, '0026',
-                         'PW_GUARD_PIECES=0', 'usable_mib', 'largest_mib', 'build.sh title', 'record --title-only',
+            for word in (V, '1.5.2', '0181', '0182', '0183', '0184', '0185', '0186', '1321', '1322', '1323', '323', rc.SERIES, '0026',
+                         'PW_GUARD_PIECES=0', 'usable_mib', 'largest_mib', 'build.sh wintrust', 'record --base-only',
                          'PW_TS4_DMEM=0', 'PW_SHOW_PS5STEAM=1', 'PW_DEATHLOOP_HEAP=0', 'RUNTIME_46.md',
                          'PW_DEATHLOOP_CS=0', 'PW_DL cs', 'vkTrimCommandPool', 'USE_SPIN_LOCKS=1', 'MMAP_CLEARS=1',
                          'runtime47.py prepare', 'runtime47.py record', 'SHA-256', 'pw.bin', 'MIT-0'):
@@ -234,14 +240,21 @@ class Transition(unittest.TestCase):
             path = b.built_module(self.folder, name)
             data = name.encode() + b'PW_SHOW_PS5STEAM PW_TS4_DMEM pw_wineserver_rex'
             sha = write(path, data)
-            if name not in rc.MODULES:
-                self.wine['modules_sha256'][name] = sha
-                self.wine['modules_size'][name] = len(data)
+            self.wine['modules_sha256'][name] = sha
+            self.wine['modules_size'][name] = len(data)
             rows.append(f'{sha}  {path.relative_to(self.folder)}')
+        extra = {}
+        for rel in rc.UNSHIPPED:
+            extra[rel] = write(self.folder / rel, rel.encode())
+            rows.append(f'{extra[rel]}  {rel}')
+        self.enterContext(patch.object(rc, 'UNSHIPPED', extra))
+        for name in rc.WINTRUST:
+            path = b.built_module(self.folder, name)
+            machine = b'\x4c\x01' if name.startswith('i386') else b'\x64\x86'
+            data = b'MZ' + bytes(58) + b'@\0\0\0PE\0\0' + machine + b''.join(rc.root_certificates())
+            rows.append(f'{write(path, data)}  {path.relative_to(self.folder)}')
         (self.folder / 'SHA256SUMS').write_text('\n'.join(rows))
-        (self.folder / 'checks.txt').write_text(f'variant: patched\nseries: 322 patches, sha256 {rc.SERIES}\n')
-        (self.folder / 'PROVENANCE.txt').write_text(''.join(f"  {p['file']} {p['sha256']}\n" for p in
-                                                          self.wine['upstream_patches'] + self.doc['fork']['patches']))
+        self.receipt(self.folder)
         dx = self.base / self.dx['from']
         entries = {}
         for name in self.dx['dlls']:
@@ -302,44 +315,66 @@ class Transition(unittest.TestCase):
         self.assertEqual(self.doc['fork'], original['fork'])
         self.assertEqual(self.doc['build'], original['build'])
 
-    def test_title_only_reuses_exact_0183_wine(self):
+    def receipt(self, folder, count=323, omit=0, variant='patched'):
+        src = self.doc['build']['wine']
+        sha = rc.SERIES if count == 323 else rc.BASE_SERIES
+        patches = self.wine['upstream_patches'] + self.doc['fork']['patches']
+        rows = [f"  {p['file']} {p['sha256']}\n" for p in patches[:len(patches)-omit]]
+        (folder / 'checks.txt').write_text(f'variant: {variant}\nseries: {count} patches, sha256 {sha}\n')
+        rows.append(f"wine: {src['repository']} {src['revision']}, {count} patches (series sha256 {sha})\n")
+        (folder / 'PROVENANCE.txt').write_text(''.join(rows))
+
+    def test_split_build_reuses_only_base_modules(self):
         self.fixture()
-        receipt = self.folder / 'PROVENANCE.txt'
-        full = receipt.read_text()
-        lines = full.splitlines(keepends=True)
-        self.assertIn(rc.GUARD, lines[-1])
-        receipt.write_text(''.join(lines[:-1]))
-        with self.assertRaisesRegex(ValueError, 'provenance'):
-            rc.record(self.doc, self.folder, self.base)
-        with self.assertRaisesRegex(ValueError, 'full'):
-            rc.record(self.doc, self.folder, self.base, title_only=True)
-        receipt.write_text(full)
         rc.record(self.doc, self.folder, self.base)
         template = self.base / 'template-build' / b.rm.template_zip_name(V)
         template.parent.mkdir()
-        template.write_bytes(b'unchanged template')
+        template.write_bytes(b'new template')
         self.doc['build']['template']['zip_sha256'] = rr.sha256_file(template)
         self.doc['fork']['child_loader_sha256'] = 'a' * 64
         previous = copy.deepcopy(self.doc)
+        self.receipt(self.folder, 322, 3)
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            rc.record(self.doc, self.folder, self.base)
+        extra = self.folder / 'wintrust'
+        extra.mkdir()
+        sums = self.folder / 'SHA256SUMS'
+        lines = sums.read_text().splitlines(keepends=True)
+        sums.write_text(''.join(lines[:-2]))
+        (extra / 'SHA256SUMS').write_text(''.join(lines[-2:]))
+        for name in rc.WINTRUST:
+            dst = b.built_module(extra, name)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            b.built_module(self.folder, name).rename(dst)
+        self.receipt(extra, variant='wintrust')
         with patch.object(b, 'OUT', self.base):
             def reuse():
                 return rc.record(self.doc, self.folder, self.base, title_only=True)
 
-            for bad in (lines[:-2], lines[1:], lines[:-2] + lines[-1:], lines[:-1] + ['  other.patch bad\n']):
-                receipt.write_text(''.join(bad))
-                with self.assertRaisesRegex(ValueError, 'provenance'):
+            for omit in (2, 3):
+                self.receipt(self.folder, 322, omit)
+                old = (self.folder / 'PROVENANCE.txt').read_bytes()
+                self.assertEqual(reuse(), previous)
+                self.assertEqual((self.folder / 'PROVENANCE.txt').read_bytes(), old)
+            for count, omit in [(322, 4), (322, 1), (323, 3), (322, 0)]:
+                self.receipt(self.folder, count, omit)
+                with self.assertRaisesRegex(ValueError, 'provenance|series'):
                     reuse()
-            receipt.write_text(''.join(lines[:-1]))
-            self.assertEqual(reuse(), previous)
-            self.assertEqual(rc.record(self.doc, self.folder, self.base), previous)
-            self.assertEqual(receipt.read_text(), ''.join(lines[:-1]))
+            self.receipt(self.folder, 322, 3)
+            self.receipt(extra, 322, 3, 'wintrust')
+            with self.assertRaisesRegex(ValueError, 'provenance'):
+                reuse()
+            self.receipt(extra, variant='wintrust')
             template.write_bytes(b'changed template')
             with self.assertRaisesRegex(ValueError, 'template'):
                 reuse()
-            template.write_bytes(b'unchanged template')
-            (self.folder / 'prx/ntdll.prx').write_bytes(b'changed module')
-            with self.assertRaisesRegex(ValueError, 'SHA256SUMS'):
+            template.write_bytes(b'new template')
+            for name in ('prx/ntdll.prx', 'pe/i386-windows/dnsapi.dll', 'wintrust/pe/i386-windows/wintrust.dll'):
+                (self.folder / name).write_bytes(b'wrong')
+            with self.assertRaises(ValueError) as error:
                 reuse()
+            for name in ('ntdll.prx', 'dnsapi.dll', 'wintrust.dll'):
+                self.assertIn(name, str(error.exception))
 
 
 @unittest.skipUnless((PACKAGE / 'package.json').is_file(), 'no .47 package yet')
@@ -347,9 +382,9 @@ class Package(unittest.TestCase):
     def test_both_layouts(self):
         doc = json.loads((PACKAGE / f'UPSTREAM-{V}.json').read_text())
         if LOCK['fork']['runtime_version'] == V:
-            if (not LOCK['fork']['eboot_sha256'] and doc['fork']['eboot_build_id'] == 'e9b46439a96c85fa4e6ec0c5511ec8c6f19dafd8'
-                    and doc['fork']['patches'] == LOCK['fork']['patches'][:-1]):
-                self.skipTest('only the pre-0184 .47 packages are present')
+            if (not LOCK['fork']['eboot_sha256'] and doc['fork']['eboot_build_id'] == '5d36594a25df0b4eb5c3d228a613a0e3966cd6ff'
+                    and doc['fork']['patches'] == LOCK['fork']['patches'][:-2]):
+                self.skipTest('only the pre-0185 .47 packages are present')
             self.assertEqual(doc, LOCK)
         kit = doc['components']['deathloop']
         for private in (False, True):
@@ -376,6 +411,8 @@ class Package(unittest.TestCase):
             self.assertEqual(files['pw_child.elf'], doc['fork']['child_loader_sha256'])
             for name, sha in doc['wine_ps5']['modules_sha256'].items():
                 self.assertEqual(files[b.WINE_LIB_DIR + '/' + name], sha)
+            for name, spec in b.paired_pe(doc).items():
+                self.assertEqual(files[b.WINE_LIB_DIR + '/' + name], spec['sha256'])
             for entry in kit['files'].values():
                 self.assertEqual(files[entry['to']], entry['sha256'])
             for spec in (kit, doc['components']['dxvk']):
@@ -384,10 +421,14 @@ class Package(unittest.TestCase):
 
     def test_template(self):
         doc = json.loads((PACKAGE / f'UPSTREAM-{V}.json').read_text())
+        if not b.paired_pe(doc) and not LOCK['fork']['eboot_sha256']:
+            self.skipTest('only the pre-1323 template is present')
         path = b.OUT / 'template-build' / b.rm.template_zip_name(V)
         self.assertEqual(b.rm.sha256_file(path), doc['build']['template']['zip_sha256'])
         dx = doc['components']['dxvk']
         with zipfile.ZipFile(path) as archive:
+            for item in b.paired_pe(doc).values():
+                self.assertEqual(rr.sha256_bytes(archive.read(b.template_base(V) + item['template'])), item['sha256'])
             for name, sha in dx['dlls'].items():
                 arch, dll = name.split('/')
                 self.assertEqual(rr.sha256_bytes(archive.read(b.template_base(V) + dx['template'][arch] + '/' + dll)), sha)
@@ -402,5 +443,10 @@ class Published(unittest.TestCase):
         for name in ('zip', 'manifest', 'template_zip'):
             self.assertEqual(b.rm.sha256_file(RELEASE / info[name]), info[name + '_sha256'])
         if LOCK['fork']['runtime_version'] == V:
+            if info['template_source_sha256'] == '22afcc3ba355d5408dd9f8021f209c761fe162cc80ab92cfa4fca32498154cf3':
+                self.skipTest('the previous local .47 app handoff predates Wine 1323')
+            self.assertEqual(info['template_source_sha256'], LOCK['build']['template']['zip_sha256'])
+            private = json.loads((PACKAGE.with_name(V + '-in-title') / 'package.json').read_text())
+            self.assertEqual(info['source_package_sha256'], private['zip_sha256'])
             self.assertEqual(b.PIN_HEADER.read_text(), b.pin_header(info))
             self.assertIn(f'#define PS5PCGL_PRIVATE_RUNTIME_VERSION "{V}"', (ROOT / 'src/runtime_prospero.h').read_text())
