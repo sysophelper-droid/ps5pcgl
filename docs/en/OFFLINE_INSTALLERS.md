@@ -9,13 +9,38 @@ Each set can also go in its own `gameinstall/<game>/` subfolder. Keep the parts 
 name and version from the Inno Setup header when available. The destination picker shows the size of the unpacked game files from
 the installer's file table, or "Size unknown" when the table could not be read.
 
+## A game in one ZIP file
+
+Copy `My Game.zip` to an exFAT USB drive or to `/data`. **Offline installers** checks the root, `Games/` on external
+drives, `/data/ps5pcgamelauncher/local/` and `gameinstall/` including one level of subfolders. Choose **Scan drives again**
+after changing drives. The list holds 32 items. The scan checks up to 64 archives per drive and up to 1,024 entries
+per search root including subfolders.
+
+The scan reads the file listing. It looks for a Windows EXE using the local game rules (up to six levels deep) or
+a single BAT or CMD script. It skips common installer tools, mod and save folders, and launcher releases. The program
+name is a hint. The library inspects the actual EXE after installation.
+
+Select the **ZIP** entry. The picker shows the archive size, unpacked size and space available after the reserve
+(60 GiB on `/data`, 16 GiB on extended storage). The space check also allows for directories and block rounding.
+If all entries share one outer folder, its contents go directly into `<drive>/ps5pcgamelauncher/games/My Game/`.
+An existing folder stays untouched. **Delete game** removes the installed folder. The source archive stays in place
+even after a failure or cancellation.
+
+Single, unencrypted ZIP and ZIP64 archives can contain stored and Deflate files, including files over 4 GiB.
+Limits are 1 TiB per archive, 512 GiB unpacked, a 500:1 ratio for the whole archive, 100,000 entries and a 16 MiB directory.
+UTF-8 paths can use up to 512 bytes and 16 components after removing the shared outer folder. Windows and exFAT
+naming rules apply. The app rejects links, absolute paths, `..`, duplicates and names that differ only in case.
+It streams into a hidden folder and checks each file's size and CRC-32 before making the game available.
+After a restart, reconnect the drive and select the archive again. The scan recovers space from marked
+`.offline-XXXXXXXX` staging folders left by interrupted ZIP jobs.
+
 ## Install and launch
 
 Open **Offline installers** from the library options menu or Settings. Select an installer and choose a destination drive.
 The app checks the declared data size against the space available on that drive. **Downloads** shows progress and offers
 pause and cancel. Resuming a paused job starts extraction again from the beginning.
 
-After verification, the game appears in the **Local** library. Its files go under
+After verification, the game appears in the **Local** library. Files from an Inno Setup installer go under
 `<drive>/ps5pcgamelauncher/games/<installer name without .exe>`. Installation reports a conflict when the destination already
 exists. A failed or cancelled installation removes the staging directory while the destination is available. Staging directories `.offline-XXXXXXXX` left
 behind by an unplugged drive or a power cut are removed at the start of the next offline installation onto that drive. Offline
@@ -29,7 +54,7 @@ With several `.info` files (a game with DLC), it picks the base game (`gameId` e
 task, then the smallest number.
 Otherwise it chooses the launch file using the [local games rules](LOCAL_GAMES.md#12-offline-installers-and-launch-scripts).
 
-## Compatibility and limits
+## Inno Setup compatibility and limits
 
 | Area | Support |
 | --- | --- |

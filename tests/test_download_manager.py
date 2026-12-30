@@ -35,7 +35,8 @@ NET = ['steam_artwork.c', 'steam_vdf.c', 'steam_wire.c', 'network_client.c', 'tl
        'metadata_cache.c', 'cover_cache.c', 'private_store.c', 'library_search.c', 'library_sort.c','i18n.c', 'i18n_plural.c', 'game_details.c',
        'playtime_display.c', 'cover_image.c', 'performance.c', 'net_platform.c', 'contract.c', 'contract_json.c', 'pairing_store.c',
        'settings_platform.c', 'qr_code.c', 'app_paths.c', 'cover_choice.c','sgdb_match.c', 'provider.c', 'provider_steam.c']
-DM = ['download_manager.c', 'offline_install.c', 'inno_setup.c', 'settings_store.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
+DM = ['download_manager.c', 'offline_install.c', 'inno_setup.c', 'game_zip.c', 'release_fetch.c', 'runtime_prospero.c',
+      'local_games.c', 'local_batch.c', 'pe_image.c', 'settings_store.c', 'game_data.c', 'local_manage.c', 'install_store.c', 'storage_targets.c', 'steam_cdn.c', 'steam_crypto.c', 'steam_lzma.c',
       'steam_zstd.c', 'steam_inflate.c', 'steam_transport.c', 'steam_manifest.c', 'steamworks_layer.c',
       # Epic games through the same queue (docs/EPIC_INSTALL.md): installer engine, stored manifests, facts, Epic Cloud.
       'epic_install.c', 'epic_store.c', 'epic_games.c', 'epic_cloud.c', 'epic_launch.c', 'epic_chunk.c', 'epic_manifest.c',
@@ -1275,6 +1276,41 @@ class DownloadManagerTests(unittest.TestCase):
         self.assertEqual(self.find(out, 'wait')['state'], DONE)
         self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
         self.assertEqual((self.work / 'data/ps5pcgamelauncher/games/setup_fixture/game.exe').read_bytes(), game)
+
+    def test_zip_queue_pause_resume_cancel_and_delete_preserve_archive(self):
+        import zipfile
+        from tests.make_test_pe import make_game
+        src = self.work / 'mnt/usb0/Trial.zip'
+        pe = make_game().build()
+        with zipfile.ZipFile(src, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr('Wrapper/Trial.exe', pe)
+            with z.open('Wrapper/level.bin', 'w') as f:
+                block = os.urandom(4096) * 256
+                for _ in range(32):
+                    f.write(block)
+        original = src.read_bytes()
+        job = (0xf << 28) + 1
+        dest = self.work / 'data/ps5pcgamelauncher/games/Trial'
+        cfg = self.config('zip.txt', [], [])
+        env = {'DM_TEST_OFFLINE_USB': '1'}
+        out = self.run_dm(cfg, 'localon', 'start', 'offline:1', f'wait:{job}:{RUNNING}:5000',
+                          f'cancel:{job}', f'wait:{job}:{CANCELLED}:5000', 'end', env=env)
+        self.assertEqual(self.find(out, 'wait', 1)['state'], CANCELLED, out)
+        self.assertFalse(dest.exists())
+        self.assertEqual(src.read_bytes(), original)
+        out = self.run_dm(cfg, 'localon', 'start', 'offline:1', f'wait:{job}:{RUNNING}:5000',
+                          f'pause:{job}', f'wait:{job}:{PAUSED}:5000', f'resume:{job}', f'wait:{job}:{DONE}:30000',
+                          'localcalls', 'end', env=env)
+        self.assertEqual(self.find(out, 'wait', 1)['state'], PAUSED, out)
+        done = self.find(out, 'wait', 2)
+        self.assertEqual((done['state'], done['write_done'], done['write_total']), (DONE, len(pe)+(32<<20), len(pe)+(32<<20)))
+        self.assertGreaterEqual(self.find(out, 'localcalls')['rescan'], 1)
+        self.assertEqual((dest / 'Trial.exe').read_bytes(), pe)
+        (self.work / 'state/local').mkdir(exist_ok=True)
+        out = self.local_run(dest, 0, f'local:{self.LOCAL_ID}:{self.L_DELETE}', f'wait:{self.LOCAL_ID}:{DONE}:5000')
+        self.assertEqual(self.find(out, 'wait')['state'], DONE, out)
+        self.assertFalse(dest.exists())
+        self.assertEqual(src.read_bytes(), original)
 
     def test_local_jobs_refused_without_ops_and_for_other_games(self):
         c = self.cdn(self.v1); cfg = self.config('c.txt', self.game20(), [c.port])

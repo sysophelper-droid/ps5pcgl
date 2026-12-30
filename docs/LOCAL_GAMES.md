@@ -501,6 +501,7 @@ wyszukiwanie (liczba wyników / −kod), 5/6/7 automat (dopasowano: rodzaj / bra
 
 ## 12. Instalatory offline i skrypty startowe
 
+Plik ZIP z grą w `Games/` na USB, w `/data/ps5pcgamelauncher/local/` lub w katalogu głównym USB albo `/data` pojawia się na liście **Instalatory offline**.
 Gry można też zainstalować z pasującego zestawu `setup_*.exe` i plików `setup_*-N.bin` w folderze `gameinstall/` na dysku exFAT.
 Szczegóły opisuje [Instalatory offline](OFFLINE_INSTALLERS.md).
 

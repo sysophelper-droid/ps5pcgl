@@ -236,8 +236,12 @@ static void normalized(const char *in,size_t n,char *out,size_t cap){size_t o=0;
 static int contains_ci(const char *hay,const char *needle){size_t n=strlen(needle);
     for(;*hay;++hay){size_t i=0;while(i<n&&hay[i]&&(hay[i]|32)==(needle[i]|32))++i;if(i==n)return 1;}return 0;}
 static int floor_log2(uint64_t v){int r=0;while(v>1){v>>=1;++r;}return r;}
+int local_games_start_role(const char *rel){
+    if(!ends_exe(rel))return -1;
+    int role=pe_classify_path(rel);return role==PE_ROLE_GAME||role==PE_ROLE_LAUNCHER?role:-1;
+}
 static int prescore(const Candidate *k,const char *folder){
-    int role=pe_classify_path(k->path);if(role==PE_ROLE_TOOL||role==PE_ROLE_ANTICHEAT||role==PE_ROLE_THIRD_PARTY)return -1000;
+    int role=local_games_start_role(k->path);if(role<0)return -1000;
     int s=role==PE_ROLE_LAUNCHER?-40:0;const char *base=strrchr(k->path,'/');base=base?base+1:k->path;
     if(contains_ci(base,"-shipping"))s+=60;
     char a[PE_PATH_MAX],b[LOCAL_KEY_MAX];normalized(base,strlen(base)-4,a,sizeof(a));normalized(folder,strlen(folder),b,sizeof(b));
@@ -284,7 +288,7 @@ int local_games_inspect(const char *dir,const char *folder,atomic_int *cancelled
 }
 
 /* ---------------- scan ---------------- */
-static int skipped_name(const char *n){
+int local_games_skip_folder(const char *n){
     static const char *const own[]={"$RECYCLE.BIN","System Volume Information","ps5pcgamelauncher","ps5steam"};
     if(n[0]=='.')return 1;for(size_t i=0;i<sizeof(own)/sizeof(own[0]);++i)if(!storage_name_compare_fold(n,own[i]))return 1;return 0;}
 static int name_cmp(const void *a,const void *b){return strcmp(*(char *const *)a,*(char *const *)b);}
@@ -326,7 +330,7 @@ static int scan_root(const char *root,int kind,uint32_t target_id,int managed,Lo
     char path[STORAGE_PATH_MAX],key[LOCAL_KEY_MAX],title[LOCAL_NAME_MAX+1];int rc=0;
     for(uint32_t i=0;i<names.count;++i){const char *n=names.list[i];
         if(cancelled_now(cancelled)){errno=ECANCELED;rc=-1;break;}
-        if(skipped_name(n))continue;
+        if(local_games_skip_folder(n))continue;
         if(snprintf(path,sizeof(path),"%s/%s",root,n)>=(int)sizeof(path)){++st->invalid_names;continue;}
         struct stat s;if(lstat(path,&s))continue;
         if(S_ISLNK(s.st_mode)){++st->skipped_symlinks;continue;}if(!S_ISDIR(s.st_mode))continue;

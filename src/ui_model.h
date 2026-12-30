@@ -180,7 +180,12 @@ typedef struct {
     uint8_t access_denied; /* permission failure at this mount, distinct from a device error */
     uint64_t free_bytes, total_bytes;
     char label[32];      /* "Pamięć wewnętrzna", "USB 1" (no volume names) */
+    uint64_t reserve_bytes;
+    uint32_t block_size;
 } UiTarget;
+static inline uint64_t ui_target_usable(const UiTarget *t){
+    return t->free_bytes>t->reserve_bytes?t->free_bytes-t->reserve_bytes:0;
+}
 
 typedef struct {
     UiGame game;

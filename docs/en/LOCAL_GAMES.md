@@ -511,6 +511,7 @@ search (number of results / −code), 5/6/7 automation (matched: kind / none: nu
 
 ## 12. Offline installers and launch scripts
 
+A game ZIP in `Games/` on USB, in `/data/ps5pcgamelauncher/local/`, at the root of a USB drive or in `/data` appears under **Offline installers**.
 Games can also be installed from a matching `setup_*.exe` and `setup_*-N.bin` set in `gameinstall/` on an exFAT drive.
 See [Offline installers](OFFLINE_INSTALLERS.md) for details.
 

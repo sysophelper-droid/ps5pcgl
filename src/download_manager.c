@@ -119,7 +119,9 @@ unsigned download_error_key(int e){
   I18N_MOD_DOWNLOAD_ERROR_STORAGE,I18N_MOD_DOWNLOAD_ERROR_IO,I18N_MOD_DOWNLOAD_ERROR_PLAN,I18N_MOD_DOWNLOAD_ERROR_MEMORY,
   I18N_MOD_DOWNLOAD_ERROR_DAMAGED,I18N_MOD_DOWNLOAD_ERROR_NOT_INSTALLED,I18N_MOD_DOWNLOAD_ERROR_BUSY,I18N_MOD_DOWNLOAD_ERROR_INTERNAL,
   I18N_MOD_DOWNLOAD_ERROR_EXISTS,I18N_OFFLINE_INVALID,I18N_OFFLINE_VERSION,I18N_OFFLINE_CHECKSUM,
-  I18N_OFFLINE_ENCRYPTED,I18N_OFFLINE_BZIP2,I18N_OFFLINE_LIMIT,I18N_FAMILY_LOST,I18N_FAMILY_UNKNOWN};
+  I18N_OFFLINE_ENCRYPTED,I18N_OFFLINE_BZIP2,I18N_OFFLINE_LIMIT,I18N_FAMILY_LOST,I18N_FAMILY_UNKNOWN,
+  I18N_OFFLINE_ZIP_INVALID,I18N_OFFLINE_ZIP_SPLIT,I18N_OFFLINE_ZIP_METHOD,I18N_OFFLINE_ZIP_PATH,
+  I18N_OFFLINE_ZIP_LIMIT,I18N_OFFLINE_ZIP_CRC,I18N_OFFLINE_ZIP_NOT_GAME};
  return e>=0&&e<DL_ERR_COUNT?t[e]:I18N_MOD_DOWNLOAD_ERROR_UNKNOWN;
 }
 unsigned download_hint_key(int h){
@@ -2698,7 +2700,8 @@ static void job_offline(Job *j){
  diag_emit(DIAG_DOWNLOAD_STATE,DL_DIAG_OFFLINE_INSTALL,result);
  static const unsigned char errors[]={DL_ERR_NONE,DL_ERR_INNO_FORMAT,DL_ERR_INNO_VERSION,DL_ERR_INNO_CHECKSUM,
   DL_ERR_PLAN,DL_ERR_INNO_LIMIT,DL_ERR_INNO_ENCRYPTED,DL_ERR_INNO_BZIP2,DL_ERR_IO,DL_ERR_MEMORY,
-  DL_ERR_NONE,DL_ERR_SPACE,DL_ERR_EXISTS};
+  DL_ERR_NONE,DL_ERR_SPACE,DL_ERR_EXISTS,DL_ERR_ZIP_INVALID,DL_ERR_ZIP_SPLIT,DL_ERR_ZIP_METHOD,
+  DL_ERR_ZIP_PATH,DL_ERR_ZIP_LIMIT,DL_ERR_ZIP_CRC,DL_ERR_ZIP_NOT_GAME};
  if(!result){local_rescan(dm);set_result(&j->result,J_DONE,0,0);}
  else if(result==INNO_CANCELLED)set_result(&j->result,J_ABORT,0,0);
  else set_result(&j->result,J_FAILED,errors[result],0);
@@ -3193,7 +3196,7 @@ int download_enqueue_offline(DownloadManager *dm,uint32_t source,uint32_t target
  else if(!storage_targets_find(&dm->targets_view,target))error=ENODEV;
  else for(unsigned i=0;i<dm->count;++i){
   const Entry *e=&dm->q[i];
-  if(!finished(e)&&e->op==DL_OP_OFFLINE_INSTALL&&e->installer.source==pick->source&&!strcmp(e->installer.relative,pick->relative)){
+  if(!finished(e)&&e->op==DL_OP_OFFLINE_INSTALL&&e->installer.source==pick->source&&e->installer.origin==pick->origin&&!strcmp(e->installer.relative,pick->relative)){
    error=EEXIST;break;}
  }
  if(!error&&dm->count>=DOWNLOAD_QUEUE_MAX){
@@ -3203,6 +3206,7 @@ int download_enqueue_offline(DownloadManager *dm,uint32_t source,uint32_t target
  if(error){pthread_mutex_unlock(&dm->lock);errno=error;return -1;}
  Entry *e=&dm->q[dm->count++];memset(e,0,sizeof(*e));e->appid=source;e->op=DL_OP_OFFLINE_INSTALL;e->target_id=target;
  e->state=DL_STATE_QUEUED;e->added_utc=now_utc();e->installer=*pick;copy_name(e->name,pick->row.name);
+ if(pick->row.packed){e->write_total=pick->row.bytes;e->installer.target_dev=storage_targets_find(&dm->targets_view,target)->dev;}
  changed_locked(dm);diag_state(e);pthread_mutex_unlock(&dm->lock);return 0;
 }
 int download_enqueue_update(DownloadManager *dm,uint32_t appid){return enqueue(dm,appid,DL_OP_UPDATE,0,0,NULL,0);}

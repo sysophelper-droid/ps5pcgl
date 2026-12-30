@@ -2277,6 +2277,10 @@ int main(int argc,char **argv)
         model.target_count=1;model.targets[0].id=16;model.targets[0].is_default=1;
         tick2(0,1);focus_item(APP_ITEM_OFFLINE_FILE);a=press2(NAV_ACCEPT);
         assert(n.view==NAV_INSTALL&&shell.offline_pick.id==row->id&&!app_shell_game(&shell,&n));
+        shell.offline_pick.sized=1;shell.offline_pick.packed=2ull<<30;shell.offline_pick.bytes=5ull<<30;
+        model.targets[0].free_bytes=64ull<<30;model.targets[0].reserve_bytes=60ull<<30;
+        a=press2(NAV_ACCEPT);assert(n.view==NAV_INSTALL&&!a.intent_count&&a.notice==UI_NOTICE_NO_SPACE);
+        model.targets[0].free_bytes=66ull<<30;
         a=press2(NAV_ACCEPT);
         assert(n.view==NAV_CONTEXT&&a.intent_count==1&&a.intents[0].kind==UI_INTENT_OFFLINE_INSTALL&&
                a.intents[0].appid==row->id&&a.intents[0].value==16);

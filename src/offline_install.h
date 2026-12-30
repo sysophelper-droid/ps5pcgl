@@ -15,14 +15,23 @@ typedef struct {
     int sized;        /* bytes/files read from the file table (full header pass); 0 = unknown, never shown as zero */
     uint64_t bytes;   /* game files written by the install */
     unsigned files;
+    uint64_t packed;  /* size of a single ZIP including headers, zero for Inno */
+    unsigned dirs;
 } OfflineRow;
 typedef struct {
     OfflineRow row;
     uint32_t source;
     uint64_t dev,ino,size;
+    int64_t mtime;
+    uint64_t target_dev;
+    unsigned origin;
+    uint32_t directory_crc;
     char relative[STORAGE_PATH_MAX];
 } OfflineSource;
 typedef struct {unsigned count;OfflineSource sources[OFFLINE_INSTALL_MAX];} OfflineCatalog;
+static inline uint64_t offline_zip_space(const OfflineRow *r,uint32_t block){
+    return r->bytes+(uint64_t)(block<4096u?4096u:block)*(r->files+r->dirs+4u);
+}
 void offline_scan(const StorageTargetList *targets,atomic_int *cancel,OfflineCatalog *catalog);
 int offline_has_marker(int dir);
 /* After a committed move or copy. Only dest is edited and a skip never rolls the job back. */

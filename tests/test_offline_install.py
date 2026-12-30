@@ -1,25 +1,33 @@
 """USB synthetic installers, C decoder and staged local import under ASan/UBSan."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import random
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 import zlib
+import stat
+import struct
+import zipfile
 
 from tests.make_test_inno import make_installer
+from tests.make_test_pe import make_game
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import network_deps  # noqa: E402
 
-SOURCES = ("inno_setup.c", "offline_install.c", "steam_lzma.c", "steam_inflate.c", "memory_budget.c",
+SOURCES = ("inno_setup.c", "offline_install.c", "game_zip.c", "release_fetch.c", "runtime_prospero.c",
+           "steam_transport.c", "net_platform.c", "tls_platform.c", "steam_lzma.c", "steam_inflate.c", "memory_budget.c",
            "storage_targets.c", "steam_wire.c", "i18n.c", "i18n_plural.c", "local_games.c", "local_batch.c",
            "pe_image.c", "private_store.c", "app_paths.c", "settings_platform.c")
 OK, FORMAT, VERSION, CHECKSUM, PATH, LIMIT, ENCRYPTED, BZIP2, IO, MEMORY, CANCELLED, SPACE, EXISTS = range(13)
+ZIP_INVALID, ZIP_SPLIT, ZIP_METHOD, ZIP_PATH, ZIP_LIMIT, ZIP_CRC = range(13, 19)
 
 
 class OfflineInstallerTests(unittest.TestCase):
@@ -357,3 +365,190 @@ class OfflineInstallerTests(unittest.TestCase):
         bad = make_installer(self.source / "setup_badtable.exe", [(r"{app}\..\x.exe", body)])
         _, output = self.run_job(bad.name, "scan")
         self.assertIn(f"installer {PATH} Synthetic Game É [2.7] sized 0 0 0", output)
+
+    def test_zip_discovery_mixed_methods_wrapper_and_local_program(self):
+        path = self.source.parent / "gAmEs" / "My Game.ZIP"
+        path.parent.mkdir()
+        pe, body = make_game().build(), random.Random(30).randbytes(1300000)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Outer/", b"")
+            z.writestr("Outer/empty/", b"", zipfile.ZIP_DEFLATED)
+            z.writestr("Outer/bin/Game.exe", pe)
+            with z.open("Outer/data/Łódź.bin", "w", force_zip64=True) as f:
+                f.write(body)
+            z.writestr("Outer/data/more.bin", body, zipfile.ZIP_DEFLATED)
+        original = path.read_bytes()
+        total = len(pe) + 2 * len(body)
+        result, output = self.run_job("gAmEs/My Game.ZIP")
+        self.assertEqual(result, (OK, 0, total, total, total), output)
+        self.assertIn(f"packed {len(original)} dirs 3", output)
+        self.assertIn("key offline-data/My Game", output)
+        self.assertIn("program bin/Game.exe", output)
+        game = self.games / "My Game"
+        self.assertTrue((game / "empty").is_dir())
+        self.assertEqual((game / "data/Łódź.bin").read_bytes(), body)
+        self.assertEqual((game / "data/more.bin").read_bytes(), body)
+        (game / "bin/Game.exe").write_bytes(b"keep")
+        self.assertEqual(self.run_job("gAmEs/My Game.ZIP")[0][0], EXISTS)
+        self.assertEqual((game / "bin/Game.exe").read_bytes(), b"keep")
+        self.assertEqual(path.read_bytes(), original)
+
+    def test_zip_roots_non_games_and_links(self):
+        roots = [self.data, self.data / "ps5pcgamelauncher/local", self.source.parent,
+                 self.source, self.source / "set", self.data / "gameinstall"]
+        for i, root in enumerate(roots):
+            root.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(root / f"Title{i}.zip", "w") as z:
+                z.writestr("play.exe", make_game().build())
+        for i, names in enumerate([["saves/slot.dat"], ["mods/Fix.exe"], ["PPSA99587/Game.exe"],
+                                   ["drive_c/windows/wine.exe"], ["redist/tool.exe"], ["setup_game.exe"], ["install.bat"],
+                                   ["ps5pcgl/runtime/template/v1/files/wine.exe"], ["Title/data/Mods/patch.exe"],
+                                   ["ps5pcgl-runtime.json", "wine.exe"], ["a.bat", "b.cmd"]]):
+            with zipfile.ZipFile(self.source / f"Other{i}.zip", "w") as z:
+                for n in names:
+                    z.writestr(n, b"data")
+        (self.source / "OtherLink.zip").symlink_to(self.data / "Title0.zip")
+        _, output = self.run_job("", "scan")
+        self.assertNotIn("Other", output)
+        self.assertEqual(output.count("installer "), len(roots), output)
+        result, output = self.run_job("Title1.zip", "usb")
+        self.assertEqual(result[0], OK, output)
+        self.assertIn("key offline-usb/Title1", output)
+        self.assertIn("program play.exe", output)
+
+    def test_zip_slip_collisions_and_links_are_disabled(self):
+        path = self.source / "Bad.zip"
+        for names in [["../escape"], ["/escape"], ["C:/file"], [r"..\escape"], ["dir//file"],
+                      ["dir/./file"], ["NUL.txt"], [".ps5pcgl-offline"], [".ps5steam/install.rec"],
+                      ["A", "A.txt", "a/file"], ["A/", "a/"], ["dir/", "DIR/foo"],
+                      ["Łódź/x", "łódź/y"], ["ABC", "abc"], ["link"]]:
+            with self.subTest(names=names):
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("play.exe", b"exe")
+                    for n in names:
+                        if n == "link":
+                            n = zipfile.ZipInfo(n)
+                            n.external_attr = (stat.S_IFLNK | 0o777) << 16
+                        z.writestr(n, b"" if isinstance(n, str) and n.endswith("/") else b"file")
+                result, output = self.run_job(path.name)
+                self.assertIn(f"installer {ZIP_PATH} Bad", output)
+                self.assertEqual(result[0], ZIP_PATH, output)
+                self.assertFalse(any(self.games.glob("*")))
+        self.assertFalse((self.games / "escape").exists())
+
+    def test_zip_unsupported_formats_bombs_crc_and_exact_stream(self):
+        path = self.source / "Bad.zip"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Game.exe", b"hello world")
+            z.writestr("Read.txt", b"hi")
+        original = path.read_bytes()
+        cd = original.index(b"PK\x01\x02")
+        second = original.index(b"PK\x01\x02", cd+1)
+        for offset, data, expected in [(cd+8, b"\x01", ENCRYPTED), (cd+10, b"\x0c", ZIP_METHOD),
+                                       (-18, b"\x01", ZIP_SPLIT), (cd+34, b"\x01", ZIP_SPLIT),
+                                       (second+42, bytes(4), ZIP_INVALID), (38, b"!", ZIP_CRC),
+                                       (30, b"x", ZIP_INVALID), (18, b"\x01", ZIP_INVALID)]:
+            with self.subTest(offset=offset):
+                damaged = bytearray(original)
+                damaged[offset:offset+len(data)] = data
+                path.write_bytes(damaged)
+                result, output = self.run_job(path.name)
+                self.assertEqual(result[0], expected, output)
+                self.assertFalse(any(self.games.glob("*")))
+                self.assertEqual(path.read_bytes(), damaged)
+        path.write_bytes(original.replace(b"Read.txt", b"Game.exe"))
+        self.assertEqual(self.run_job(path.name)[0][0], ZIP_PATH)
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Game.exe", bytes(2000000))
+        self.assertEqual(self.run_job(path.name)[0][0], ZIP_LIMIT)
+        damaged = bytearray(path.read_bytes())
+        # One zero-filled file (about 1000:1) inside an ordinary game is not a bomb.
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Game.exe", os.urandom(100000))
+            z.writestr("data/padding.bin", bytes(8000000))
+        self.assertEqual(self.run_job(path.name)[0][0], OK)
+        self.assertEqual((self.games / "Bad/data/padding.bin").stat().st_size, 8000000)
+        shutil.rmtree(self.games / "Bad")
+        cd = damaged.index(b"PK\x01\x02")
+        for off in (22, cd+24):
+            struct.pack_into("<I", damaged, off, 64)
+        path.write_bytes(damaged)
+        self.assertEqual(self.run_job(path.name)[0][0], ZIP_INVALID)
+        self.assertFalse(any(self.games.glob("*")))
+
+    def test_zip_data_descriptors_and_size_mismatch(self):
+        class Stream(io.BytesIO):
+            def seekable(self):
+                return False
+
+            def seek(self, *args):
+                raise io.UnsupportedOperation()
+
+        for force64 in (False, True):
+            stream = Stream()
+            path = self.data / f"Stream{int(force64)}.zip"
+            with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as z:
+                with z.open("Title.exe", "w", force_zip64=force64) as f:
+                    f.write(make_game().build())
+            data = bytearray(stream.getvalue())
+            data[data.index(b"PK\x07\x08")+8] ^= 1
+            path.write_bytes(data)
+            self.assertEqual(self.run_job(path.name)[0][0], ZIP_INVALID)
+            path.write_bytes(stream.getvalue())
+            self.assertEqual(self.run_job(path.name)[0][0], OK)
+
+    def test_zip64_sparse_member_and_directory_over_four_gib(self):
+        path = self.data / "Big.zip"
+        size = (1 << 32) + 123
+        name = b"Game.exe"
+        extra = struct.pack("<HHQQ", 1, 16, size, size)
+        with path.open("wb") as f:
+            f.write(struct.pack("<I5H3I2H", 0x04034b50, 45, 0, 0, 0, 0, 0, 0xffffffff, 0xffffffff,
+                                len(name), len(extra)) + name + extra)
+            f.seek(size, 1)
+            cd = f.tell()
+            f.write(struct.pack("<I6H3I5H2I", 0x02014b50, 45, 45, 0, 0, 0, 0, 0, 0xffffffff, 0xffffffff,
+                                len(name), len(extra), 0, 0, 0, 0, 0) + name + extra)
+            end = f.tell()
+            f.write(struct.pack("<IQ2H2I4Q", 0x06064b50, 44, 45, 45, 0, 0, 1, 1, end-cd, cd))
+            f.write(struct.pack("<IIQI", 0x07064b50, 0, end, 1))
+            f.write(struct.pack("<I4H2IH", 0x06054b50, 0, 0, 1, 1, end-cd, 0xffffffff, 0))
+        _, output = self.run_job(path.name, "scan")
+        self.assertIn(f"sized 1 {size} 1", output)
+        self.assertIn(f"packed {path.stat().st_size}", output)
+        self.assertEqual(self.run_job(path.name, "low-space")[0][0], SPACE)
+        # An impossible 64-bit total never wraps into the usable range.
+        with path.open("r+b") as f:
+            f.seek(cd+46+len(name)+4)
+            f.write(struct.pack("<Q", (1 << 64)-1))
+        self.assertEqual(self.run_job(path.name)[0][0], ZIP_LIMIT)
+
+    def test_zip_cancellation_changed_source_and_recovery(self):
+        path = self.source / "Title.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Title.exe", make_game().build())
+            z.writestr("data", random.Random(3).randbytes(2300000))
+        original = path.read_bytes()
+        for mode, expected in (("low-space", SPACE), ("replaced", IO), ("changed", IO), ("cancel", CANCELLED)):
+            result, output = self.run_job(path.name, mode)
+            self.assertEqual(result[0], expected, output)
+            if mode == "cancel":
+                self.assertTrue(0 < result[3] < result[4])
+            self.assertFalse(any(self.games.glob("*")))
+        cut = subprocess.run([self.harness, self.data, self.mnt, "cut", path.name], timeout=30)
+        self.assertEqual(cut.returncode, 42)
+        self.assertEqual(len(list(self.games.glob(".offline-*/.ps5pcgl-offline.part"))), 1)
+        self.assertFalse((self.games / "Title").exists())
+        keep = self.games / ".offline-0000beef"
+        keep.mkdir()
+        (keep / "save.dat").write_bytes(b"keep")
+        stage = self.games / ".offline-0000ab12"
+        stage.mkdir()
+        (stage / "game.exe").write_bytes(b"partial")
+        (stage / ".ps5pcgl-offline").write_bytes(b"PCGL-INNO\nTitle")
+        self.assertNotIn("registered ", self.run_job("", "scan")[1])
+        self.assertEqual(list(self.games.iterdir()), [keep])
+        self.assertEqual(self.run_job(path.name)[0][0], OK)
+        self.assertEqual((keep / "save.dat").read_bytes(), b"keep")
+        self.assertFalse(stage.exists())
+        self.assertEqual(path.read_bytes(), original)

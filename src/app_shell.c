@@ -501,9 +501,17 @@ const char *app_shell_item_label(const AppShell *s,const UiModel *m,unsigned ind
         case INNO_ENCRYPTED:status=I18N_OFFLINE_ENCRYPTED;break;
         case INNO_BZIP2:status=I18N_OFFLINE_BZIP2;break;
         case INNO_LIMIT:status=I18N_OFFLINE_LIMIT;break;
+        case OFFLINE_ZIP_INVALID:status=I18N_OFFLINE_ZIP_INVALID;break;
+        case OFFLINE_ZIP_SPLIT:status=I18N_OFFLINE_ZIP_SPLIT;break;
+        case OFFLINE_ZIP_METHOD:status=I18N_OFFLINE_ZIP_METHOD;break;
+        case OFFLINE_ZIP_PATH:status=I18N_OFFLINE_ZIP_PATH;break;
+        case OFFLINE_ZIP_LIMIT:status=I18N_OFFLINE_ZIP_LIMIT;break;
+        case OFFLINE_ZIP_CRC:status=I18N_OFFLINE_ZIP_CRC;break;
+        case OFFLINE_ZIP_NOT_GAME:status=I18N_OFFLINE_ZIP_NOT_GAME;break;
+        case INNO_MEMORY:status=I18N_MOD_DOWNLOAD_ERROR_MEMORY;break;
         default:break;
         }
-        if(value&&capacity)snprintf(value,capacity,"%s",r->status?tx(status):r->version);
+        if(value&&capacity)snprintf(value,capacity,"%s",r->status?tx(status):r->packed?tx(I18N_OFFLINE_ZIP):r->version);
         return r->name;
     }
     if(it->item==APP_ITEM_FAVORITE)label=i18n_text(game_favorite(m,s->game_appid)?I18N_SHELL_ITEM_FAVORITE_REMOVE:I18N_SHELL_ITEM_FAVORITE_ADD);
@@ -2100,10 +2108,11 @@ static void ui2_update(AppShell *s,Navigation *n,const Navigation *b,const Netwo
             if(b->exit_choice<m->target_count&&b->exit_choice<UI_TARGET_MAX){
                 const UiTarget *t=&m->targets[b->exit_choice];
                 int same=m->detail.game.appid==s->game_appid&&m->detail.target_id==t->id;
-                uint64_t need=m->detail.game.appid!=s->game_appid?0:s->install_move?m->detail.size_on_disk:m->detail.required_bytes;
+                uint64_t need=s->offline_pick.id||m->detail.game.appid!=s->game_appid?0:s->install_move?m->detail.size_on_disk:m->detail.required_bytes;
                 /* A drive the dialog itself shows as unusable keeps the dialog open with the reason. */
                 if(t->status!=0)a->notice=UI_NOTICE_NO_TARGET;
                 else if(s->install_move&&same)a->notice=UI_NOTICE_SAME_TARGET;
+                else if(s->offline_pick.id&&s->offline_pick.packed&&ui_target_usable(t)<offline_zip_space(&s->offline_pick,t->block_size))a->notice=UI_NOTICE_NO_SPACE;
                 else if(need&&t->free_bytes<need+64ull*1024ull*1024ull)a->notice=UI_NOTICE_NO_SPACE;
                 else if(s->offline_pick.id){add_intent(a,UI_INTENT_OFFLINE_INSTALL,s->offline_pick.id,t->id);nav_back(n);}
                 else{add_intent(a,s->install_local?UI_INTENT_LOCAL_MOVE:s->install_move?UI_INTENT_MOVE:UI_INTENT_INSTALL,s->game_appid,t->id);nav_back(n);}

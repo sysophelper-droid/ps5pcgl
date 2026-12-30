@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Module(install): GitHub release assets: HTTPS GET with redirects, resumable SHA-256 checked download, confined zip extraction | Zasoby wydań GitHub: HTTPS z przekierowaniami, wznawiane pobieranie z kontrolą SHA-256, bezpieczne rozpakowanie zipa */
 #include "release_fetch.h"
+#include "release_zip.h"
 #include "app_paths.h"
 #include "memory_budget.h"
 #include "net_platform.h"
@@ -23,10 +24,11 @@
 #define NET_RETRIES 3
 #define GET_LIMIT_MAX (8u*1024u*1024u)
 #define PATH_MAX_RF 1024
-#define NAME_MAX_RF 512
+#define NAME_MAX_RF RELEASE_ZIP_NAME_MAX
 #define CD_MAX (64u*1024u*1024u)
 #define ENTRIES_MAX 65536u
 #define SPACE_MARGIN (16ull*1024u*1024u)
+#define GAME_SYNC_MIN (4u*1024u*1024u)
 #define PROGRESS_STEP (1u<<20)
 #define SYNC_STEP (32ull*1024u*1024u)
 
@@ -412,7 +414,6 @@ out:
 }
 
 /* ---- zip ------------------------------------------------------------------------------------------ */
-typedef struct {uint64_t offset,limit,csize,usize;uint32_t crc,name_at;uint16_t name_len,method,flags;unsigned mode,dir;} ZipEntry;
 static uint16_t le16(const unsigned char *p){return (uint16_t)(p[0]|p[1]<<8);}
 static uint32_t le32(const unsigned char *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint64_t le64(const unsigned char *p){return (uint64_t)le32(p)|(uint64_t)le32(p+4)<<32;}
@@ -432,11 +433,10 @@ static int zip_name_ok(const char *s,size_t n,int dir)
     return 1;
 }
 static int entry_order(const void *a,const void *b){const ZipEntry *x=a,*y=b;return x->offset<y->offset?-1:x->offset>y->offset;}
-static const unsigned char *names_cd;   /* central directory of the zip being sorted by name (qsort has no context) */
 static int name_order(const void *a,const void *b)
 {
     const ZipEntry *x=a,*y=b;size_t n=x->name_len<y->name_len?x->name_len:y->name_len;
-    int c=memcmp(names_cd+x->name_at,names_cd+y->name_at,n);return c?c:(int)x->name_len-(int)y->name_len;
+    int c=memcmp(x->name,y->name,n);return c?c:(int)x->name_len-(int)y->name_len;
 }
 /* mkdir of every parent of dest/name (0777 like a deploy through the web file manager); links refused. */
 static int make_parents(char *full,size_t base,char *last,size_t last_cap)
@@ -459,12 +459,12 @@ static void crc_table(uint32_t t[256]){for(uint32_t i=0;i<256;++i){uint32_t c=i;
 static uint32_t crc_update(const uint32_t t[256],uint32_t c,const unsigned char *p,size_t n){c=~c;while(n--)c=(c>>8)^t[(c^*p++)&255];return ~c;}
 
 typedef struct {
-    int zip,out;uint64_t done,total,last;atomic_int *cancel;ReleaseFetchProgress progress;void *ctx;
+    int zip,out,game;uint64_t done,total,last;atomic_int *cancel;ReleaseFetchProgress progress;void *ctx;
     unsigned char *in,*dict;tinfl_decompressor *inflate;uint32_t crc[256];
 } Unzip;
 static int unzip_emit(Unzip *u,const unsigned char *p,size_t n,uint64_t *written,uint64_t usize,uint32_t *crc)
 {
-    if(n>usize-*written)return RELEASE_FETCH_E_ZIP;
+    if(n>usize-*written||n>u->total-u->done)return RELEASE_FETCH_E_ZIP;
     if(write_full(u->out,p,n))return errno==ENOSPC?RELEASE_FETCH_E_SPACE:RELEASE_FETCH_E_IO;
     *crc=crc_update(u->crc,*crc,p,n);*written+=n;u->done+=n;report(u->progress,u->ctx,u->done,u->total,&u->last,0);
     return atomic_load(u->cancel)?RELEASE_FETCH_E_CANCELLED:0;
@@ -480,8 +480,10 @@ static int unzip_data(Unzip *u,const ZipEntry *e,uint64_t data)
             read+=n;if((rc=unzip_emit(u,u->in,n,&written,e->usize,&crc)))return rc;
         }
     } else {
+        if(u->game)memset(u->dict,0,TINFL_LZ_DICT_SIZE);
         tinfl_init(u->inflate);size_t have=0,at=0,dict_at=0;
         for(;;){
+            if(u->game&&atomic_load(u->cancel))return RELEASE_FETCH_E_CANCELLED;
             if(at==have&&read<e->csize){
                 have=e->csize-read>IO_BUFFER?IO_BUFFER:(size_t)(e->csize-read);at=0;
                 if(read_at(u->zip,u->in,have,data+read))return RELEASE_FETCH_E_ZIP;
@@ -493,10 +495,11 @@ static int unzip_data(Unzip *u,const ZipEntry *e,uint64_t data)
             if(out_n&&(rc=unzip_emit(u,u->dict+dict_at,out_n,&written,e->usize,&crc)))return rc;
             dict_at=(dict_at+out_n)&(TINFL_LZ_DICT_SIZE-1);
             if(st==TINFL_STATUS_DONE){if(read!=e->csize||at!=have)return RELEASE_FETCH_E_ZIP;break;}   /* exactly the declared bytes */
-            if(st<0||(st==TINFL_STATUS_NEEDS_MORE_INPUT&&read>=e->csize&&at==have))return RELEASE_FETCH_E_ZIP;
+            if(st<0||(u->game&&!in_n&&!out_n)||(st==TINFL_STATUS_NEEDS_MORE_INPUT&&read>=e->csize&&at==have))return RELEASE_FETCH_E_ZIP;
         }
     }
-    return written==e->usize&&crc==e->crc?0:RELEASE_FETCH_E_ZIP;
+    if(written!=e->usize)return RELEASE_FETCH_E_ZIP;
+    return crc==e->crc?0:u->game?RELEASE_FETCH_E_DIGEST:RELEASE_FETCH_E_ZIP;
 }
 
 /* Without a data descriptor (flag bit 3) the local header repeats CRC and sizes (zip64: in its extra field): they must
@@ -521,53 +524,81 @@ static int local_sizes(Unzip *u,const ZipEntry *z,const unsigned char *local)
     return cs==z->csize&&us==z->usize?0:RELEASE_FETCH_E_ZIP;
 }
 
-int release_fetch_unzip(const char *zip_path,const char *dest_dir,uint64_t max_total,unsigned max_entries,
-                        atomic_int *cancel,ReleaseFetchProgress progress,void *ctx,unsigned *files)
+/* Streaming ZIP writers may put CRC and sizes after the data, with or without the signature.
+ * For local games check the descriptor within this entry, also for forced ZIP64 on a small file. */
+static int descriptor(int fd,const ZipEntry *z,uint64_t at)
 {
-    atomic_int none;atomic_init(&none,0);if(!cancel)cancel=&none;
-    if(files)*files=0;
-    if(!zip_path||!dest_dir||dest_dir[0]!='/'||strlen(dest_dir)+2+NAME_MAX_RF>=PATH_MAX_RF||!max_total||!max_entries)return RELEASE_FETCH_E_ARG;
-    if(max_entries>ENTRIES_MAX)max_entries=ENTRIES_MAX;
-    Unzip u;memset(&u,0,sizeof(u));u.zip=u.out=-1;u.cancel=cancel;u.progress=progress;u.ctx=ctx;crc_table(u.crc);
-    unsigned char *tail=NULL,*cd=NULL;ZipEntry *list=NULL;int rc=0;unsigned count_files=0;struct stat st;
-    char full[PATH_MAX_RF],last[PATH_MAX_RF]="";
-    u.zip=open(zip_path,O_RDONLY|O_NOFOLLOW);
-    if(u.zip<0||fstat(u.zip,&st)||!S_ISREG(st.st_mode)){rc=RELEASE_FETCH_E_IO;goto done;}
+    unsigned char b[24];size_t n=z->limit-at<sizeof(b)?(size_t)(z->limit-at):sizeof(b);
+    if(n<12||read_at(fd,b,n,at))return RELEASE_FETCH_E_ZIP;
+    for(size_t skip=0;skip<=4;skip+=4){
+        const unsigned char *p=b+skip;
+        if(skip&&le32(b)!=0x08074b50u)break;
+        if(n-skip<12||le32(p)!=z->crc)continue;
+        if(le32(p+4)==z->csize&&le32(p+8)==z->usize)return 0;
+        if(n-skip>=20&&le64(p+4)==z->csize&&le64(p+12)==z->usize)return 0;
+    }
+    return RELEASE_FETCH_E_ZIP;
+}
+
+void release_zip_free(ReleaseZip *z)
+{
+    memory_free(z->cd);memory_free(z->list);memset(z,0,sizeof(*z));
+}
+
+int release_zip_read(ReleaseZip *zip,int fd,uint64_t max_total,unsigned max_entries,int game,atomic_int *cancel)
+{
+    memset(zip,0,sizeof(*zip));zip->fd=fd;zip->game=game;
+    unsigned char *tail=NULL,*cd=NULL;ZipEntry *list=NULL;int rc=0,issue=0;struct stat st;
+    if(fd<0||fstat(fd,&st)||!S_ISREG(st.st_mode))return RELEASE_FETCH_E_IO;
     uint64_t size=(uint64_t)st.st_size;
     if(size<22){rc=RELEASE_FETCH_E_ZIP;goto done;}
     /* End of central directory: the last signature whose comment reaches the end of the file exactly. */
     size_t tail_n=size<22+65535?(size_t)size:22+65535;
     if(!(tail=memory_alloc(tail_n))){rc=RELEASE_FETCH_E_MEMORY;goto done;}
-    if(read_at(u.zip,tail,tail_n,size-tail_n)){rc=RELEASE_FETCH_E_IO;goto done;}
+    if(read_at(fd,tail,tail_n,size-tail_n)){rc=RELEASE_FETCH_E_IO;goto done;}
     size_t eocd=tail_n;
     for(size_t i=tail_n-22+1;i-->0;)if(le32(tail+i)==0x06054b50u&&i+22+le16(tail+i+20)==tail_n){eocd=i;break;}
     if(eocd==tail_n){rc=RELEASE_FETCH_E_ZIP;goto done;}
     const unsigned char *e=tail+eocd;uint64_t eocd_at=size-tail_n+eocd;
     uint64_t entries=le16(e+10),cd_size=le32(e+12),cd_at=le32(e+16);
-    if(le16(e+4)||le16(e+6)||le16(e+8)!=le16(e+10)){rc=RELEASE_FETCH_E_ZIP;goto done;}
+    if(le16(e+4)||le16(e+6)||le16(e+8)!=le16(e+10)){
+        if(!game){rc=RELEASE_FETCH_E_ZIP;goto done;}issue=ZIP_SPLIT;
+    }
     uint64_t cd_end=eocd_at;
-    if(entries==0xffff||cd_size==0xffffffffu||cd_at==0xffffffffu) {
+    unsigned char loc[20],rec[56];
+    int locator=game&&eocd_at>=20&&!read_at(fd,loc,20,eocd_at-20)&&le32(loc)==0x07064b50u;
+    if((!game&&entries==0xffff)||cd_size==0xffffffffu||cd_at==0xffffffffu||locator) {
         /* zip64: locator right before the record, then the zip64 end record it points at. */
-        unsigned char loc[20],rec[56];
-        if(eocd_at<20||read_at(u.zip,loc,20,eocd_at-20)||le32(loc)!=0x07064b50u||le32(loc+4)||le32(loc+16)>1){rc=RELEASE_FETCH_E_ZIP;goto done;}
+        if(locator&&(le32(loc+4)||le32(loc+16)!=1)){rc=ZIP_SPLIT;goto done;}
+        if(eocd_at<20||read_at(fd,loc,20,eocd_at-20)||le32(loc)!=0x07064b50u||le32(loc+4)||le32(loc+16)>1){rc=RELEASE_FETCH_E_ZIP;goto done;}
         uint64_t rec_at=le64(loc+8);
-        if(rec_at>eocd_at-20||eocd_at-20-rec_at<56||read_at(u.zip,rec,56,rec_at)||le32(rec)!=0x06064b50u||le32(rec+16)||le32(rec+20)||le64(rec+24)!=le64(rec+32)){rc=RELEASE_FETCH_E_ZIP;goto done;}
+        if(rec_at>eocd_at-20||eocd_at-20-rec_at<56||read_at(fd,rec,56,rec_at)||le32(rec)!=0x06064b50u){rc=RELEASE_FETCH_E_ZIP;goto done;}
+        if(le32(rec+16)||le32(rec+20)||le64(rec+24)!=le64(rec+32)){rc=game?ZIP_SPLIT:RELEASE_FETCH_E_ZIP;goto done;}
+        if(game&&(le64(rec+4)!=eocd_at-20-rec_at-12||
+           (entries!=0xffff&&entries!=le64(rec+32))||(cd_at!=0xffffffffu&&cd_at!=le64(rec+48))||
+           (cd_size!=0xffffffffu&&cd_size!=le64(rec+40)))){rc=RELEASE_FETCH_E_ZIP;goto done;}
         entries=le64(rec+32);cd_size=le64(rec+40);cd_at=le64(rec+48);cd_end=rec_at;
     }
-    if(entries>max_entries){rc=RELEASE_FETCH_E_LIMIT;goto done;}
+    if(entries>max_entries||(game&&cd_size>16u*1024u*1024u)){rc=RELEASE_FETCH_E_LIMIT;goto done;}
     if(!entries||cd_size>CD_MAX||cd_at>cd_end||cd_end-cd_at!=cd_size){rc=RELEASE_FETCH_E_ZIP;goto done;}
-    if(!(cd=memory_alloc((size_t)cd_size))||!(list=memory_calloc((size_t)entries,sizeof(*list)))){rc=RELEASE_FETCH_E_MEMORY;goto done;}
-    if(read_at(u.zip,cd,(size_t)cd_size,cd_at)){rc=RELEASE_FETCH_E_IO;goto done;}
+    if(!(cd=memory_alloc((size_t)cd_size+1))||!(list=memory_calloc((size_t)entries,sizeof(*list)))){rc=RELEASE_FETCH_E_MEMORY;goto done;}
+    if(read_at(fd,cd,(size_t)cd_size,cd_at)){rc=RELEASE_FETCH_E_IO;goto done;}
+    if(game){uint32_t table[256];crc_table(table);zip->directory_crc=crc_update(table,0,cd,(size_t)cd_size);}
     /* Pass 1: every name, type, size and the totals before anything is written. */
     size_t at=0;
     for(uint64_t i=0;i<entries;++i){
+        if(game&&cancel&&atomic_load(cancel)){rc=RELEASE_FETCH_E_CANCELLED;goto done;}
         if(cd_size-at<46||le32(cd+at)!=0x02014b50u){rc=RELEASE_FETCH_E_ZIP;goto done;}
         const unsigned char *c=cd+at;ZipEntry *z=&list[i];
         unsigned made=le16(c+4)>>8,flags=le16(c+8),name_n=le16(c+28),extra_n=le16(c+30),note_n=le16(c+32);
         if((size_t)46+name_n+extra_n+note_n>cd_size-at){rc=RELEASE_FETCH_E_ZIP;goto done;}
         z->method=le16(c+10);z->crc=le32(c+16);z->csize=le32(c+20);z->usize=le32(c+24);z->offset=le32(c+42);
-        z->name_at=(uint32_t)(at+46);z->name_len=(uint16_t)name_n;z->flags=(uint16_t)flags;
-        if(flags&0x41||(z->method!=0&&z->method!=8)||le16(c+34)){rc=RELEASE_FETCH_E_ZIP;goto done;}   /* encrypted, other methods, split */
+        z->name=(char *)cd+at+46;z->name_len=(uint16_t)name_n;z->flags=(uint16_t)flags;
+        if(game){
+            if(flags&0x2041||z->method==99)issue=ZIP_ENCRYPTED;
+            else if(le16(c+34))issue=ZIP_SPLIT;
+            else if((flags&~0x080eu)||(z->method!=0&&z->method!=8))issue=ZIP_METHOD;
+        }else if(flags&0x41||(z->method!=0&&z->method!=8)||le16(c+34)){rc=RELEASE_FETCH_E_ZIP;goto done;}   /* encrypted, other methods, split */
         if(z->usize==0xffffffffu||z->csize==0xffffffffu||z->offset==0xffffffffu) {
             const unsigned char *x=c+46+name_n,*xe=x+extra_n;int found=0;
             while(xe-x>=4){
@@ -584,25 +615,34 @@ int release_fetch_unzip(const char *zip_path,const char *dest_dir,uint64_t max_t
             }
             if(!found){rc=RELEASE_FETCH_E_ZIP;goto done;}
         }
-        const char *name=(const char *)cd+z->name_at;
-        unsigned mode=made==3?le32(c+38)>>16:0,type=mode&0170000;
+        const char *name=z->name;
+        unsigned mode=(game||made==3)?le32(c+38)>>16:0,type=mode&0170000;
         z->dir=name_n&&name[name_n-1]=='/';
-        if(memchr(name,0,name_n)||!zip_name_ok(name,name_n,(int)z->dir)){rc=RELEASE_FETCH_E_PATH;goto done;}
-        if(type&&type!=0100000&&type!=040000){rc=RELEASE_FETCH_E_PATH;goto done;}       /* links, devices, pipes */
-        if((type==040000)!=(int)z->dir&&type){rc=RELEASE_FETCH_E_PATH;goto done;}
+        if(game){
+            if(!name_n||name_n>NAME_MAX_RF||memchr(name,0,name_n)||(le32(c+38)&0x400u)||
+               (type&&type!=(z->dir?040000u:0100000u)))issue=RELEASE_FETCH_E_PATH;
+        }else if(memchr(name,0,name_n)||!zip_name_ok(name,name_n,(int)z->dir)){rc=RELEASE_FETCH_E_PATH;goto done;}
+        else if(type&&type!=0100000&&type!=040000){rc=RELEASE_FETCH_E_PATH;goto done;}       /* links, devices, pipes */
+        else if((type==040000)!=(int)z->dir&&type){rc=RELEASE_FETCH_E_PATH;goto done;}
         if(z->dir&&z->usize){rc=RELEASE_FETCH_E_ZIP;goto done;}
         z->mode=mode&0111?0755:0644;
-        if(z->usize>max_total-u.total){rc=RELEASE_FETCH_E_LIMIT;goto done;}
-        u.total+=z->usize;
+        if(z->usize>max_total-zip->total){
+            if(!game){rc=RELEASE_FETCH_E_LIMIT;goto done;}
+            issue=RELEASE_FETCH_E_LIMIT;
+        }else zip->total+=z->usize;
         if(z->offset>=cd_at){rc=RELEASE_FETCH_E_ZIP;goto done;}
         at+=46+(size_t)name_n+extra_n+note_n;
     }
     if(at!=cd_size){rc=RELEASE_FETCH_E_ZIP;goto done;}
+    /* The next header (or extra/comment) is no longer needed. */
+    for(uint64_t i=0;i<entries;++i)list[i].name[list[i].name_len]=0;
+    zip->cd=cd;zip->list=list;zip->count=(unsigned)entries;
+    if(issue){rc=issue;goto done;}
     /* No name twice (a folder entry and a file of one name included: "a/" and "a" differ only by the slash). */
-    names_cd=cd;qsort(list,(size_t)entries,sizeof(*list),name_order);
-    for(uint64_t i=1;i<entries;++i){
+    if(!game)qsort(list,(size_t)entries,sizeof(*list),name_order);
+    for(uint64_t i=1;!game&&i<entries;++i){
         const ZipEntry *a=&list[i-1],*b=&list[i];size_t an=a->name_len-a->dir,bn=b->name_len-b->dir;
-        if(an==bn&&!memcmp(cd+a->name_at,cd+b->name_at,an)){rc=RELEASE_FETCH_E_PATH;goto done;}
+        if(an==bn&&!memcmp(a->name,b->name,an)){rc=RELEASE_FETCH_E_PATH;goto done;}
     }
     /* Entries may not overlap (no data shared between names, no bombs built from one stream). */
     qsort(list,(size_t)entries,sizeof(*list),entry_order);
@@ -610,41 +650,77 @@ int release_fetch_unzip(const char *zip_path,const char *dest_dir,uint64_t max_t
         list[i].limit=i+1<entries?list[i+1].offset:cd_at;
         uint64_t room=list[i].limit-list[i].offset,head=30u+(uint64_t)list[i].name_len;
         if(room<head||room-head<list[i].csize){rc=RELEASE_FETCH_E_ZIP;goto done;}
+        if(game&&list[i].method==0&&list[i].usize!=list[i].csize){rc=RELEASE_FETCH_E_ZIP;goto done;}
     }
-    if(app_paths_mkdirs(dest_dir,0777)){rc=RELEASE_FETCH_E_IO;goto done;}
+done:
+    memory_free(tail);
+    if(!zip->list){memory_free(cd);memory_free(list);}
+    return issue==ZIP_SPLIT?issue:rc;
+}
+
+int release_zip_extract(const ReleaseZip *zip,ZipOutput output,void *destination,
+                        atomic_int *cancel,ReleaseFetchProgress progress,void *ctx,unsigned *files)
+{
+    atomic_int none;atomic_init(&none,0);if(!cancel)cancel=&none;
+    Unzip u={0};u.zip=zip->fd;u.game=zip->game;u.out=-1;u.total=zip->total;u.cancel=cancel;u.progress=progress;u.ctx=ctx;crc_table(u.crc);
+    int rc=0;unsigned count_files=0;
     if(!(u.in=memory_alloc(IO_BUFFER))||!(u.dict=memory_alloc(TINFL_LZ_DICT_SIZE))||!(u.inflate=memory_alloc(sizeof(*u.inflate)))){rc=RELEASE_FETCH_E_MEMORY;goto done;}
     report(progress,ctx,0,u.total,&u.last,1);
-    size_t base=strlen(dest_dir)+1;
-    for(uint64_t i=0;i<entries;++i){
-        ZipEntry *z=&list[i];unsigned char local[30];char lname[NAME_MAX_RF+1];
+    for(unsigned i=0;i<zip->count;++i){
+        const ZipEntry *z=&zip->list[i];unsigned char local[30];char lname[NAME_MAX_RF+1];
         if(atomic_load(cancel)){rc=RELEASE_FETCH_E_CANCELLED;goto done;}
         if(read_at(u.zip,local,30,z->offset)||le32(local)!=0x04034b50u||le16(local+6)!=z->flags||le16(local+8)!=z->method||le16(local+26)!=z->name_len){rc=RELEASE_FETCH_E_ZIP;goto done;}
         uint64_t data=z->offset+30+le16(local+26)+le16(local+28);
-        if(data>z->limit||z->limit-data<z->csize||read_at(u.zip,lname,z->name_len,z->offset+30)||memcmp(lname,cd+z->name_at,z->name_len)){rc=RELEASE_FETCH_E_ZIP;goto done;}
+        if(data>z->limit||z->limit-data<z->csize||read_at(u.zip,lname,z->name_len,z->offset+30)||memcmp(lname,z->name,z->name_len)){rc=RELEASE_FETCH_E_ZIP;goto done;}
         if(!(z->flags&8)&&(rc=local_sizes(&u,z,local)))goto done;
-        snprintf(full,sizeof(full),"%s/%.*s",dest_dir,(int)z->name_len,(const char *)cd+z->name_at);
-        if(z->dir){
-            size_t n=strlen(full);full[n-1]=0;
-            if((rc=make_parents(full,base,last,sizeof(last))))goto done;
-            struct stat ds;
-            if(mkdir(full,0777)){if(errno!=EEXIST||lstat(full,&ds)||!S_ISDIR(ds.st_mode)){rc=RELEASE_FETCH_E_PATH;goto done;}}
-            else if(chmod(full,0777)){rc=RELEASE_FETCH_E_IO;goto done;}
-            continue;
-        }
-        if((rc=make_parents(full,base,last,sizeof(last))))goto done;
-        /* O_EXCL: a duplicate name or anything already there (a planted link) fails instead of being followed. */
-        u.out=open(full,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,z->mode);
-        if(u.out<0){rc=errno==EEXIST||errno==ELOOP?RELEASE_FETCH_E_PATH:errno==ENOSPC?RELEASE_FETCH_E_SPACE:RELEASE_FETCH_E_IO;goto done;}
-        if(fchmod(u.out,z->mode)){rc=RELEASE_FETCH_E_IO;goto done;}
+        if(u.game&&(z->flags&8)&&(rc=descriptor(u.zip,z,data+z->csize)))goto done;
+        if((rc=output(destination,z,&u.out)))goto done;
+        if(z->dir&&!u.game)continue;
         if((rc=unzip_data(&u,z,data)))goto done;
-        if(fsync(u.out)){rc=RELEASE_FETCH_E_IO;goto done;}
-        close(u.out);u.out=-1;++count_files;
+        if(z->dir)continue;
+        /* A game can have tens of thousands of small files: syncing each would take longer than unpacking them (Inno: none). */
+        if((!u.game||z->usize>=GAME_SYNC_MIN)&&fsync(u.out)){rc=errno==ENOSPC&&u.game?RELEASE_FETCH_E_SPACE:RELEASE_FETCH_E_IO;goto done;}
+        int failed=close(u.out);u.out=-1;
+        if(failed&&u.game){rc=RELEASE_FETCH_E_IO;goto done;}
+        ++count_files;
     }
     report(progress,ctx,u.done,u.total,&u.last,1);
 done:
     if(u.out>=0)close(u.out);
-    if(u.zip>=0)close(u.zip);
-    memory_free(tail);memory_free(cd);memory_free(list);memory_free(u.in);memory_free(u.dict);memory_free(u.inflate);
+    memory_free(u.in);memory_free(u.dict);memory_free(u.inflate);
     if(files)*files=count_files;
+    return rc;
+}
+
+typedef struct {const char *dir;char last[PATH_MAX_RF];} ReleaseOutput;
+static int release_output(void *ctx,const ZipEntry *z,int *out)
+{
+    ReleaseOutput *dest=ctx;char full[PATH_MAX_RF];int rc;
+    snprintf(full,sizeof(full),"%s/%s",dest->dir,z->name);
+    if(z->dir)full[strlen(full)-1]=0;
+    if((rc=make_parents(full,strlen(dest->dir)+1,dest->last,sizeof(dest->last))))return rc;
+    if(z->dir){
+        struct stat ds;
+        if(mkdir(full,0777)){if(errno!=EEXIST||lstat(full,&ds)||!S_ISDIR(ds.st_mode))return RELEASE_FETCH_E_PATH;}
+        else if(chmod(full,0777))return RELEASE_FETCH_E_IO;
+        return 0;
+    }
+    *out=open(full,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,z->mode);
+    if(*out<0)return errno==EEXIST||errno==ELOOP?RELEASE_FETCH_E_PATH:errno==ENOSPC?RELEASE_FETCH_E_SPACE:RELEASE_FETCH_E_IO;
+    return fchmod(*out,z->mode)?RELEASE_FETCH_E_IO:0;
+}
+
+int release_fetch_unzip(const char *zip_path,const char *dest_dir,uint64_t max_total,unsigned max_entries,
+                        atomic_int *cancel,ReleaseFetchProgress progress,void *ctx,unsigned *files)
+{
+    if(files)*files=0;
+    if(!zip_path||!dest_dir||dest_dir[0]!='/'||strlen(dest_dir)+2+NAME_MAX_RF>=PATH_MAX_RF||!max_total||!max_entries)return RELEASE_FETCH_E_ARG;
+    if(max_entries>ENTRIES_MAX)max_entries=ENTRIES_MAX;
+    int fd=open(zip_path,O_RDONLY|O_NOFOLLOW);
+    ReleaseZip zip;ReleaseOutput dest={dest_dir,""};
+    int rc=release_zip_read(&zip,fd,max_total,max_entries,0,cancel);
+    if(!rc&&app_paths_mkdirs(dest_dir,0777))rc=RELEASE_FETCH_E_IO;
+    if(!rc)rc=release_zip_extract(&zip,release_output,&dest,cancel,progress,ctx,files);
+    release_zip_free(&zip);if(fd>=0)close(fd);
     return rc;
 }

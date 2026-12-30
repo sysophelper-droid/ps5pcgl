@@ -1331,6 +1331,15 @@ enum {
     I18N_OFFLINE_SCANNING,   /* offline.scanning */
     I18N_OFFLINE_TITLE,   /* offline.title */
     I18N_OFFLINE_VERSION,   /* offline.version */
+    I18N_OFFLINE_ZIP,   /* offline.zip */
+    I18N_OFFLINE_ZIP_CRC,   /* offline.zip_crc */
+    I18N_OFFLINE_ZIP_INVALID,   /* offline.zip_invalid */
+    I18N_OFFLINE_ZIP_LIMIT,   /* offline.zip_limit */
+    I18N_OFFLINE_ZIP_METHOD,   /* offline.zip_method */
+    I18N_OFFLINE_ZIP_NOT_GAME,   /* offline.zip_not_game */
+    I18N_OFFLINE_ZIP_PATH,   /* offline.zip_path */
+    I18N_OFFLINE_ZIP_SIZES,   /* offline.zip_sizes */
+    I18N_OFFLINE_ZIP_SPLIT,   /* offline.zip_split */
     I18N_ONLINE_ACCOUNT_ERROR,   /* online.account_error */
     I18N_ONLINE_ASK,   /* online.ask */
     I18N_ONLINE_AWAY,   /* online.away */

@@ -78,6 +78,9 @@ int local_games_scan(const StorageTargetList *targets,const char *local_dir,Loca
                      LocalGameTable *out);
 void local_games_table_free(LocalGameTable *t);
 const LocalGame *local_games_find(const LocalGameTable *t,uint32_t id);
+/* Name checks shared with the ZIP listing, before any PE bytes are available. */
+int local_games_skip_folder(const char *name);
+int local_games_start_role(const char *relative); /* game or launcher role, -1 if excluded */
 /* One game folder: walk, ranking, name. 0 (out filled except id/target_id/root_kind), -1 errno (ENOENT, ECANCELED...). */
 int local_games_inspect(const char *dir,const char *folder_name,atomic_int *cancelled,LocalGame *out,LocalScanStats *stats);
 /* Bounded read-only walk of dir (depth <= LOCAL_DEPTH_MAX, <= LOCAL_WALK_ENTRIES_MAX entries, links skipped). visit gets

@@ -1296,7 +1296,11 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
     /* Offline installer: the game data total from the scan's header pass; unknown stays "size unknown", never zero. */
     int sized = s->offline_pick.id && s->offline_pick.sized;
     uint64_t required = s->offline_pick.id ? (sized ? s->offline_pick.bytes : 0) : s->install_move ? d->size_on_disk : d->required_bytes;
-    if (required || sized) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
+    int zip = sized && s->offline_pick.packed;
+    if (zip) {
+        char packed[32]; ui_format_bytes(s->offline_pick.packed, packed); ui_format_bytes(required, size);
+        I18N_FORMAT(need, sizeof(need), I18N_OFFLINE_ZIP_SIZES, I18N_ARG_STR("packed", packed), I18N_ARG_STR("unpacked", size));
+    } else if (required || sized) { ui_format_bytes(required, size); I18N_FORMAT(need, sizeof(need), I18N_INSTALL_NEED, I18N_ARG_STR("size", size)); }
     else if (s->offline_pick.id) snprintf(need, sizeof(need), "%s", i18n_text(I18N_INSTALL_SIZE_UNKNOWN));
     else snprintf(need, sizeof(need), "%s", i18n_text(d->size_pending ? I18N_INSTALL_SIZE_CHECKING :
                   d->size_unknown ? I18N_INSTALL_SIZE_UNKNOWN_STEAM : I18N_INSTALL_SIZE_UNKNOWN));
@@ -1316,7 +1320,8 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
             const UiTarget *t = &m->targets[i];
             DlRect r = dl_make_rect(list.x, list.y + (float)(i - first) * 100.0f + 6, list.w, 88);
             int focused = i == focus, ready = t->status == 0;
-            int fits = !required || t->free_bytes >= required + 64ull * 1024ull * 1024ull;
+            int fits = zip ? ui_target_usable(t) >= offline_zip_space(&s->offline_pick, t->block_size) :
+                       !required || t->free_bytes >= required + 64ull * 1024ull * 1024ull;
             if (focused) ui_focus_ring(c, r, UI_RADIUS_MEDIUM);
             rec(c, dl_rounded_rect(c->dl, r, UI_RADIUS_MEDIUM, dl_rgb(focused ? c->colors->selected : c->colors->panel)));
             char label[64], free_text[32], total_text[32], value[96];
@@ -1328,7 +1333,7 @@ static void draw_install(UiCanvas *c, const UiFrameInput *in)
                                  t->id == d->target_id ? i18n_text(I18N_INSTALL_CURRENT) : storage_text(0);
             (void)ui_text(c, UI_FONT_SMALL, status, r.x + 28, r.y + 76, ready && fits ? c->colors->success : c->colors->warning);
             if (t->total_bytes) {
-                ui_format_bytes(t->free_bytes, free_text);
+                ui_format_bytes(zip ? ui_target_usable(t) : t->free_bytes, free_text);
                 ui_format_bytes(t->total_bytes, total_text);
                 I18N_FORMAT(value, sizeof(value), I18N_INSTALL_FREE, I18N_ARG_STR("free", free_text), I18N_ARG_STR("total", total_text));
                 (void)ui_text_aligned(c, UI_FONT_SMALL, value, r.x + r.w - 28, r.y + 42, UI_ALIGN_RIGHT, c->colors->text);

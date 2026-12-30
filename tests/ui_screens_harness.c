@@ -2197,13 +2197,17 @@ static int offline_size(void)
 {
     uint64_t clock = 1000;
     unsigned need = 0, unknown = 0, version = 0;
-    for (int sized = 1; sized >= 0; --sized) {
+    for (int sized = 2; sized >= 0; --sized) {
         setup(60);
         OfflineRow *r = &shell.offline_pick; memset(r, 0, sizeof(*r));
         r->id = OFFLINE_JOB_TAG | 1u; snprintf(r->name, sizeof(r->name), "Game"); snprintf(r->version, sizeof(r->version), "9.8.7");
         r->sized = sized; r->bytes = sized ? 3ull << 30 : 0; r->files = 12;
         char size[32]; ui_format_bytes(r->bytes, size);
-        I18N_FORMAT(offline_need_text, sizeof(offline_need_text), I18N_INSTALL_NEED, I18N_ARG_STR("size", size));
+        if (sized == 2) {
+            char packed[32]; r->packed = 2ull << 30; ui_format_bytes(r->packed, packed);
+            I18N_FORMAT(offline_need_text, sizeof(offline_need_text), I18N_OFFLINE_ZIP_SIZES,
+                        I18N_ARG_STR("packed", packed), I18N_ARG_STR("unpacked", size));
+        } else I18N_FORMAT(offline_need_text, sizeof(offline_need_text), I18N_INSTALL_NEED, I18N_ARG_STR("size", size));
         nav_open(&nav, NAV_INSTALL); nav_list(&nav, 3); nav_focus(&nav, 0);
         Navigation before = nav; (void)app_shell_update_ui(&shell, &nav, &before, &net, &model);
         offline_found_need = offline_found_unknown = offline_found_version = 0;
@@ -2211,6 +2215,7 @@ static int offline_size(void)
         Frame f = frame(clock += 400);
         dl_text_capture(NULL, NULL);
         if (check(&f, "offline-size")) return 2;
+        if (sized == 2 && !offline_found_need) return 2;
         if (sized) need = offline_found_need; else unknown = offline_found_unknown;
         version += offline_found_version;
     }

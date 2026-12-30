@@ -9,13 +9,38 @@ części `setup_*-N.bin`. Każdy zestaw może też leżeć w osobnym podfolderze
 Lista pokazuje nazwę i wersję produktu z nagłówka Inno Setup, jeśli są dostępne. Okno wyboru dysku pokazuje rozmiar plików gry po rozpakowaniu
 z tabeli plików instalatora albo „Rozmiar nieznany”, gdy tabeli nie udało się odczytać.
 
+## Gra w jednym pliku ZIP
+
+Skopiuj `Moja gra.zip` na dysk USB exFAT lub do `/data`. Lista **Instalatory offline** sprawdza katalog główny,
+`Games/` na dysku zewnętrznym, `/data/ps5pcgamelauncher/local/` oraz `gameinstall/` z jednym poziomem podfolderów.
+Wybierz **Skanuj dyski ponownie** po zmianie nośnika. Lista mieści 32 pozycje, skan sprawdza do 64 archiwów na nośnik
+i do 1024 wpisów na przeszukiwany katalog główny wraz z podfolderami.
+
+Skan czyta spis plików. Szuka programu EXE według reguł gier lokalnych (do sześciu poziomów) lub pojedynczego
+skryptu BAT albo CMD. Pomija m.in. narzędzia instalacyjne, typowe foldery modów i zapisów oraz wydania launchera.
+Nazwa programu to wskazówka. Pełne rozpoznanie pliku EXE następuje w bibliotece po instalacji.
+
+Wybierz pozycję **ZIP**. Okno pokazuje rozmiar archiwum, rozmiar po rozpakowaniu i dostępne miejsce po odjęciu rezerwy
+(60 GiB na `/data`, 16 GiB na pamięci rozszerzonej). Kontrola uwzględnia też miejsce na foldery i zaokrąglenie rozmiarów
+plików do bloków. Jeśli wszystkie wpisy mają jeden wspólny folder, jego zawartość trafia bezpośrednio do
+`<nośnik>/ps5pcgamelauncher/games/Moja gra/`. Istniejący folder pozostaje bez zmian. **Usuń grę** usuwa zainstalowany
+folder. Archiwum źródłowe zostaje również po błędzie lub anulowaniu.
+
+Obsługiwane są pojedyncze archiwa ZIP i ZIP64 bez szyfrowania, bez kompresji lub z Deflate, także z plikami powyżej
+4 GiB. Limity to 1 TiB na archiwum, 512 GiB po rozpakowaniu, 500:1 dla całego archiwum, 100 000 wpisów i 16 MiB spisu.
+Ścieżka UTF-8 może mieć do 512 bajtów i 16 elementów po pominięciu wspólnego folderu. Obowiązują zasady nazw Windows
+i exFAT. Aplikacja odrzuca m.in. dowiązania, ścieżki bezwzględne, `..`, powtórzenia i różne zapisy wielkości liter
+tej samej ścieżki. Rozpakowuje strumieniowo do ukrytego folderu i sprawdza długość i CRC-32 każdego pliku przed
+udostępnieniem gry. Po restarcie podłącz nośnik i ponownie wybierz archiwum. Skan odzyskuje miejsce zajęte przez
+oznaczone katalogi tymczasowe `.offline-XXXXXXXX` po przerwanym rozpakowaniu ZIP.
+
 ## Instalacja i uruchomienie
 
 Otwórz **Instalatory offline** z menu opcji biblioteki lub z Ustawień. Po wybraniu instalatora wskaż dysk docelowy. Aplikacja
 sprawdza deklarowany rozmiar danych i dostępne miejsce na wybranym dysku. W **Pobieraniu** widać postęp, można wstrzymać zadanie
 lub je anulować. Wznowienie wstrzymanego zadania zaczyna rozpakowywanie od początku.
 
-Po weryfikacji gra pojawia się w bibliotece **Lokalne**. Pliki trafiają do `<nośnik>/ps5pcgamelauncher/games/<nazwa instalatora bez .exe>`.
+Po weryfikacji gra pojawia się w bibliotece **Lokalne**. Pliki z instalatora Inno Setup trafiają do `<nośnik>/ps5pcgamelauncher/games/<nazwa instalatora bez .exe>`.
 Instalacja zgłosi konflikt, jeśli katalog docelowy już istnieje. Nieudana lub anulowana instalacja usuwa katalog tymczasowy,
 gdy nośnik docelowy nadal jest dostępny. Katalogi tymczasowe `.offline-XXXXXXXX` pozostawione po odłączeniu nośnika lub
 zaniku zasilania są usuwane na początku kolejnej instalacji offline na ten dysk. Zadania offline są przechowywane w pamięci
@@ -29,7 +54,7 @@ Przy kilku plikach `.info` (gra z DLC) wybiera grę bazową (`gameId` równe `ro
 a na końcu najmniejszy numer.
 W pozostałych przypadkach wybiera plik według zasad [gier lokalnych](LOCAL_GAMES.md#12-instalatory-offline-i-skrypty-startowe).
 
-## Zgodność i limity
+## Zgodność i limity Inno Setup
 
 | Obszar | Obsługa |
 | --- | --- |

@@ -1149,6 +1149,7 @@ static void model_targets(UiBridge *b)
         UiTarget *u = &m->targets[m->target_count++];
         memset(u, 0, sizeof(*u));
         u->id = t->id; u->kind = t->kind; u->status = t->status; u->fs = t->fs; u->free_bytes = t->free_bytes; u->total_bytes = t->total_bytes;
+        u->reserve_bytes = storage_target_reserve(t); u->block_size = t->block_size;
         u->access_denied = t->status != STORAGE_STATUS_READY && (t->error == EPERM || t->error == EACCES);
         if (storage_target_label(t, u->label, sizeof(u->label))) { memcpy(u->label, t->label, sizeof(u->label)); u->label[sizeof(u->label) - 1] = 0; }
         u->is_default = chosen >= 0 && (uint32_t)chosen == i;

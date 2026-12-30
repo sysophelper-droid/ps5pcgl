@@ -38,7 +38,7 @@ PAYLOAD_NETWORK_SOURCES = frozenset({
     # SteamStub (Mbed TLS AES), game profiles (private_store), console-local
     # TCP clients (net_platform: elfldr/Lapy, ShadowMountPlus, psfwd launcher),
     # the launch pipeline (all of the above).
-    "download_manager.c", "offline_install.c", "inno_setup.c", "steamstub.c", "game_profile.c", "lapy_client.c", "smp_client.c", "psfwd_tile.c",
+    "download_manager.c", "offline_install.c", "inno_setup.c", "game_zip.c", "steamstub.c", "game_profile.c", "lapy_client.c", "smp_client.c", "psfwd_tile.c",
     "game_launch.c",
     # Legacy PhysX DLLs from the game's installer (docs/PHYSX.md): part of the launch pipeline, with libmspack.
     "physx_redist.c", "vc_redist.c", "cab_view.c", "dotnet_heap.c", "install_script.c", "gog_script.c", "d3dx_native.c",
